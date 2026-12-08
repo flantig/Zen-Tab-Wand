@@ -277,9 +277,88 @@ const writeStringPref = (prefName, value) => {
 const closeCustomDropdowns = (dialog, except = null) => {
   for (const wrap of dialog.querySelectorAll(".zao-custom-dropdown.zao-open")) {
     if (wrap === except) continue;
-    wrap.classList.remove("zao-open");
+    wrap.classList.remove("zao-open", "zao-open-up");
     wrap.querySelector(".zao-custom-dropdown-button")?.setAttribute("aria-expanded", "false");
   }
+};
+
+// Smoothly scroll Sine's settings <dialog> downward so `bottomTargetEl` (an
+// open dropdown menu or newly-unhidden conditional AI rows) is fully visible
+// without pushing `topAnchorEl` off the top beneath the dialog title bar.
+const scrollRangeNow = (dialog, topAnchorEl, bottomTargetEl) => {
+  if (!dialog?.isConnected || !topAnchorEl?.isConnected || !bottomTargetEl?.isConnected) return;
+  const dialogRect = dialog.getBoundingClientRect();
+  const topRect = topAnchorEl.getBoundingClientRect();
+  const bottomRect = bottomTargetEl.getBoundingClientRect();
+  if (!dialogRect.height || !bottomRect.height) return;
+
+  const bottomPad = 16;
+  const topClearance = 64;
+  const overflowBottom = bottomRect.bottom - (dialogRect.bottom - bottomPad);
+  if (overflowBottom <= 0) return;
+
+  const maxDown = Math.max(0, topRect.top - (dialogRect.top + topClearance));
+  const delta = Math.min(overflowBottom, maxDown);
+  if (delta <= 0) return;
+
+  if (typeof dialog.scrollBy === "function") {
+    dialog.scrollBy({ top: delta, behavior: "smooth" });
+  } else {
+    dialog.scrollTop += delta;
+  }
+};
+
+const nextFrame = (fn) => {
+  if (typeof requestAnimationFrame === "function") requestAnimationFrame(fn);
+  else setTimeout(fn, 0);
+};
+
+const openCustomDropdown = (dialog, wrap, button, menu) => {
+  closeCustomDropdowns(dialog, wrap);
+  wrap.classList.remove("zao-open-up");
+  wrap.classList.add("zao-open");
+  button.setAttribute("aria-expanded", "true");
+
+  nextFrame(() => {
+    if (!dialog.isConnected || !wrap.classList.contains("zao-open")) return;
+    const dialogRect = dialog.getBoundingClientRect();
+    const menuRect = menu.getBoundingClientRect();
+    const btnRect = button.getBoundingClientRect();
+    if (!dialogRect.height || !menuRect.height) return;
+
+    const overflowBottom = menuRect.bottom - (dialogRect.bottom - 16);
+    if (overflowBottom <= 0) return;
+
+    // Prefer scrolling Sine's scrollable <dialog> down so menus expand
+    // naturally downward; flip upward only if the dialog has no downward scroll room.
+    const remainingScroll = dialog.scrollHeight - dialog.clientHeight - dialog.scrollTop;
+    if (remainingScroll > 1) {
+      scrollRangeNow(dialog, button, menu);
+    } else if (btnRect.top - dialogRect.top > dialogRect.bottom - btnRect.bottom) {
+      wrap.classList.add("zao-open-up");
+    }
+  });
+};
+
+const CONDITIONAL_AI_PREF_ORDER = [
+  CONFIG.AI_TITLE_LEARNING_PREF,
+  CONFIG.AI_EXISTING_BEHAVIOR_PREF,
+  CONFIG.AI_NEW_GROUP_BEHAVIOR_PREF,
+  CONFIG.AI_OLLAMA_HOST_PREF,
+  CONFIG.AI_OLLAMA_MODEL_PREF,
+  CONFIG.AI_OLLAMA_WARMUP_PREF,
+  CONFIG.AI_LOCAL_BATCH_SIZE_PREF,
+];
+
+const scrollRevealedAIFieldsIntoView = (dialog) => {
+  const engineRow = findPrefRow(dialog, CONFIG.AI_ENGINE_PREF);
+  if (!engineRow) return;
+  let lastVisible = null;
+  for (const pref of CONDITIONAL_AI_PREF_ORDER) {
+    const row = findPrefRow(dialog, pref);
+    if (row && !row.classList.contains("zao-pref-hidden")) lastVisible = row;
+  }
+  if (lastVisible) nextFrame(() => scrollRangeNow(dialog, engineRow, lastVisible));
 };
 
 const selectedDropdownOption = (config, value) =>
@@ -347,6 +426,9 @@ const installCustomDropdown = (dialog, prefName) => {
       closeCustomDropdowns(dialog);
       syncCustomDropdown(dialog, prefName);
       updateConditionalFields(dialog);
+      if (prefName === CONFIG.AI_ENGINE_PREF && (value === "local" || value === "ollama")) {
+        scrollRevealedAIFieldsIntoView(dialog);
+      }
     });
     menu.appendChild(item);
   }
@@ -354,9 +436,8 @@ const installCustomDropdown = (dialog, prefName) => {
   button.addEventListener("click", (e) => {
     e.stopPropagation();
     const willOpen = !wrap.classList.contains("zao-open");
-    closeCustomDropdowns(dialog, wrap);
-    wrap.classList.toggle("zao-open", willOpen);
-    button.setAttribute("aria-expanded", willOpen ? "true" : "false");
+    if (willOpen) openCustomDropdown(dialog, wrap, button, menu);
+    else closeCustomDropdowns(dialog);
   });
   button.addEventListener("keydown", (e) => {
     if (e.key === "Escape") {
@@ -365,8 +446,7 @@ const installCustomDropdown = (dialog, prefName) => {
     }
     if (e.key === "ArrowDown" || e.key === "Enter" || e.key === " ") {
       e.preventDefault();
-      wrap.classList.add("zao-open");
-      button.setAttribute("aria-expanded", "true");
+      openCustomDropdown(dialog, wrap, button, menu);
       wrap.querySelector(".zao-custom-dropdown-item:not(.zao-option-hidden)")?.focus();
     }
   });
