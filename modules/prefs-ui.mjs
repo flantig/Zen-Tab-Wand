@@ -845,9 +845,15 @@ const injectSupportButton = (dialog) => {
     window.open(CONFIG.DONATE_URL, "_blank", "noopener,noreferrer");
   });
 
+  const titleEl = topBar.querySelector("h3");
   const closeBtn = topBar.querySelector("button");
-  if (closeBtn) topBar.insertBefore(btn, closeBtn);
-  else topBar.appendChild(btn);
+  if (titleEl && titleEl.parentNode === topBar) {
+    topBar.insertBefore(btn, titleEl.nextSibling);
+  } else if (closeBtn) {
+    topBar.insertBefore(btn, closeBtn);
+  } else {
+    topBar.appendChild(btn);
+  }
 };
 
 const performInject = (dialog) => {

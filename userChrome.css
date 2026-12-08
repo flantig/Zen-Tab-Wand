@@ -150,8 +150,12 @@ tab-group.zao-has-custom-icon .tab-group-label::before {
   border-color: color-mix(in srgb, CanvasText 26%, transparent);
 }
 
-.zao-our-dialog .sineItemPreferenceDialogTopBar:has(.zao-support-btn) > button:not(.zao-support-btn) {
-  margin-left: 8px !important;
+.zao-our-dialog .sineItemPreferenceDialogTopBar > button.zao-support-btn {
+  margin-left: 12px !important;
+}
+
+.zao-our-dialog .sineItemPreferenceDialogTopBar > button:not(.zao-support-btn) {
+  margin-left: auto !important;
 }
 
 .zao-support-heart {
