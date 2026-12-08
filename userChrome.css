@@ -123,39 +123,18 @@ tab-group.zao-has-custom-icon .tab-group-label::before {
   padding-bottom: 16px;
 }
 
-.zao-our-dialog .sineItemPreferenceDialogTopBar:has(.zao-support-btn) > button {
+.zao-our-dialog .sineItemPreferenceDialogTopBar:has(.zao-support-btn) > button:not(.zao-support-btn) {
   margin-left: 8px !important;
 }
 
 .zao-support-btn {
-  display: inline-flex;
-  align-items: center;
   gap: 6px;
-  height: 32px;
-  padding: 0 12px;
-  margin-left: auto;
-  border-radius: 6px;
-  border: 1px solid color-mix(in srgb, CanvasText 16%, transparent);
-  background: color-mix(in srgb, CanvasText 6%, transparent);
-  color: CanvasText;
-  font-size: 13px;
-  font-weight: 600;
-  text-decoration: none;
   white-space: nowrap;
   cursor: pointer;
-  transition: background-color 140ms ease, border-color 140ms ease;
-}
-
-.zao-support-btn:hover,
-.zao-support-btn:focus-visible {
-  background: color-mix(in srgb, CanvasText 12%, transparent);
-  border-color: color-mix(in srgb, CanvasText 26%, transparent);
-  text-decoration: none;
 }
 
 .zao-support-heart {
   color: #e2557b;
-  font-size: 13px;
   line-height: 1;
 }
 

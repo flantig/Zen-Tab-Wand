@@ -822,22 +822,32 @@ const injectSupportButton = (dialog) => {
   const topBar = dialog.querySelector(".sineItemPreferenceDialogTopBar");
   if (!topBar || topBar.querySelector(".zao-support-btn")) return;
 
-  // Use <a> (not <button>) so we never collide with Sine's
-  // `querySelector(".sineItemPreferenceDialogTopBar button")` close-button wiring.
-  const link = h("a", { class: "zao-support-btn" });
-  link.href = CONFIG.DONATE_URL;
-  link.target = "_blank";
-  link.rel = "noopener noreferrer";
-  link.title = "Support Zen Tab Wand via PayPal";
+  // Use a real HTML <button> so it inherits Firefox's native in-content button
+  // theme and Sine's `.sineItemPreferenceDialogTopBar > button` styling
+  // identically to Close. Sine wires Close synchronously before loadPrefs().
+  const btn = h("button", { class: "zao-support-btn" });
+  btn.type = "button";
+  btn.title = `Support Zen Tab Wand (${CONFIG.DONATE_URL})`;
 
   const heart = h("span", { class: "zao-support-heart", text: "♥" });
   heart.setAttribute("aria-hidden", "true");
-  link.appendChild(heart);
-  link.appendChild(document.createTextNode("Support"));
+  btn.appendChild(heart);
+  btn.appendChild(document.createTextNode("Support"));
+
+  btn.addEventListener("click", () => {
+    try {
+      const browserWin = Services.wm.getMostRecentWindow("navigator:browser");
+      if (browserWin?.openTrustedLinkIn) {
+        browserWin.openTrustedLinkIn(CONFIG.DONATE_URL, "tab");
+        return;
+      }
+    } catch {}
+    window.open(CONFIG.DONATE_URL, "_blank", "noopener,noreferrer");
+  });
 
   const closeBtn = topBar.querySelector("button");
-  if (closeBtn) topBar.insertBefore(link, closeBtn);
-  else topBar.appendChild(link);
+  if (closeBtn) topBar.insertBefore(btn, closeBtn);
+  else topBar.appendChild(btn);
 };
 
 const performInject = (dialog) => {
