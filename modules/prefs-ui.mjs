@@ -818,6 +818,28 @@ const insertAfter = (parent, newNode, refNode) => {
   }
 };
 
+const injectSupportButton = (dialog) => {
+  const topBar = dialog.querySelector(".sineItemPreferenceDialogTopBar");
+  if (!topBar || topBar.querySelector(".zao-support-btn")) return;
+
+  // Use <a> (not <button>) so we never collide with Sine's
+  // `querySelector(".sineItemPreferenceDialogTopBar button")` close-button wiring.
+  const link = h("a", { class: "zao-support-btn" });
+  link.href = CONFIG.DONATE_URL;
+  link.target = "_blank";
+  link.rel = "noopener noreferrer";
+  link.title = "Support Zen Tab Wand via PayPal";
+
+  const heart = h("span", { class: "zao-support-heart", text: "♥" });
+  heart.setAttribute("aria-hidden", "true");
+  link.appendChild(heart);
+  link.appendChild(document.createTextNode("Support"));
+
+  const closeBtn = topBar.querySelector("button");
+  if (closeBtn) topBar.insertBefore(link, closeBtn);
+  else topBar.appendChild(link);
+};
+
 const performInject = (dialog) => {
   if (dialog.querySelector(".zao-rules-editor")) return;
 
@@ -851,6 +873,7 @@ const performInject = (dialog) => {
 
   tagSeparatorContainers(dialog);
   injectSectionDescriptions(dialog);
+  injectSupportButton(dialog);
   installCustomDropdowns(dialog);
   setupEnginePrefObserver();
   updateConditionalFields(dialog);

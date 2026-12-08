@@ -91,6 +91,7 @@ export const CONFIG = {
 
   RULES_URL: "chrome://sine/content/zen-tab-wand/rules.json",
   CSS_URL: "chrome://sine/content/zen-tab-wand/userChrome.css",
+  DONATE_URL: "https://paypal.me/tangysalmon",
 
   POPOVER_GAP_PX: 8,
 };

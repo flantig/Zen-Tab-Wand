@@ -204,6 +204,10 @@ Inside the settings panel under **Backup & Restore**:
 
 Open an issue on the source repository. Helpful to include the **Browser Console** log (Ctrl+Shift+J) around the time of the bug — the mod logs detailed diagnostics with the prefix `[ZenTabWand]`.
 
+## Support
+
+If Zen Tab Wand saves you time, you can support development here: [♥ Support via PayPal](https://paypal.me/tangysalmon).
+
 ## License
 
 MIT.
