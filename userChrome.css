@@ -196,34 +196,35 @@ tab-group.zao-has-custom-icon .tab-group-label::before {
 }
 
 .zao-custom-dropdown-button {
-  min-height: 38px;
+  appearance: none !important;
+  width: auto;
   max-width: min(620px, 58vw);
-  padding: 0 34px 0 16px;
-  border: 1px solid color-mix(in srgb, CanvasText 12%, transparent);
-  border-radius: 8px;
-  background: color-mix(in srgb, CanvasText 13%, transparent);
-  color: CanvasText;
-  font: inherit;
-  font-weight: 600;
+  padding: 5px 28px 5px 12px !important;
+  border: 1px solid color-mix(in srgb, currentColor 18%, transparent) !important;
+  border-radius: 6px !important;
+  background: color-mix(in srgb, currentColor 10%, transparent) !important;
+  color: inherit !important;
+  font-size: 12px !important;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  cursor: pointer !important;
   position: relative;
 }
 
 .zao-custom-dropdown-button:hover,
 .zao-custom-dropdown.zao-open > .zao-custom-dropdown-button {
-  background: color-mix(in srgb, CanvasText 18%, transparent);
-  border-color: color-mix(in srgb, CanvasText 18%, transparent);
+  background: color-mix(in srgb, currentColor 16%, transparent) !important;
+  border-color: color-mix(in srgb, currentColor 24%, transparent) !important;
 }
 
 .zao-custom-dropdown-button::after {
   content: "";
   position: absolute;
-  inset-inline-end: 12px;
+  inset-inline-end: 10px;
   top: 50%;
-  width: 6px;
-  height: 6px;
+  width: 5px;
+  height: 5px;
   border-inline-end: 1.5px solid currentColor;
   border-block-end: 1.5px solid currentColor;
   transform: translateY(-65%) rotate(45deg);
