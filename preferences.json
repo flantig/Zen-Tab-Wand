@@ -32,7 +32,7 @@
   },
   {
     "type": "checkbox",
-    "label": "Sort by rule order — order group folders by rule rows and tabs inside each group by chip order",
+    "label": "Follow Group Rules order: arrange sidebar groups and the tabs inside them to match the table above",
     "property": "extensions.zen-auto-organize.sort-by-rule-order",
     "defaultValue": true
   },
