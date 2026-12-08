@@ -158,6 +158,7 @@ tab-group.zao-has-custom-icon .tab-group-label::before {
 
 .zao-our-dialog .sineItemPreferenceDialogTopBar > button.zao-support-btn + button {
   margin-inline-start: auto !important;
+  padding-inline: 18px;
 }
 
 .zao-support-heart {
