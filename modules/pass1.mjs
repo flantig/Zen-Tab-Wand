@@ -1,26 +1,12 @@
 // Zen Tab Wand — Pass 1: deterministic domain → group matching.
 // Pure logic over rules + tab info; applyPass1 mutates the DOM via gBrowser APIs.
 
-import { LOG } from "./config.mjs";
+import { LOG, closestFolderGroup } from "./config.mjs";
 import { findExistingGroup, expandIfCollapsed, collapseGroup, applyGroupAppearance, findSafeInsertAnchor } from "./groups.mjs";
 import { getMatchMode } from "./rules.mjs";
+import { matchesDomain, matchesTitle } from "./ordering.mjs";
 
-// Match a hostname against a single rule-domain pattern.
-//   "host.com"    matches the bare host AND any subdomain
-//   "*.host.com"  matches subdomains only (NOT the bare host)
-export const matchesDomain = (hostname, pattern) => {
-  if (!hostname || !pattern) return false;
-  if (pattern.startsWith("*.")) {
-    const base = pattern.slice(2);
-    return hostname.endsWith("." + base);
-  }
-  return hostname === pattern || hostname.endsWith("." + pattern);
-};
-
-export const matchesTitle = (title, term) => {
-  if (!title || !term) return false;
-  return title.toLocaleLowerCase().includes(term.toLocaleLowerCase());
-};
+export { matchesDomain, matchesTitle };
 
 const ruleMatchesDomain = (tabInfo, rule) =>
   (rule.domains || []).some((d) => matchesDomain(tabInfo.hostname, d));
@@ -108,7 +94,7 @@ export const applyPass1 = (byGroup, workspaceId, rules) => {
       .map((item) => item._tab)
       .filter((t) => {
         if (!t?.isConnected) return false;
-        const currentGroupName = t.closest("tab-group")?.getAttribute("label");
+        const currentGroupName = closestFolderGroup(t)?.getAttribute("label");
         return currentGroupName !== groupName;
       });
 
@@ -126,7 +112,7 @@ export const applyPass1 = (byGroup, workspaceId, rules) => {
         const wasCollapsed = expandIfCollapsed(existing);
         for (const tab of tabsForGroup) {
           if (!tab.isConnected) continue;
-          if (tab.closest("tab-group") === existing) continue;
+          if (closestFolderGroup(tab) === existing) continue;
           gBrowser.moveTabToExistingGroup(tab, existing);
           movedToExisting++;
         }

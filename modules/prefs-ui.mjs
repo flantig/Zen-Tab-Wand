@@ -68,7 +68,7 @@ const SECTION_DESCRIPTIONS = [
   ],
   [
     "Look & Feel",
-    "Tweaks to how grouped tabs render and how URL/title rules are prioritized.",
+    "Tweaks to how grouped tabs render, sort, and how URL/title rules are prioritized.",
   ],
   [
     "AI Sorting",
@@ -124,12 +124,14 @@ const findPrefRow = (dialog, prefName) => {
 const CHECKBOX_RIGHT_PREFS = [
   CONFIG.MINIMAL_STYLE_PREF,
   CONFIG.STRICT_RULES_PREF,
+  CONFIG.SORT_BY_RULE_ORDER_PREF,
   CONFIG.AI_OLLAMA_WARMUP_PREF,
 ];
 
 const CONTROL_ROW_PREFS = [
   CONFIG.MINIMAL_STYLE_PREF,
   CONFIG.STRICT_RULES_PREF,
+  CONFIG.SORT_BY_RULE_ORDER_PREF,
   CONFIG.MATCH_MODE_PREF,
   CONFIG.GRADIENT_STYLE_PREF,
   CONFIG.AI_ENGINE_PREF,
@@ -275,9 +277,98 @@ const writeStringPref = (prefName, value) => {
 const closeCustomDropdowns = (dialog, except = null) => {
   for (const wrap of dialog.querySelectorAll(".zao-custom-dropdown.zao-open")) {
     if (wrap === except) continue;
-    wrap.classList.remove("zao-open");
+    wrap.classList.remove("zao-open", "zao-open-up");
     wrap.querySelector(".zao-custom-dropdown-button")?.setAttribute("aria-expanded", "false");
   }
+};
+
+const DIALOG_BOTTOM_PAD = 16;
+const DIALOG_TOP_CLEARANCE = 64;
+
+// Smoothly scroll Sine's settings <dialog> downward so `bottomTargetEl` (an
+// open dropdown menu or newly-unhidden conditional AI rows) is fully visible
+// without pushing `topAnchorEl` off the top beneath the dialog title bar.
+const scrollRangeNow = (dialog, topAnchorEl, bottomTargetEl) => {
+  if (!dialog?.isConnected || !topAnchorEl?.isConnected || !bottomTargetEl?.isConnected) return;
+  const dialogRect = dialog.getBoundingClientRect();
+  const topRect = topAnchorEl.getBoundingClientRect();
+  const bottomRect = bottomTargetEl.getBoundingClientRect();
+  if (!dialogRect.height || !bottomRect.height) return;
+
+  const overflowBottom = bottomRect.bottom - (dialogRect.bottom - DIALOG_BOTTOM_PAD);
+  if (overflowBottom <= 0) return;
+
+  const maxDown = Math.max(0, topRect.top - (dialogRect.top + DIALOG_TOP_CLEARANCE));
+  const delta = Math.min(overflowBottom, maxDown);
+  if (delta <= 0) return;
+
+  if (typeof dialog.scrollBy === "function") {
+    dialog.scrollBy({ top: delta, behavior: "smooth" });
+  } else {
+    dialog.scrollTop += delta;
+  }
+};
+
+const nextFrame = (fn) => {
+  if (typeof requestAnimationFrame === "function") requestAnimationFrame(fn);
+  else setTimeout(fn, 0);
+};
+
+const openCustomDropdown = (dialog, wrap, button, menu) => {
+  closeCustomDropdowns(dialog, wrap);
+  wrap.classList.remove("zao-open-up");
+  wrap.classList.add("zao-open");
+  button.setAttribute("aria-expanded", "true");
+
+  nextFrame(() => {
+    if (!dialog.isConnected || !wrap.classList.contains("zao-open")) return;
+    const dialogRect = dialog.getBoundingClientRect();
+    const menuRect = menu.getBoundingClientRect();
+    const btnRect = button.getBoundingClientRect();
+    if (!dialogRect.height || !menuRect.height) return;
+
+    const overflowBottom = menuRect.bottom - (dialogRect.bottom - DIALOG_BOTTOM_PAD);
+    if (overflowBottom <= 0) return;
+
+    // Prefer scrolling Sine's scrollable <dialog> down so menus expand
+    // naturally downward; only flip upward when the menu would still be clipped
+    // past the dialog bottom after scrolling and there is more room above
+    // (below the top bar) than below.
+    const remainingScroll = Math.max(0, dialog.scrollHeight - dialog.clientHeight - dialog.scrollTop);
+    const maxScroll = Math.min(
+      remainingScroll,
+      Math.max(0, btnRect.top - (dialogRect.top + DIALOG_TOP_CLEARANCE))
+    );
+    if (maxScroll > 1) {
+      scrollRangeNow(dialog, button, menu);
+    }
+    const spaceAbove = btnRect.top - (dialogRect.top + DIALOG_TOP_CLEARANCE);
+    const spaceBelow = dialogRect.bottom - btnRect.bottom + maxScroll;
+    if (menuRect.bottom - maxScroll > dialogRect.bottom && spaceAbove > spaceBelow) {
+      wrap.classList.add("zao-open-up");
+    }
+  });
+};
+
+const CONDITIONAL_AI_PREF_ORDER = [
+  CONFIG.AI_TITLE_LEARNING_PREF,
+  CONFIG.AI_EXISTING_BEHAVIOR_PREF,
+  CONFIG.AI_NEW_GROUP_BEHAVIOR_PREF,
+  CONFIG.AI_OLLAMA_HOST_PREF,
+  CONFIG.AI_OLLAMA_MODEL_PREF,
+  CONFIG.AI_OLLAMA_WARMUP_PREF,
+  CONFIG.AI_LOCAL_BATCH_SIZE_PREF,
+];
+
+const scrollRevealedAIFieldsIntoView = (dialog) => {
+  const engineRow = findPrefRow(dialog, CONFIG.AI_ENGINE_PREF);
+  if (!engineRow) return;
+  let lastVisible = null;
+  for (const pref of CONDITIONAL_AI_PREF_ORDER) {
+    const row = findPrefRow(dialog, pref);
+    if (row && !row.classList.contains("zao-pref-hidden")) lastVisible = row;
+  }
+  if (lastVisible) nextFrame(() => scrollRangeNow(dialog, engineRow, lastVisible));
 };
 
 const selectedDropdownOption = (config, value) =>
@@ -341,10 +432,18 @@ const installCustomDropdown = (dialog, prefName) => {
     item.setAttribute("role", "option");
     item.addEventListener("click", (e) => {
       e.stopPropagation();
+      const prevValue = readStringPref(prefName, config.defaultValue);
       writeStringPref(prefName, value);
       closeCustomDropdowns(dialog);
       syncCustomDropdown(dialog, prefName);
-      updateConditionalFields(dialog);
+      // Changing AI_ENGINE_PREF synchronously triggers enginePrefObserver ->
+      // updateConditionalFields(dialog); avoid a redundant second pass.
+      if (prefName !== CONFIG.AI_ENGINE_PREF || prevValue === value) {
+        updateConditionalFields(dialog);
+      }
+      if (prefName === CONFIG.AI_ENGINE_PREF && (value === "local" || value === "ollama")) {
+        scrollRevealedAIFieldsIntoView(dialog);
+      }
     });
     menu.appendChild(item);
   }
@@ -352,9 +451,8 @@ const installCustomDropdown = (dialog, prefName) => {
   button.addEventListener("click", (e) => {
     e.stopPropagation();
     const willOpen = !wrap.classList.contains("zao-open");
-    closeCustomDropdowns(dialog, wrap);
-    wrap.classList.toggle("zao-open", willOpen);
-    button.setAttribute("aria-expanded", willOpen ? "true" : "false");
+    if (willOpen) openCustomDropdown(dialog, wrap, button, menu);
+    else closeCustomDropdowns(dialog);
   });
   button.addEventListener("keydown", (e) => {
     if (e.key === "Escape") {
@@ -363,9 +461,11 @@ const installCustomDropdown = (dialog, prefName) => {
     }
     if (e.key === "ArrowDown" || e.key === "Enter" || e.key === " ") {
       e.preventDefault();
-      wrap.classList.add("zao-open");
-      button.setAttribute("aria-expanded", "true");
-      wrap.querySelector(".zao-custom-dropdown-item:not(.zao-option-hidden)")?.focus();
+      openCustomDropdown(dialog, wrap, button, menu);
+      const focusTarget =
+        wrap.querySelector(".zao-custom-dropdown-item.zao-selected:not(.zao-option-hidden)") ||
+        wrap.querySelector(".zao-custom-dropdown-item:not(.zao-option-hidden)");
+      focusTarget?.focus({ preventScroll: true });
     }
   });
   menu.addEventListener("keydown", (e) => {
@@ -736,6 +836,48 @@ const insertAfter = (parent, newNode, refNode) => {
   }
 };
 
+const injectSupportButton = (dialog) => {
+  const topBar = dialog.querySelector(".sineItemPreferenceDialogTopBar");
+  if (!topBar || topBar.querySelector(".zao-support-btn")) return;
+
+  // Use a real HTML <button> so both Support and Close share the scoped
+  // `.zao-our-dialog .sineItemPreferenceDialogTopBar > button` style in
+  // userChrome.css. Sine wires Close synchronously before loadPrefs().
+  const btn = h("button", { class: "zao-support-btn" });
+  btn.type = "button";
+  btn.title = `Support Zen Tab Wand (${CONFIG.DONATE_URL})`;
+
+  const heart = h("span", { class: "zao-support-heart", text: "♥" });
+  heart.setAttribute("aria-hidden", "true");
+  btn.appendChild(heart);
+  btn.appendChild(document.createTextNode("Support"));
+
+  btn.addEventListener("click", () => {
+    try {
+      const browserWin = Services.wm.getMostRecentWindow("navigator:browser");
+      if (browserWin?.openTrustedLinkIn) {
+        browserWin.openTrustedLinkIn(CONFIG.DONATE_URL, "tab");
+        return;
+      }
+    } catch {}
+    window.open(CONFIG.DONATE_URL, "_blank", "noopener,noreferrer");
+  });
+
+  const titleEl = topBar.querySelector(":scope > h3");
+  const closeBtn = topBar.querySelector(":scope > button");
+  // Inserting Support before Close would otherwise make Support the first
+  // focusable element for `<dialog>.showModal()`. Keep Close as the default
+  // dialog focus target so pressing Enter/Space never opens PayPal accidentally.
+  if (closeBtn && !dialog.querySelector("[autofocus]")) closeBtn.autofocus = true;
+  if (titleEl) {
+    topBar.insertBefore(btn, titleEl.nextSibling);
+  } else if (closeBtn) {
+    topBar.insertBefore(btn, closeBtn);
+  } else {
+    topBar.appendChild(btn);
+  }
+};
+
 const performInject = (dialog) => {
   if (dialog.querySelector(".zao-rules-editor")) return;
 
@@ -769,6 +911,7 @@ const performInject = (dialog) => {
 
   tagSeparatorContainers(dialog);
   injectSectionDescriptions(dialog);
+  injectSupportButton(dialog);
   installCustomDropdowns(dialog);
   setupEnginePrefObserver();
   updateConditionalFields(dialog);

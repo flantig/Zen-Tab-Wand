@@ -18,6 +18,7 @@ A one-click tab tidier for [Zen Browser](https://zen-browser.app), installed via
 - [Backup & Restore](#backup--restore)
 - [Privacy](#privacy)
 - [Reporting bugs](#reporting-bugs)
+- [Support](#support)
 - [License](#license)
 
 ## How it works
@@ -172,12 +173,13 @@ In Ollama **Preview + Save Rule** (new group) and **Move + Save Domain** (existi
 - **Custom Icons** — upload local image icons and manage the custom-only picker list. Recommended 128x128; uploaded icons are resized if different, stored locally, and can be assigned from the rule icon picker.
 ![Custom Icon Upload](docs/images/custom-emoji.png)
 - **Strict rule enforcement** — when on, tabs sitting inside a group without any currently matching rule get ejected to the top on every wand click. It uses the active Rule matching priority, so title-only mode enforces title matches instead of domain matches. Off by default.
+- **Follow Group Rules order** — when on (default), clicking the wand arranges rule-matched groups top-to-bottom beneath ungrouped tabs to match your Group Rules table, and arranges tabs inside each group to match that rule's chips (ties keep relative order; unmatched tabs sit at the bottom). Turn off to keep manual group and tab positions while still grouping tabs.
 - **Gradient style** — choose how two-color group gradients are drawn. Left to right is the default.
 - **Minimal style** — strips the colored backgrounds and gradients from groups for a flatter look. Rule icons stay visible.
 - **Keep Ollama model warm** — preloads the model at browser startup and keeps it in VRAM between clicks. Faster, but uses VRAM continuously.
 - **AI title learning** — Ollama-only. Simple proposes chips from tab titles; Complex can also propose chips from fetched page context. Reviewed title chips can be added to existing or new title-only rules during modal-confirmed rule growth.
 - **Local AI batch size** — only used when there are more than 75 unmatched tabs. The Local engine switches into a chunked pipeline that dedupes by hostname (one embedding per unique domain) and yields between batches so the browser stays responsive. Smaller batches = gentler on CPU, larger = faster. Above 500 unmatched tabs a confirmation modal appears before the AI pass runs.
-- **Rule reordering** — drag the handle on the left of any row in the Group Rules table to reorder rules. Order determines match priority when a hostname appears in more than one rule.
+- **Rule & chip reordering** — drag the `⋮⋮` handle on the left of any row in the Group Rules table to reorder rules (controls both match priority and sidebar group order), and drag `@`/`T` chips within a rule to control tab order inside that group when **Follow Group Rules order** is on.
 - **Persistent collapsed groups** — collapsed/expanded state of every tab-group is saved and re-applied across browser restarts (Zen's own session save drops this).
 
 ## Right-click menus
@@ -202,6 +204,10 @@ Inside the settings panel under **Backup & Restore**:
 ## Reporting bugs
 
 Open an issue on the source repository. Helpful to include the **Browser Console** log (Ctrl+Shift+J) around the time of the bug — the mod logs detailed diagnostics with the prefix `[ZenTabWand]`.
+
+## Support
+
+If Zen Tab Wand saves you time, you can support development here: [♥ Support via PayPal](https://paypal.me/tangysalmon).
 
 ## License
 

@@ -43,16 +43,20 @@ The function the toolbar button invokes. Sequences all the passes.
 15. applyPass2(plan, ws, rules)       — execute moves; create new groups;
                                         optionally grow rules array
 16. (fresh-categories mode) dissolve any group with zero tabs after rebuild
-17. moveUngroupedToTop(ws)            — anything left ungrouped goes to top
-18. syncAllGroupColors(ws, rules)     — push colors onto ALL rule-matched groups
-19. logNestingDiagnostic()            — warn if any tab-group ended up nested
+    setButtonThinking(false)          — restore wand in Pass 2's finally block
+17. moveUngroupedToTop(ws)            — ungrouped tabs + ungrouped split views go to top
+18. applyRuleOrdering(ws, rules)      — if !isFreshLike && isRuleOrderSortEnabled(),
+                                        settles tab indices then orders rule-matched
+                                        folders by rule row order and tabs inside each
+                                        rule group by chip order
+19. syncAllGroupColors(ws, rules)     — push colors onto ALL rule-matched groups
+20. logNestingDiagnostic()            — warn if any tab-group ended up nested
                                         (a Zen DOM-API edge case)
-20. gZenWorkspaces.updateTabsContainers() + read gBrowser.tabs.length
+21. gZenWorkspaces.updateTabsContainers() + read gBrowser.tabs.length
                                       — tab-list settle: rebuild Firefox's _tPos
                                         cache so the first drag attempt on a
                                         sorted tab works (avoids Windows
                                         "sticky-drag" symptom).
-21. setButtonThinking(false)          — restore wand
 22. console.groupEnd()
 ```
 

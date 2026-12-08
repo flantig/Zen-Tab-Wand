@@ -72,41 +72,8 @@ const cleanRule = (r) => {
 };
 
 // No matchOrder -> default order (domains then titleTerms), for legacy rules.
-// Otherwise follows matchOrder, then appends any domains/titleTerms not listed
-// in it (e.g. added by AI rule-growing, which doesn't know matchOrder exists).
-export const getOrderedMatches = (rule) => {
-  const domains = Array.isArray(rule?.domains) ? rule.domains : [];
-  const titleTerms = Array.isArray(rule?.titleTerms) ? rule.titleTerms : [];
-  const order = Array.isArray(rule?.matchOrder) ? rule.matchOrder : null;
-  if (!order) {
-    return [
-      ...domains.map((value) => ({ type: "domain", value })),
-      ...titleTerms.map((value) => ({ type: "title", value })),
-    ];
-  }
-  // Pools are mutable so a duplicate value is consumed one occurrence at a
-  // time, not matched by every occurrence of the same matchOrder entry.
-  const domainPool = [...domains];
-  const titlePool = [...titleTerms];
-  const consumeFrom = (pool, value) => {
-    const idx = pool.indexOf(value);
-    if (idx === -1) return false;
-    pool.splice(idx, 1);
-    return true;
-  };
-  const result = [];
-  for (const entry of order) {
-    if (!entry || (entry.type !== "domain" && entry.type !== "title")) continue;
-    const pool = entry.type === "domain" ? domainPool : titlePool;
-    if (consumeFrom(pool, entry.value)) {
-      result.push({ type: entry.type, value: entry.value });
-    }
-    // else: stale entry referencing a value no longer present — dropped.
-  }
-  for (const value of domainPool) result.push({ type: "domain", value });
-  for (const value of titlePool) result.push({ type: "title", value });
-  return result;
-};
+// Relocated to ordering.mjs so pure sorting tests don't pull Firefox globals.
+export { getOrderedMatches } from "./ordering.mjs";
 
 const isRunnableRule = (r) =>
   r.name.length > 0 && (r.domains.length > 0 || r.titleTerms.length > 0);
@@ -257,6 +224,16 @@ export const isStrictRulesEnforced = () => {
     return Services.prefs.getBoolPref(CONFIG.STRICT_RULES_PREF, false);
   } catch {
     return false;
+  }
+};
+
+// Default true so rule row order and dragged pill order take effect out of the
+// box even before the user opens Sine's settings dialog.
+export const isRuleOrderSortEnabled = () => {
+  try {
+    return Services.prefs.getBoolPref(CONFIG.SORT_BY_RULE_ORDER_PREF, true);
+  } catch {
+    return true;
   }
 };
 

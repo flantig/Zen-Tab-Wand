@@ -119,7 +119,52 @@ tab-group.zao-has-custom-icon .tab-group-label::before {
 }
 
 .zao-our-dialog .sineItemPreferenceDialogContent {
-  overflow-x: hidden !important;
+  overflow-x: clip !important;
+  padding-bottom: 16px;
+}
+
+.zao-our-dialog .sineItemPreferenceDialogTopBar > button {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 32px;
+  min-height: 32px;
+  min-width: 0;
+  padding: 0 12px;
+  margin-block: 0;
+  margin-inline-end: 0;
+  border-radius: 6px;
+  border: 1px solid color-mix(in srgb, CanvasText 16%, transparent);
+  background: color-mix(in srgb, CanvasText 6%, transparent);
+  color: CanvasText;
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+.zao-our-dialog .sineItemPreferenceDialogTopBar > button:hover,
+.zao-our-dialog .sineItemPreferenceDialogTopBar > button:focus-visible {
+  background: color-mix(in srgb, CanvasText 12%, transparent);
+  border-color: color-mix(in srgb, CanvasText 26%, transparent);
+}
+
+.zao-our-dialog .sineItemPreferenceDialogTopBar > button.zao-support-btn {
+  margin-inline-start: 12px !important;
+}
+
+.zao-our-dialog .sineItemPreferenceDialogTopBar > button.zao-support-btn + button {
+  margin-inline-start: auto !important;
+  padding-inline: 18px;
+}
+
+.zao-support-heart {
+  color: #e2557b;
+  font-size: 13px;
+  line-height: 1;
 }
 
 .zao-control-row,
@@ -153,35 +198,45 @@ tab-group.zao-has-custom-icon .tab-group-label::before {
   justify-self: start;
 }
 
+/* Shared compact button surface for action buttons (Upload/Manage/Export/Import)
+   and custom dropdown triggers so they stay visually aligned in Settings. */
+.zao-backup-btn,
 .zao-custom-dropdown-button {
-  min-height: 38px;
+  appearance: none !important;
+  background: color-mix(in srgb, currentColor 10%, transparent) !important;
+  color: inherit !important;
+  border: 1px solid color-mix(in srgb, currentColor 18%, transparent) !important;
+  border-radius: 6px !important;
+  padding-block: 5px !important;
+  padding-inline: 12px !important;
+  font-size: 12px !important;
+  cursor: pointer !important;
+}
+
+.zao-backup-btn:hover,
+.zao-custom-dropdown-button:hover,
+.zao-custom-dropdown.zao-open > .zao-custom-dropdown-button {
+  background: color-mix(in srgb, currentColor 16%, transparent) !important;
+  border-color: color-mix(in srgb, currentColor 24%, transparent) !important;
+}
+
+.zao-custom-dropdown-button {
+  width: auto;
   max-width: min(620px, 58vw);
-  padding: 0 34px 0 16px;
-  border: 1px solid color-mix(in srgb, CanvasText 12%, transparent);
-  border-radius: 8px;
-  background: color-mix(in srgb, CanvasText 13%, transparent);
-  color: CanvasText;
-  font: inherit;
-  font-weight: 600;
+  padding-inline-end: 28px !important;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
   position: relative;
 }
 
-.zao-custom-dropdown-button:hover,
-.zao-custom-dropdown.zao-open > .zao-custom-dropdown-button {
-  background: color-mix(in srgb, CanvasText 18%, transparent);
-  border-color: color-mix(in srgb, CanvasText 18%, transparent);
-}
-
 .zao-custom-dropdown-button::after {
   content: "";
   position: absolute;
-  inset-inline-end: 12px;
+  inset-inline-end: 10px;
   top: 50%;
-  width: 6px;
-  height: 6px;
+  width: 5px;
+  height: 5px;
   border-inline-end: 1.5px solid currentColor;
   border-block-end: 1.5px solid currentColor;
   transform: translateY(-65%) rotate(45deg);
@@ -211,6 +266,11 @@ tab-group.zao-has-custom-icon .tab-group-label::before {
 .zao-custom-dropdown.zao-open > .zao-custom-dropdown-menu {
   display: grid;
   gap: 2px;
+}
+
+.zao-custom-dropdown.zao-open-up > .zao-custom-dropdown-menu {
+  top: auto;
+  bottom: calc(100% + 4px);
 }
 
 .zao-custom-dropdown-item {
@@ -417,20 +477,8 @@ tab-group.zao-has-custom-icon .tab-group-label::before {
   flex-wrap: wrap !important;
 }
 
-.zao-backup-btn {
-  appearance: none !important;
-  background: color-mix(in srgb, currentColor 10%, transparent) !important;
-  color: inherit !important;
-  border: 1px solid color-mix(in srgb, currentColor 18%, transparent) !important;
-  border-radius: 6px !important;
-  padding: 5px 12px !important;
-  font-size: 12px !important;
-  cursor: pointer !important;
-}
-
-.zao-backup-btn:hover {
-  background: color-mix(in srgb, currentColor 16%, transparent) !important;
-}
+/* .zao-backup-btn shares its surface/typography/hover rules with
+   .zao-custom-dropdown-button above. */
 
 @media (max-width: 520px) {
   .zao-control-row,

@@ -1,5 +1,7 @@
 // Zen Tab Wand — tab enumeration + DOM helpers.
 
+import { closestFolderGroup, isUnsetLabel } from "./config.mjs";
+
 export const getTabTitle = (tab) => {
   if (!tab?.isConnected) return "";
   const labelAttr = tab.getAttribute("label");
@@ -167,13 +169,14 @@ export const getEligibleTabs = () => {
     })
     .map((tab, idx) => {
       const url = getTabUrl(tab);
-      const currentGroupEl = tab.closest("tab-group");
+      const currentGroupEl = closestFolderGroup(tab);
+      const rawLabel = currentGroupEl?.getAttribute("label") || "";
       return {
         id: idx,
         title: getTabTitle(tab) || "(untitled)",
         url,
         hostname: getHostname(url),
-        currentGroup: currentGroupEl?.getAttribute("label") || null,
+        currentGroup: isUnsetLabel(rawLabel) ? null : rawLabel,
         _tab: tab,
       };
     });

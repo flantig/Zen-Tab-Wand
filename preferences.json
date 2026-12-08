@@ -31,6 +31,12 @@
     "defaultValue": false
   },
   {
+    "type": "checkbox",
+    "label": "Follow Group Rules order — arrange sidebar groups and the tabs inside them to match the table above",
+    "property": "extensions.zen-auto-organize.sort-by-rule-order",
+    "defaultValue": true
+  },
+  {
     "type": "dropdown",
     "label": "Rule matching priority — choose whether URL/domain matches or title matches are checked first",
     "property": "extensions.zen-auto-organize.match-mode",

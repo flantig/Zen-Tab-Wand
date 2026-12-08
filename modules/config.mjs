@@ -13,7 +13,7 @@
 export const LOG = "[ZenTabWand]";
 
 // +tag.N suffix (dev builds only) flags a stale module-cache load in the Browser Console.
-export const BUILD_VERSION = "1.0.6";
+export const BUILD_VERSION = "1.0.7";
 
 export const CONFIG = {
   MAX_INIT_CHECKS: 50,
@@ -41,6 +41,7 @@ export const CONFIG = {
   COLLAPSED_GROUPS_PREF: "extensions.zen-auto-organize.collapsed-groups-json",
   MINIMAL_STYLE_PREF: "extensions.zen-auto-organize.minimal-style",
   STRICT_RULES_PREF: "extensions.zen-auto-organize.strict-rules",
+  SORT_BY_RULE_ORDER_PREF: "extensions.zen-auto-organize.sort-by-rule-order",
   MATCH_MODE_PREF: "extensions.zen-auto-organize.match-mode",
   GRADIENT_STYLE_PREF: "extensions.zen-auto-organize.gradient-style",
 
@@ -90,6 +91,7 @@ export const CONFIG = {
 
   RULES_URL: "chrome://sine/content/zen-tab-wand/rules.json",
   CSS_URL: "chrome://sine/content/zen-tab-wand/userChrome.css",
+  DONATE_URL: "https://paypal.me/tangysalmon",
 
   POPOVER_GAP_PX: 8,
 };
@@ -98,6 +100,12 @@ export const CONFIG = {
 // group — invisible in source, so it's named here.
 export const ZEN_UNSET_LABEL = "​";
 export const isUnsetLabel = (label) => !label || label === ZEN_UNSET_LABEL;
+
+// Zen renders ungrouped/nested split views as `<tab-group split-view-group="true">`.
+// Folder-group lookups must exclude those so Pass 1 / dissolve / consolidate never
+// treat a split view as a named group folder.
+export const FOLDER_GROUP_SELECTOR = "tab-group:not([split-view-group])";
+export const closestFolderGroup = (el) => el?.closest?.(FOLDER_GROUP_SELECTOR) || null;
 
 // Used if rules.json is missing/malformed and the Sine pref is unset.
 export const DEFAULT_RULES = [
