@@ -18,6 +18,7 @@ A one-click tab tidier for [Zen Browser](https://zen-browser.app), installed via
 - [Backup & Restore](#backup--restore)
 - [Privacy](#privacy)
 - [Reporting bugs](#reporting-bugs)
+- [Support](#support)
 - [License](#license)
 
 ## How it works

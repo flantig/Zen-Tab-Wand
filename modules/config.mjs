@@ -101,6 +101,12 @@ export const CONFIG = {
 export const ZEN_UNSET_LABEL = "​";
 export const isUnsetLabel = (label) => !label || label === ZEN_UNSET_LABEL;
 
+// Zen renders ungrouped/nested split views as `<tab-group split-view-group="true">`.
+// Folder-group lookups must exclude those so Pass 1 / dissolve / consolidate never
+// treat a split view as a named group folder.
+export const FOLDER_GROUP_SELECTOR = "tab-group:not([split-view-group])";
+export const closestFolderGroup = (el) => el?.closest?.(FOLDER_GROUP_SELECTOR) || null;
+
 // Used if rules.json is missing/malformed and the Sine pref is unset.
 export const DEFAULT_RULES = [
   { name: "Calendar", domains: ["calendar.google.com", "connect.garmin.com"] },

@@ -282,6 +282,9 @@ const closeCustomDropdowns = (dialog, except = null) => {
   }
 };
 
+const DIALOG_BOTTOM_PAD = 16;
+const DIALOG_TOP_CLEARANCE = 64;
+
 // Smoothly scroll Sine's settings <dialog> downward so `bottomTargetEl` (an
 // open dropdown menu or newly-unhidden conditional AI rows) is fully visible
 // without pushing `topAnchorEl` off the top beneath the dialog title bar.
@@ -292,12 +295,10 @@ const scrollRangeNow = (dialog, topAnchorEl, bottomTargetEl) => {
   const bottomRect = bottomTargetEl.getBoundingClientRect();
   if (!dialogRect.height || !bottomRect.height) return;
 
-  const bottomPad = 16;
-  const topClearance = 64;
-  const overflowBottom = bottomRect.bottom - (dialogRect.bottom - bottomPad);
+  const overflowBottom = bottomRect.bottom - (dialogRect.bottom - DIALOG_BOTTOM_PAD);
   if (overflowBottom <= 0) return;
 
-  const maxDown = Math.max(0, topRect.top - (dialogRect.top + topClearance));
+  const maxDown = Math.max(0, topRect.top - (dialogRect.top + DIALOG_TOP_CLEARANCE));
   const delta = Math.min(overflowBottom, maxDown);
   if (delta <= 0) return;
 
@@ -326,15 +327,24 @@ const openCustomDropdown = (dialog, wrap, button, menu) => {
     const btnRect = button.getBoundingClientRect();
     if (!dialogRect.height || !menuRect.height) return;
 
-    const overflowBottom = menuRect.bottom - (dialogRect.bottom - 16);
+    const overflowBottom = menuRect.bottom - (dialogRect.bottom - DIALOG_BOTTOM_PAD);
     if (overflowBottom <= 0) return;
 
     // Prefer scrolling Sine's scrollable <dialog> down so menus expand
-    // naturally downward; flip upward only if the dialog has no downward scroll room.
-    const remainingScroll = dialog.scrollHeight - dialog.clientHeight - dialog.scrollTop;
-    if (remainingScroll > 1) {
+    // naturally downward; only flip upward when the menu would still be clipped
+    // past the dialog bottom after scrolling and there is more room above
+    // (below the top bar) than below.
+    const remainingScroll = Math.max(0, dialog.scrollHeight - dialog.clientHeight - dialog.scrollTop);
+    const maxScroll = Math.min(
+      remainingScroll,
+      Math.max(0, btnRect.top - (dialogRect.top + DIALOG_TOP_CLEARANCE))
+    );
+    if (maxScroll > 1) {
       scrollRangeNow(dialog, button, menu);
-    } else if (btnRect.top - dialogRect.top > dialogRect.bottom - btnRect.bottom) {
+    }
+    const spaceAbove = btnRect.top - (dialogRect.top + DIALOG_TOP_CLEARANCE);
+    const spaceBelow = dialogRect.bottom - btnRect.bottom + maxScroll;
+    if (menuRect.bottom - maxScroll > dialogRect.bottom && spaceAbove > spaceBelow) {
       wrap.classList.add("zao-open-up");
     }
   });
@@ -422,10 +432,15 @@ const installCustomDropdown = (dialog, prefName) => {
     item.setAttribute("role", "option");
     item.addEventListener("click", (e) => {
       e.stopPropagation();
+      const prevValue = readStringPref(prefName, config.defaultValue);
       writeStringPref(prefName, value);
       closeCustomDropdowns(dialog);
       syncCustomDropdown(dialog, prefName);
-      updateConditionalFields(dialog);
+      // Changing AI_ENGINE_PREF synchronously triggers enginePrefObserver ->
+      // updateConditionalFields(dialog); avoid a redundant second pass.
+      if (prefName !== CONFIG.AI_ENGINE_PREF || prevValue === value) {
+        updateConditionalFields(dialog);
+      }
       if (prefName === CONFIG.AI_ENGINE_PREF && (value === "local" || value === "ollama")) {
         scrollRevealedAIFieldsIntoView(dialog);
       }
@@ -447,7 +462,10 @@ const installCustomDropdown = (dialog, prefName) => {
     if (e.key === "ArrowDown" || e.key === "Enter" || e.key === " ") {
       e.preventDefault();
       openCustomDropdown(dialog, wrap, button, menu);
-      wrap.querySelector(".zao-custom-dropdown-item:not(.zao-option-hidden)")?.focus();
+      const focusTarget =
+        wrap.querySelector(".zao-custom-dropdown-item.zao-selected:not(.zao-option-hidden)") ||
+        wrap.querySelector(".zao-custom-dropdown-item:not(.zao-option-hidden)");
+      focusTarget?.focus({ preventScroll: true });
     }
   });
   menu.addEventListener("keydown", (e) => {
@@ -822,9 +840,9 @@ const injectSupportButton = (dialog) => {
   const topBar = dialog.querySelector(".sineItemPreferenceDialogTopBar");
   if (!topBar || topBar.querySelector(".zao-support-btn")) return;
 
-  // Use a real HTML <button> so it inherits Firefox's native in-content button
-  // theme and Sine's `.sineItemPreferenceDialogTopBar > button` styling
-  // identically to Close. Sine wires Close synchronously before loadPrefs().
+  // Use a real HTML <button> so both Support and Close share the scoped
+  // `.zao-our-dialog .sineItemPreferenceDialogTopBar > button` style in
+  // userChrome.css. Sine wires Close synchronously before loadPrefs().
   const btn = h("button", { class: "zao-support-btn" });
   btn.type = "button";
   btn.title = `Support Zen Tab Wand (${CONFIG.DONATE_URL})`;
@@ -845,9 +863,13 @@ const injectSupportButton = (dialog) => {
     window.open(CONFIG.DONATE_URL, "_blank", "noopener,noreferrer");
   });
 
-  const titleEl = topBar.querySelector("h3");
-  const closeBtn = topBar.querySelector("button");
-  if (titleEl && titleEl.parentNode === topBar) {
+  const titleEl = topBar.querySelector(":scope > h3");
+  const closeBtn = topBar.querySelector(":scope > button");
+  // Inserting Support before Close would otherwise make Support the first
+  // focusable element for `<dialog>.showModal()`. Keep Close as the default
+  // dialog focus target so pressing Enter/Space never opens PayPal accidentally.
+  if (closeBtn && !dialog.querySelector("[autofocus]")) closeBtn.autofocus = true;
+  if (titleEl) {
     topBar.insertBefore(btn, titleEl.nextSibling);
   } else if (closeBtn) {
     topBar.insertBefore(btn, closeBtn);

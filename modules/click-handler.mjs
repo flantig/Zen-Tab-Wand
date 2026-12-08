@@ -2,7 +2,7 @@
 // Sequences: wiggle → consolidate → load rules → dissolve stale → enumerate tabs
 //            → Pass 1 → apply → optional Pass 2 → ungrouped-to-top → rule-order sort → sync colors.
 
-import { CONFIG, LOG, BUILD_VERSION } from "./config.mjs";
+import { CONFIG, FOLDER_GROUP_SELECTOR, LOG, BUILD_VERSION, closestFolderGroup } from "./config.mjs";
 // (CONFIG is used inside the click pipeline for thresholds, pref names, and DOM ids.)
 import { loadRules, readSkipDomainsPref, isMinimalStyle, isStrictRulesEnforced, isRuleOrderSortEnabled, getAIEngine, getOllamaHost, getOllamaModel, getAINewGroupBehavior, getAIExistingBehavior, getAITitleLearning } from "./rules.mjs";
 import { getEligibleTabs } from "./tabs.mjs";
@@ -31,7 +31,7 @@ const buildTitleAuditGroups = (tabs, rules) => {
   const ruleNameByLower = new Map(rules.map((r) => [String(r.name || "").toLocaleLowerCase(), r.name]));
   const byName = new Map();
   for (const tab of tabs || []) {
-    const currentName = tab._tab?.closest("tab-group")?.getAttribute("label") || tab.currentGroup || "";
+    const currentName = closestFolderGroup(tab._tab)?.getAttribute("label") || tab.currentGroup || "";
     const ruleName = ruleNameByLower.get(String(currentName).toLocaleLowerCase());
     if (!ruleName) continue;
     if (!byName.has(ruleName)) byName.set(ruleName, { name: ruleName, tabs: [] });
@@ -108,6 +108,21 @@ const applyStickiness = (pass2) => {
       displaced.map((t) => `${t.hostname} (in "${t.currentGroup}")`)
     );
     pass2.skipped = [...(pass2.skipped || []), ...displaced];
+  }
+};
+
+// Resync Zen's empty-tab sentinel and Firefox's cached tab indices after raw
+// `tabsContainer.insertBefore` moves (skip-domains / dissolve / moveUngroupedToTop)
+// so gBrowser.handleTabMove snapshots accurate previous indices and first-attempt
+// tab drags work reliably (avoids Windows "sticky-drag" symptom).
+const settleTabList = (stage = "tab-list settle") => {
+  try {
+    window.gZenWorkspaces?.makeSureEmptyTabIsFirst?.();
+    window.gBrowser?.tabContainer?._invalidateCachedTabs?.();
+    window.gZenWorkspaces?.updateTabsContainers?.();
+    void window.gBrowser?.tabs?.length;
+  } catch (e) {
+    console.warn(`${LOG} ${stage} failed (non-fatal):`, e);
   }
 };
 
@@ -525,7 +540,7 @@ export const handleOrganizeClick = async () => {
                   // Use closest() rather than parentElement — Zen often wraps
                   // a tab in an intermediate container inside the tab-group,
                   // so parentElement isn't the tab-group element directly.
-                  if (tab.closest("tab-group")) {
+                  if (closestFolderGroup(tab)) {
                     try {
                       tabsContainer.insertBefore(tab, tabsContainer.firstChild);
                       movedSkipped++;
@@ -557,17 +572,7 @@ export const handleOrganizeClick = async () => {
     // 8b. Order rule-matched group folders by rule row order and tabs inside
     // each rule group by pill order (skipped in fresh-like modes, which ignore rules).
     if (!isFreshLike && isRuleOrderSortEnabled()) {
-      // Settle tab indices after raw insertBefore moves (skip-domains / dissolve /
-      // moveUngroupedToTop) so gBrowser.handleTabMove snapshots accurate previous
-      // indices and doesn't silently suppress TabMove / TabGroupMoved events.
-      try {
-        window.gZenWorkspaces?.makeSureEmptyTabIsFirst?.();
-        window.gBrowser?.tabContainer?._invalidateCachedTabs?.();
-        window.gZenWorkspaces?.updateTabsContainers?.();
-        void window.gBrowser?.tabs?.length;
-      } catch (e) {
-        console.warn(`${LOG} pre-order tab-index settle failed (non-fatal):`, e);
-      }
+      settleTabList("pre-order tab-index settle");
       const ordered = applyRuleOrdering(workspaceId, rules);
       if (ordered.groupsMoved > 0 || ordered.tabsMoved > 0) {
         console.log(
@@ -580,18 +585,16 @@ export const handleOrganizeClick = async () => {
     const colored = syncAllGroupColors(workspaceId, rules);
     if (colored > 0) console.log(`${LOG} synced styling on ${colored} group(s) (minimal=${isMinimalStyle()})`);
 
-    // DIAGNOSTIC: detect tab-group nesting. tab-group inside another tab-group
-    // is a Zen-API bug (their tab-group system isn't designed to nest). If we
-    // ever see nested > 0, our addTabGroup call is anchoring at a tab inside
-    // an existing group and Zen ends up creating a child group.
+    // DIAGNOSTIC: detect folder tab-group nesting (ignoring Zen's split-view-group
+    // wrappers, which legitimately nest inside folder groups).
     try {
-      const allGroups = document.querySelectorAll("tab-group").length;
-      const nestedGroups = document.querySelectorAll("tab-group tab-group").length;
+      const allGroups = document.querySelectorAll(FOLDER_GROUP_SELECTOR).length;
+      const nestedSelector = `${FOLDER_GROUP_SELECTOR} ${FOLDER_GROUP_SELECTOR}`;
+      const nestedGroups = document.querySelectorAll(nestedSelector).length;
       if (nestedGroups > 0) {
         console.warn(`${LOG} ⚠ NESTED TAB-GROUPS DETECTED: ${nestedGroups} group(s) inside other groups (total ${allGroups}). This is the "subgroup" bug — investigating anchor points for gBrowser.addTabGroup.`);
-        // Log each nested pair so we can identify which groups are the parent/child.
-        for (const inner of document.querySelectorAll("tab-group tab-group")) {
-          const parent = inner.parentElement?.closest("tab-group");
+        for (const inner of document.querySelectorAll(nestedSelector)) {
+          const parent = closestFolderGroup(inner.parentElement);
           console.warn(`  nested: "${inner.getAttribute("label") || "(unlabeled)"}" inside "${parent?.getAttribute("label") || "(unlabeled)"}"`);
         }
       }
@@ -599,20 +602,7 @@ export const handleOrganizeClick = async () => {
       console.error(`${LOG} nesting diagnostic failed:`, e);
     }
 
-    // Tab-list settle: after raw `tabsContainer.insertBefore(...)` moves used
-    // by skip-domain parking / strict-mode ejection / moveUngroupedToTop, the
-    // gBrowser's internal `_tPos` cache and the workspace tab-container state
-    // are out of sync with the DOM. Symptom: the first drag attempt on any
-    // sorted tab is silently dropped — second attempt works because some
-    // intervening event resync the bookkeeping. Trigger that resync explicitly.
-    try {
-      window.gZenWorkspaces?.updateTabsContainers?.();
-      // Force gBrowser to rebuild its position cache by reading .tabs (which
-      // some Firefox versions invalidate via the getter; harmless if not).
-      void window.gBrowser?.tabs?.length;
-    } catch (e) {
-      console.warn(`${LOG} tab-list settle failed (non-fatal):`, e);
-    }
+    settleTabList();
   } finally {
     console.groupEnd();
   }

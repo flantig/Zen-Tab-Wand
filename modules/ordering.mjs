@@ -103,7 +103,8 @@ export const sortTabsForRule = (
   ruleOrRules,
   { matchMode = "url-then-title", getTabInfo = (x) => x } = {},
 ) => {
-  if (!Array.isArray(items) || items.length < 2) return [...(items || [])];
+  if (!Array.isArray(items)) return [];
+  if (items.length < 2) return [...items];
   const pills = Array.isArray(ruleOrRules)
     ? ruleOrRules.flatMap((r) => getOrderedMatches(r))
     : getOrderedMatches(ruleOrRules);
