@@ -31,6 +31,12 @@
     "defaultValue": false
   },
   {
+    "type": "checkbox",
+    "label": "Sort by rule order — order group folders by rule rows and tabs inside each group by chip order",
+    "property": "extensions.zen-auto-organize.sort-by-rule-order",
+    "defaultValue": true
+  },
+  {
     "type": "dropdown",
     "label": "Rule matching priority — choose whether URL/domain matches or title matches are checked first",
     "property": "extensions.zen-auto-organize.match-mode",

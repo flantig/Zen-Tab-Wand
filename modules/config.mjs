@@ -41,6 +41,7 @@ export const CONFIG = {
   COLLAPSED_GROUPS_PREF: "extensions.zen-auto-organize.collapsed-groups-json",
   MINIMAL_STYLE_PREF: "extensions.zen-auto-organize.minimal-style",
   STRICT_RULES_PREF: "extensions.zen-auto-organize.strict-rules",
+  SORT_BY_RULE_ORDER_PREF: "extensions.zen-auto-organize.sort-by-rule-order",
   MATCH_MODE_PREF: "extensions.zen-auto-organize.match-mode",
   GRADIENT_STYLE_PREF: "extensions.zen-auto-organize.gradient-style",
 

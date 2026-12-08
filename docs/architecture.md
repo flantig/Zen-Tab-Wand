@@ -91,7 +91,7 @@ browser-ui.mjs    browser-hooks.mjs   (browser context)
 prefs-ui.mjs ─── widget.mjs ─── color-picker.mjs / emoji-picker.mjs   (prefs context)
 ```
 
-**Not pictured above**: `modules/dedupe.mjs` (see [module-dedupe.md](module-dedupe.md)) is a pure, zero-dependency leaf module at the same "foundational" level as `config.mjs`. Both `ai.mjs` and `ollama.mjs` import from it; `ollama.mjs` also imports `embedBatch` directly from `ai.mjs` — a cross-import between the two engine modules, but not a cycle, since `ai.mjs` never imports from `ollama.mjs`.
+**Not pictured above**: `modules/dedupe.mjs` (see [module-dedupe.md](module-dedupe.md)) and `modules/ordering.mjs` (see [module-ordering.md](module-ordering.md)) are pure, zero-dependency leaf modules at the same "foundational" level as `config.mjs`. `dedupe.mjs` is imported by `ai.mjs` and `ollama.mjs` (`ollama.mjs` also imports `embedBatch` directly from `ai.mjs`, which is acyclic). `ordering.mjs` is imported by `rules.mjs`, `pass1.mjs`, and `groups.mjs`.
 
 ## The tidy-button click flow
 
@@ -117,14 +117,15 @@ Then, if the AI engine is set to anything other than `"off"`:
 12. **Preview gate** — Preview Only always opens `showPreviewModal`; Ollama rule-mutating flows also open it before writing rules; Local's plain (non-Fresh) path opens it too, but only when that run actually produced a new group — a run that only did existing-group work still applies directly. With AI title learning enabled, reviewed `T` chips are proposed from actual tab titles as separate title-rule proposals before the modal opens, including an audit of tabs already inside rule-named groups
 13. **applyPass2** — execute the (possibly user-edited) plan: move tabs into existing groups, create new ones, optionally grow rule domains and apply kept title-rule proposals
 14. **fresh-categories cleanup** — if mode is `"fresh-categories"`, dissolve any group that has zero tabs after the rebuild
+    *(Pass 2's `finally` calls `setButtonThinking(false)` to restore the wand before post-pass cleanup)*
 
 Finally for every click:
 
-15. **moveUngroupedToTop** (groups.mjs) — anything still ungrouped is shoved to the top
-16. **syncAllGroupColors** (groups.mjs) — push per-rule colors onto every rule-matched group (catches groups Pass 1 didn't touch)
-17. **nesting diagnostic** — log a warning if any tab-group ended up nested inside another (a Zen DOM-API edge case)
-18. **tab-list settle** — call `gZenWorkspaces.updateTabsContainers()` and read `gBrowser.tabs.length` to force Firefox to rebuild its `_tPos` cache. Without this, dragging a sorted tab requires two attempts on Windows because the first drag uses the stale tab-position cache (sticky-drag symptom)
-19. **setButtonThinking(false)** — restore the wand
+15. **moveUngroupedToTop** (groups.mjs) — anything still ungrouped (including ungrouped split views) is shoved to the top
+16. **applyRuleOrdering** (groups.mjs, skipped in fresh-like modes and gated by `sort-by-rule-order`, default on) — settles tab indices, then orders rule-matched `<tab-group>` folders top-to-bottom beneath ungrouped tabs to match `rules[]` row order, and orders tabs inside each rule-matched group to match that rule's chip order (`getOrderedMatches`)
+17. **syncAllGroupColors** (groups.mjs) — push per-rule colors onto every rule-matched group (catches groups Pass 1 didn't touch)
+18. **nesting diagnostic** — log a warning if any tab-group ended up nested inside another (a Zen DOM-API edge case)
+19. **tab-list settle** — call `gZenWorkspaces.updateTabsContainers()` and read `gBrowser.tabs.length` to force Firefox to rebuild its `_tPos` cache. Without this, dragging a sorted tab requires two attempts on Windows because the first drag uses the stale tab-position cache (sticky-drag symptom)
 
 ## State persistence
 
@@ -133,6 +134,7 @@ All prefs use the `extensions.zen-auto-organize.*` prefix (legacy; preserved acr
 - **Rules** live in `extensions.zen-auto-organize.rules-json` (a JSON-encoded array). Read/written by `rules.mjs`. Observed by the widget so external changes (right-click "Add to Rule" submenu, Backup & Restore import, AI Pass 2) refresh the table live.
 - **Skip domains** live in `extensions.zen-auto-organize.skip-domains-json` (a JSON-encoded array of hostname patterns). Read by click-handler step 6 to park matching tabs at the top of the workspace.
 - **Strict rule enforcement** lives in `extensions.zen-auto-organize.strict-rules` (boolean, default false). When true, click-handler step 9 ejects any tab that does not match its current group under the active URL/title match mode.
+- **Sort by rule order** lives in `extensions.zen-auto-organize.sort-by-rule-order` (boolean, default true). When true (outside fresh-like AI modes), click-handler step 16 sorts rule-matched group folders by `rules[]` row order and tabs inside each group by chip order (`getOrderedMatches`).
 - **Rule matching priority** lives in `extensions.zen-auto-organize.match-mode` (`"url-only" | "title-only" | "url-then-title" | "title-then-url"`, default `"url-then-title"`).
 - **Gradient style** lives in `extensions.zen-auto-organize.gradient-style` (`"left-right"` by default) and controls how two-color rule gradients are drawn.
 - **Minimal style** lives in `extensions.zen-auto-organize.minimal-style`. Observed by `setupMinimalStylePrefObserver` (browser-hooks.mjs) so the style flips live across all workspaces.

@@ -15,6 +15,9 @@ Everything that pokes at `<tab-group>` elements: lookup, color application, diss
 | `moveUngroupedToTop(workspaceId)` | Pushes any remaining ungrouped tab to the top of the workspace's `tabsContainer`, preserving relative DOM order. |
 | `dissolveStaleGroups(workspaceId, rules)` | Moves tabs out of any group whose label isn't in the rules, then removes the empty group. Runs BEFORE Pass 1. |
 | `consolidateDuplicateGroups(workspaceId)` | Merges multiple groups sharing a label into the first; removes the empty duplicates. Runs FIRST so `findExistingGroup` sees a deduplicated state. |
+| `sortRuleGroupsInSidebar(workspaceId, rules, opts?)` | Orders direct rule-matched `<tab-group>` folders in `tabsContainer` to match `rules[]` row order, directly below top ungrouped tabs and ahead of non-rule groups and `#tabbrowser-arrowscrollbox-periphery`. |
+| `sortTabsInRuleGroups(workspaceId, rules, opts?)` | Orders tabs (and split-view wrappers) inside each rule-matched `<tab-group>`'s `.tab-group-container` by `getOrderedMatches(rule)`, preserving `.zen-tab-group-start`, label/overflow chrome, nested `zen-glance-tab`s, and collapse state. |
+| `applyRuleOrdering(workspaceId, rules, opts?)` | Runs `sortRuleGroupsInSidebar` then `sortTabsInRuleGroups` and returns `{ groupsMoved, groupsSorted, tabsMoved }`. |
 
 ## Named vs hex color application
 
@@ -44,3 +47,9 @@ For hex, the setter would write `var(--tab-group-color-#abc)` which is undefined
 ## Why a "consolidate" pass exists
 
 Before the find-existing-by-fallback fix, applying Pass 1 against a workspace where Zen's `tab-group[zen-workspace-id="..."]` attribute lookup failed would create new groups even though same-name ones existed. Users ended up with duplicate "Shopping" groups. Consolidation self-heals: every tidy click merges any same-name groups back into one.
+
+## Zen DOM invariants for rule-order sorting
+
+- **`tabsContainer` periphery & ungrouped split views**: Zen keeps `#tabbrowser-arrowscrollbox-periphery` (which holds `#tabs-newtab-button`) as the last child of `tabsContainer`. `moveUngroupedToTop` moves ungrouped `<tab>`s and top-level ungrouped split views (`<tab-group split-view-group="true">` / `<tab-split-view-wrapper>`) to the top, and `sortRuleGroupsInSidebar` anchors rule groups immediately after that top region and before non-rule groups or `#tabbrowser-arrowscrollbox-periphery` (never `appendChild`).
+- **`.tab-group-container` & `.zen-tab-group-start`**: Zen renders tabs inside `.tab-group-container` after a leading `.zen-tab-group-start` sentinel, while `.tab-group-label-container` and `.tab-group-overflow-count-container` sit as siblings on `<tab-group>`. `sortTabsInRuleGroups` iterates only direct children of `.tab-group-container` so sentinels, chrome containers, and `<tab zen-glance-tab="true">` nodes nested inside `.tab-content` stay untouched. Reordering happens in place while collapsed — Zen's `#observeTabChanges` updates `aria-posinset`/`aria-hidden` automatically without expanding or transiently clearing `COLLAPSED_GROUPS_PREF`.
+- **SessionStore / multi-window sync**: `click-handler.mjs` settles tab indices right after `moveUngroupedToTop` so `gBrowser.handleTabMove` snapshots accurate previous indices, and `performTabTreeMove` guards against empty `<tab-group>` / `<tab-split-view-wrapper>` containers (since `#handleTabMove` reads `previousTabStates[0]`).

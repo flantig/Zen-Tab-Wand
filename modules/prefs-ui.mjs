@@ -68,7 +68,7 @@ const SECTION_DESCRIPTIONS = [
   ],
   [
     "Look & Feel",
-    "Tweaks to how grouped tabs render and how URL/title rules are prioritized.",
+    "Tweaks to how grouped tabs render, sort, and how URL/title rules are prioritized.",
   ],
   [
     "AI Sorting",
@@ -124,12 +124,14 @@ const findPrefRow = (dialog, prefName) => {
 const CHECKBOX_RIGHT_PREFS = [
   CONFIG.MINIMAL_STYLE_PREF,
   CONFIG.STRICT_RULES_PREF,
+  CONFIG.SORT_BY_RULE_ORDER_PREF,
   CONFIG.AI_OLLAMA_WARMUP_PREF,
 ];
 
 const CONTROL_ROW_PREFS = [
   CONFIG.MINIMAL_STYLE_PREF,
   CONFIG.STRICT_RULES_PREF,
+  CONFIG.SORT_BY_RULE_ORDER_PREF,
   CONFIG.MATCH_MODE_PREF,
   CONFIG.GRADIENT_STYLE_PREF,
   CONFIG.AI_ENGINE_PREF,

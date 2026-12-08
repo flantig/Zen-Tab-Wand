@@ -4,7 +4,9 @@
 
 import { CONFIG, GRADIENT_STYLES, LOG, bgForName, isZenColorName, isValidHex } from "./config.mjs";
 import { findCustomIcon, readCustomIconsPref } from "./custom-icons.mjs";
-import { getGradientStyle, isMinimalStyle } from "./rules.mjs";
+import { getGradientStyle, getMatchMode, isMinimalStyle } from "./rules.mjs";
+import { getHostname, getTabTitle, getTabUrl } from "./tabs.mjs";
+import { partitionGroupsForRules, sortTabsForRule } from "./ordering.mjs";
 
 // Find an existing tab-group with the given label in the given workspace.
 // Tries direct attribute match first (which doesn't always work because Zen doesn't
@@ -290,17 +292,22 @@ export const moveUngroupedToTop = (workspaceId) => {
   const tabsContainer = window.gZenWorkspaces?.activeWorkspaceElement?.tabsContainer;
   if (!tabsContainer) return 0;
 
+  const escapedWs = escapeAttrValue(workspaceId);
   const ungrouped = [];
   for (const child of tabsContainer.children) {
-    if (child.tagName?.toLowerCase() !== "tab") continue;
-    if (
-      child.isConnected &&
-      child.getAttribute("zen-workspace-id") === workspaceId &&
-      !child.pinned &&
-      !child.hasAttribute("zen-empty-tab") &&
-      !child.hasAttribute("zen-glance-tab") &&
-      !child.hasAttribute("zen-essential")
-    ) {
+    const tag = child.tagName?.toLowerCase();
+    if (tag === "tab") {
+      if (
+        child.isConnected &&
+        child.getAttribute("zen-workspace-id") === workspaceId &&
+        !child.pinned &&
+        !child.hasAttribute("zen-empty-tab") &&
+        !child.hasAttribute("zen-glance-tab") &&
+        !child.hasAttribute("zen-essential")
+      ) {
+        ungrouped.push(child);
+      }
+    } else if (isUngroupedSplitView(child, escapedWs)) {
       ungrouped.push(child);
     }
   }
@@ -519,4 +526,254 @@ export const consolidateDuplicateGroups = (workspaceId) => {
   }
 
   return { mergedLabels, tabsMoved: totalTabsMoved };
+};
+
+// Wrap DOM moves in Firefox/Zen's handleTabMove when available so SessionStore
+// and ZenWindowSync see TabMove/TabGroupMoved even when no tab changed groups.
+// Guard against empty <tab-group> / <tab-split-view-wrapper> containers because
+// Tabbrowser.#handleTabMove reads previousTabStates[0].tabIndex unconditionally.
+const performTabTreeMove = (element, domMoveFn) => {
+  const browser = globalThis.gBrowser;
+  const moveApi =
+    typeof browser?.handleTabMove === "function"
+      ? browser.handleTabMove.bind(browser)
+      : typeof browser?.zenHandleTabMove === "function"
+        ? browser.zenHandleTabMove.bind(browser)
+        : null;
+  const tag = element?.tagName?.toLowerCase();
+  const isContainer = tag === "tab-group" || tag === "tab-split-view-wrapper";
+  const hasTabs = !isContainer || (element.tabs ? element.tabs.length > 0 : Boolean(element.querySelector?.("tab")));
+  if (moveApi && hasTabs) {
+    moveApi(element, domMoveFn);
+  } else {
+    domMoveFn();
+  }
+};
+
+const escapeAttrValue = (value) =>
+  String(value).replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+
+// Top-level ungrouped split view in Zen (<tab-group split-view-group="true">)
+// or Firefox (<tab-split-view-wrapper>): visually an ungrouped tab pair, not a
+// named group folder, so it stays at the top alongside ungrouped <tab>s.
+const isUngroupedSplitView = (el, escapedWs) => {
+  if (!el?.isConnected || el.pinned) return false;
+  const tag = el.tagName?.toLowerCase();
+  if (tag !== "tab-split-view-wrapper" && !(tag === "tab-group" && el.hasAttribute("split-view-group"))) {
+    return false;
+  }
+  return Boolean(el.querySelector(`tab[zen-workspace-id="${escapedWs}"]`));
+};
+
+const isWorkspaceFolderGroup = (el, escapedWs) =>
+  Boolean(
+    el?.isConnected &&
+    el.tagName?.toLowerCase() === "tab-group" &&
+    !el.pinned &&
+    !el.hasAttribute("split-view-group") &&
+    el.querySelector(`tab[zen-workspace-id="${escapedWs}"]`)
+  );
+
+/**
+ * Reorder rule-matched `<tab-group>` folders in the active workspace's
+ * `tabsContainer` to match `rules[]` row order, directly beneath top ungrouped
+ * tabs (and ungrouped split views) and ahead of non-rule groups and
+ * `#tabbrowser-arrowscrollbox-periphery`.
+ *
+ * @returns {number} count of `<tab-group>` DOM moves performed.
+ */
+export const sortRuleGroupsInSidebar = (workspaceId, rules, opts = {}) => {
+  const tabsContainer =
+    opts.tabsContainer ?? globalThis.window?.gZenWorkspaces?.activeWorkspaceElement?.tabsContainer;
+  if (!workspaceId || !tabsContainer || !Array.isArray(rules) || rules.length === 0) return 0;
+
+  const move = opts.moveNode ?? performTabTreeMove;
+  const escapedWs = escapeAttrValue(workspaceId);
+  const children = Array.from(tabsContainer.children);
+  const workspaceGroups = children.filter((el) => isWorkspaceFolderGroup(el, escapedWs));
+  if (workspaceGroups.length === 0) return 0;
+
+  const { orderedRuleGroups } = partitionGroupsForRules(workspaceGroups, rules, {
+    getLabel: (el) => el.getAttribute("label") || "",
+  });
+  if (orderedRuleGroups.length === 0) return 0;
+
+  // After moveUngroupedToTop(), ungrouped <tab>s, zen-empty-tab, and ungrouped
+  // split views sit at the top of tabsContainer. Anchor before the first child
+  // outside that top region and outside ruleGroupSet (first non-rule group or
+  // #tabbrowser-arrowscrollbox-periphery) so we never append below "+ New Tab".
+  const ruleGroupSet = new Set(orderedRuleGroups);
+  const insertAnchor =
+    children.find(
+      (el) =>
+        el.tagName?.toLowerCase() !== "tab" &&
+        !isUngroupedSplitView(el, escapedWs) &&
+        !ruleGroupSet.has(el)
+    ) || null;
+
+  let moved = 0;
+  let nextAnchor = insertAnchor;
+  for (let i = orderedRuleGroups.length - 1; i >= 0; i--) {
+    const groupEl = orderedRuleGroups[i];
+    const alreadyInPlace = nextAnchor
+      ? groupEl.nextElementSibling === nextAnchor
+      : groupEl === tabsContainer.lastElementChild;
+    if (alreadyInPlace) {
+      nextAnchor = groupEl;
+    } else {
+      try {
+        move(groupEl, () => tabsContainer.insertBefore(groupEl, nextAnchor));
+        moved++;
+        nextAnchor = groupEl;
+      } catch (e) {
+        console.error(`${LOG} sortRuleGroupsInSidebar: failed moving "${groupEl.getAttribute("label")}":`, e);
+      }
+    }
+  }
+
+  return moved;
+};
+
+const isMovableGroupTab = (el, workspaceId) =>
+  Boolean(
+    el?.isConnected &&
+    el.tagName?.toLowerCase() === "tab" &&
+    el.getAttribute("zen-workspace-id") === workspaceId &&
+    !el.pinned &&
+    !el.hasAttribute("zen-empty-tab") &&
+    !el.hasAttribute("zen-glance-tab") &&
+    !el.hasAttribute("zen-essential")
+  );
+
+const collectMovableGroupItems = (container, workspaceId, escapedWs) => {
+  const items = [];
+  for (const el of Array.from(container.children)) {
+    if (!el?.isConnected) continue;
+    const tag = el.tagName?.toLowerCase();
+    if (tag === "tab") {
+      if (!isMovableGroupTab(el, workspaceId)) continue;
+      items.push({
+        el,
+        tabInfos: [{ hostname: getHostname(getTabUrl(el)), title: getTabTitle(el) }],
+      });
+    } else if (
+      tag === "tab-split-view-wrapper" ||
+      (tag === "tab-group" && el.hasAttribute("split-view-group"))
+    ) {
+      const innerTabs = Array.from(
+        el.querySelectorAll(`tab[zen-workspace-id="${escapedWs}"]`)
+      ).filter((t) => isMovableGroupTab(t, workspaceId));
+      if (innerTabs.length === 0) continue;
+      items.push({
+        el,
+        tabInfos: innerTabs.map((t) => ({ hostname: getHostname(getTabUrl(t)), title: getTabTitle(t) })),
+      });
+    }
+  }
+  return items;
+};
+
+/**
+ * Reorder tabs inside every rule-matched `<tab-group>` in the active workspace
+ * to follow that rule's pill order (`getOrderedMatches`), preserving ties and
+ * parking unmatched tabs at the bottom of the group.
+ *
+ * Iterates direct children of `.tab-group-container` (matching Zen's
+ * MozTabbrowserTabGroup.tabs) so `.zen-tab-group-start`, label/overflow chrome,
+ * and nested `<tab zen-glance-tab="true">` elements inside `.tab-content` stay
+ * untouched.
+ *
+ * @returns {{ groupsSorted: number, tabsMoved: number }}
+ */
+export const sortTabsInRuleGroups = (workspaceId, rules, opts = {}) => {
+  const tabsContainer =
+    opts.tabsContainer ?? globalThis.window?.gZenWorkspaces?.activeWorkspaceElement?.tabsContainer;
+  if (!workspaceId || !tabsContainer || !Array.isArray(rules) || rules.length === 0) {
+    return { groupsSorted: 0, tabsMoved: 0 };
+  }
+
+  const matchMode = opts.matchMode ?? getMatchMode();
+  const move = opts.moveNode ?? performTabTreeMove;
+  const escapedWs = escapeAttrValue(workspaceId);
+
+  const rulesByName = new Map();
+  for (const rule of rules) {
+    if (!rule?.name) continue;
+    if (!rulesByName.has(rule.name)) rulesByName.set(rule.name, []);
+    rulesByName.get(rule.name).push(rule);
+  }
+
+  let groupsSorted = 0;
+  let tabsMoved = 0;
+
+  for (const groupEl of Array.from(tabsContainer.children)) {
+    if (!isWorkspaceFolderGroup(groupEl, escapedWs)) continue;
+    const label = groupEl.getAttribute("label") || "";
+    const matchingRules = rulesByName.get(label);
+    if (!matchingRules) continue;
+
+    const container =
+      groupEl.groupContainer ||
+      groupEl.querySelector?.(":scope > .tab-group-container") ||
+      groupEl;
+    const movable = collectMovableGroupItems(container, workspaceId, escapedWs);
+    if (movable.length < 2) continue;
+
+    const sorted = sortTabsForRule(movable, matchingRules, {
+      matchMode,
+      getTabInfo: (entry) => entry.tabInfos,
+    });
+    if (movable.every((entry, idx) => entry === sorted[idx])) continue;
+
+    // Anchor after the movable run (null in Zen's .tab-group-container, or
+    // .tab-group-overflow-count-container in flat fallback markup) so leading
+    // .zen-tab-group-start and label/overflow chrome never move.
+    const containerChildren = Array.from(container.children);
+    const movableElSet = new Set(movable.map((m) => m.el));
+    const firstMovableIdx = containerChildren.findIndex((el) => movableElSet.has(el));
+    let endAnchor = null;
+    for (let i = firstMovableIdx + 1; i < containerChildren.length; i++) {
+      if (!movableElSet.has(containerChildren[i])) {
+        endAnchor = containerChildren[i];
+        break;
+      }
+    }
+
+    // Reorder directly inside the container without expanding collapsed groups:
+    // every item is already a member of this group, and Zen's #observeTabChanges
+    // updates aria-posinset/aria-hidden automatically. Expanding+re-collapsing
+    // here would cause a 1-frame flash and transiently clear COLLAPSED_GROUPS_PREF.
+    let movedInGroup = 0;
+    let nextAnchor = endAnchor;
+    for (let i = sorted.length - 1; i >= 0; i--) {
+      const el = sorted[i].el;
+      const alreadyInPlace = nextAnchor
+        ? el.nextElementSibling === nextAnchor
+        : el === container.lastElementChild;
+      if (alreadyInPlace) {
+        nextAnchor = el;
+      } else {
+        try {
+          move(el, () => container.insertBefore(el, nextAnchor));
+          movedInGroup++;
+          nextAnchor = el;
+        } catch (e) {
+          console.error(`${LOG} sortTabsInRuleGroups: failed moving tab in "${label}":`, e);
+        }
+      }
+    }
+
+    if (movedInGroup > 0) {
+      groupsSorted++;
+      tabsMoved += movedInGroup;
+    }
+  }
+
+  return { groupsSorted, tabsMoved };
+};
+
+export const applyRuleOrdering = (workspaceId, rules, opts = {}) => {
+  const groupsMoved = sortRuleGroupsInSidebar(workspaceId, rules, opts);
+  const { groupsSorted, tabsMoved } = sortTabsInRuleGroups(workspaceId, rules, opts);
+  return { groupsMoved, groupsSorted, tabsMoved };
 };

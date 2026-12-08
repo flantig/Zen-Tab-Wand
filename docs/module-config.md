@@ -33,6 +33,7 @@ RULES_PREF                    // string pref holding the JSON-encoded rules arra
 SKIP_DOMAINS_PREF             // string pref holding the JSON-encoded skip-domains array
 MINIMAL_STYLE_PREF            // bool pref for the address-bar styling toggle
 STRICT_RULES_PREF             // bool pref — eject unmatched tabs from rule-named groups
+SORT_BY_RULE_ORDER_PREF       // bool pref (default true) — sort folders by rule rows & tabs by chip order
 MATCH_MODE_PREF               // string: url-only | title-only | url-then-title | title-then-url
 GRADIENT_STYLE_PREF           // string: left-right | right-left | top-bottom | bottom-top | diagonal-down | diagonal-up | radial
 AI_ENGINE_PREF                // string: "" | "local" | "ollama"

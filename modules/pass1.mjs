@@ -4,23 +4,9 @@
 import { LOG } from "./config.mjs";
 import { findExistingGroup, expandIfCollapsed, collapseGroup, applyGroupAppearance, findSafeInsertAnchor } from "./groups.mjs";
 import { getMatchMode } from "./rules.mjs";
+import { matchesDomain, matchesTitle } from "./ordering.mjs";
 
-// Match a hostname against a single rule-domain pattern.
-//   "host.com"    matches the bare host AND any subdomain
-//   "*.host.com"  matches subdomains only (NOT the bare host)
-export const matchesDomain = (hostname, pattern) => {
-  if (!hostname || !pattern) return false;
-  if (pattern.startsWith("*.")) {
-    const base = pattern.slice(2);
-    return hostname.endsWith("." + base);
-  }
-  return hostname === pattern || hostname.endsWith("." + pattern);
-};
-
-export const matchesTitle = (title, term) => {
-  if (!title || !term) return false;
-  return title.toLocaleLowerCase().includes(term.toLocaleLowerCase());
-};
+export { matchesDomain, matchesTitle };
 
 const ruleMatchesDomain = (tabInfo, rule) =>
   (rule.domains || []).some((d) => matchesDomain(tabInfo.hostname, d));

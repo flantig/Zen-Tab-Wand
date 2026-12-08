@@ -41,6 +41,8 @@ See [architecture.md](architecture.md) for the full picture; the short version:
 - [chrome-globals.md](chrome-globals.md) — primer on Firefox chrome script globals (read this first)
 - [auto-organize.md](auto-organize.md) — entry point
 - [module-config.md](module-config.md) — constants, palette, AI tuning, pref-key map
+- [module-ordering.md](module-ordering.md) — pure rule-order scoring and sorting primitives (zero Firefox globals)
+- [module-dedupe.md](module-dedupe.md) — pure cross-engine new-group name-collision dedupe
 - [module-rules.md](module-rules.md) — rules pref I/O + AI-engine accessor functions
 - [module-tabs.md](module-tabs.md) — tab enumeration + DOM helpers
 - [module-groups.md](module-groups.md) — tab-group manipulation + coloring

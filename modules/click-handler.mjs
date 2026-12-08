@@ -1,12 +1,13 @@
 // Zen Tab Wand — tidy-button click orchestrator.
 // Sequences: wiggle → consolidate → load rules → dissolve stale → enumerate tabs
-//            → Pass 1 → apply → ungrouped-to-top → sync colors.
+//            → Pass 1 → apply → optional Pass 2 → ungrouped-to-top → rule-order sort → sync colors.
 
 import { CONFIG, LOG, BUILD_VERSION } from "./config.mjs";
 // (CONFIG is used inside the click pipeline for thresholds, pref names, and DOM ids.)
-import { loadRules, readSkipDomainsPref, isMinimalStyle, isStrictRulesEnforced, getAIEngine, getOllamaHost, getOllamaModel, getAINewGroupBehavior, getAIExistingBehavior, getAITitleLearning } from "./rules.mjs";
+import { loadRules, readSkipDomainsPref, isMinimalStyle, isStrictRulesEnforced, isRuleOrderSortEnabled, getAIEngine, getOllamaHost, getOllamaModel, getAINewGroupBehavior, getAIExistingBehavior, getAITitleLearning } from "./rules.mjs";
 import { getEligibleTabs } from "./tabs.mjs";
 import {
+  applyRuleOrdering,
   consolidateDuplicateGroups,
   dissolveStaleGroups,
   dissolveEmptyGroups,
@@ -552,6 +553,28 @@ export const handleOrganizeClick = async () => {
     // 8. Push any remaining ungrouped tabs to the top of the list.
     const movedUp = moveUngroupedToTop(workspaceId);
     if (movedUp > 0) console.log(`${LOG} moved ${movedUp} ungrouped tab(s) to the top of the list`);
+
+    // 8b. Order rule-matched group folders by rule row order and tabs inside
+    // each rule group by pill order (skipped in fresh-like modes, which ignore rules).
+    if (!isFreshLike && isRuleOrderSortEnabled()) {
+      // Settle tab indices after raw insertBefore moves (skip-domains / dissolve /
+      // moveUngroupedToTop) so gBrowser.handleTabMove snapshots accurate previous
+      // indices and doesn't silently suppress TabMove / TabGroupMoved events.
+      try {
+        window.gZenWorkspaces?.makeSureEmptyTabIsFirst?.();
+        window.gBrowser?.tabContainer?._invalidateCachedTabs?.();
+        window.gZenWorkspaces?.updateTabsContainers?.();
+        void window.gBrowser?.tabs?.length;
+      } catch (e) {
+        console.warn(`${LOG} pre-order tab-index settle failed (non-fatal):`, e);
+      }
+      const ordered = applyRuleOrdering(workspaceId, rules);
+      if (ordered.groupsMoved > 0 || ordered.tabsMoved > 0) {
+        console.log(
+          `${LOG} rule-order sort: moved ${ordered.groupsMoved} group(s), reordered ${ordered.tabsMoved} tab(s) across ${ordered.groupsSorted} group(s)`
+        );
+      }
+    }
 
     // 9. Sync per-rule styling on every rule-matched group (covers groups Pass 1 didn't touch).
     const colored = syncAllGroupColors(workspaceId, rules);
