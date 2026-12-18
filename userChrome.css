@@ -69,6 +69,22 @@ tab-group.zao-has-custom-icon .tab-group-label::before {
 
 /* ─── 2. Toolbar Button ──────────────────────────────────────────────────── */
 
+/* Fade the wand like Zen's native separator buttons: hidden at rest, 50% while
+   the sidebar is hovered, full on hover. Zen (gh-15724) moved this fade from
+   the toolbarbutton onto its .toolbarbutton-icon/-text children, which our
+   inline-SVG button lacks, so we mirror it on the SVG. Non-!important, so the
+   thinking pulse below still shows the wand while AI runs. */
+.pinned-tabs-container-separator #tab-wand-button svg {
+  opacity: 0;
+  transition: opacity 0.15s;
+}
+#navigator-toolbox[zen-has-implicit-hover="true"] .pinned-tabs-container-separator #tab-wand-button svg {
+  opacity: var(--zen-opacity-50, 0.5);
+}
+#navigator-toolbox[zen-has-implicit-hover="true"] .pinned-tabs-container-separator #tab-wand-button:hover svg {
+  opacity: 1;
+}
+
 /* Wiggle the wand on click. */
 @keyframes zao-wand-wiggle {
   0%   { transform: rotate(0deg); }
