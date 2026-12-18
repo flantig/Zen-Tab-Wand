@@ -85,6 +85,20 @@ tab-group.zao-has-custom-icon .tab-group-label::before {
   opacity: 1;
 }
 
+/* At rest Zen draws the separator line through each separator toolbarbutton
+   as a background sized calc(100% - 4px), the 4px being the trailing inset
+   meant for the last button. The wand sits before the clear button, so that
+   inset becomes a gap mid-line; span its full width unless the clear button
+   is turned off (then the wand is last and keeps Zen's inset). */
+.pinned-tabs-container-separator #tab-wand-button {
+  background-size: 100% 1px;
+}
+@media -moz-pref("zen.view.show-clear-tabs-button", false) {
+  .pinned-tabs-container-separator #tab-wand-button {
+    background-size: calc(100% - 4px) 1px;
+  }
+}
+
 /* Wiggle the wand on click. */
 @keyframes zao-wand-wiggle {
   0%   { transform: rotate(0deg); }
