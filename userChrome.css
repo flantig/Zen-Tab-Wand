@@ -89,13 +89,15 @@ tab-group.zao-has-custom-icon .tab-group-label::before {
    as a background sized calc(100% - 4px), the 4px being the trailing inset
    meant for the last button. The wand sits before the clear button, so that
    inset becomes a gap mid-line; span its full width unless the clear button
-   is turned off (then the wand is last and keeps Zen's inset). */
+   is turned off (then the wand is last and keeps Zen's inset).
+   !important is required: Sine loads mod CSS as a user sheet, and normal user
+   declarations lose to Zen's author sheet regardless of specificity. */
 .pinned-tabs-container-separator #tab-wand-button {
-  background-size: 100% 1px;
+  background-size: 100% 1px !important;
 }
 @media -moz-pref("zen.view.show-clear-tabs-button", false) {
   .pinned-tabs-container-separator #tab-wand-button {
-    background-size: calc(100% - 4px) 1px;
+    background-size: calc(100% - 4px) 1px !important;
   }
 }
 
