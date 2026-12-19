@@ -604,9 +604,10 @@ const unwrapToDirectChild = (container, node) => {
  *
  * Zen 1.27b calls `insertBefore.before(group)` unconditionally (throwing
  * TypeError on `null`) and does not unwrap `insertBefore` if it lives inside a
- * group or split view. Unwraps an optional `candidate`, prefers a non-group
- * direct child (such as `zen-empty-tab`, an ungrouped tab, or periphery), and
- * returns `null` only when `tabsContainer` is missing or completely empty.
+ * group or split view. Unwraps an optional `candidate`, otherwise prefers
+ * `#tabbrowser-arrowscrollbox-periphery` (appending new groups beneath ungrouped
+ * tabs), then the first folder `<tab-group>`, then the last/first direct child,
+ * returning `null` only when `tabsContainer` is missing or empty.
  *
  * @returns {Element|null}
  */
@@ -620,13 +621,16 @@ export const findSafeInsertAnchor = (workspaceId, candidate = null) => {
   }
 
   const children = Array.from(tabsContainer.children || []);
-  const topNonGroup = children.find((el) => !isGroupOrSplitContainer(el));
-  if (topNonGroup) return topNonGroup;
+  const periphery = children.find((el) => el.id === "tabbrowser-arrowscrollbox-periphery");
+  if (periphery) return periphery;
+
+  const firstFolderGroup = children.find((el) => isFolderGroup(el));
+  if (firstFolderGroup) return firstFolderGroup;
 
   return (
-    tabsContainer.firstChild ||
+    children[children.length - 1] ||
     tabsContainer.lastChild ||
-    tabsContainer.querySelector?.("#tabbrowser-arrowscrollbox-periphery") ||
+    tabsContainer.firstChild ||
     null
   );
 };

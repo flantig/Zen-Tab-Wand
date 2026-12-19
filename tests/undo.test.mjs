@@ -347,7 +347,10 @@ describe("transactional layout-only undo", () => {
     assert.equal(hasUndoSnapshot("ws-a"), true);
 
     // Enable Ollama for a no-op Pass 1 run, close a tab mid-await, then abort.
+    // Place tempTab at the top so pre-Pass-2 ungrouped-to-top ordering is a true no-op.
     const tempTab = env.addTab("ws-a", { url: "https://temp.test/", title: "Temp" });
+    const wsATabs = env.getWorkspace("ws-a").tabsContainer;
+    wsATabs.insertBefore(tempTab, wsATabs.firstChild);
     const { runPromise } = await startHangingOllamaRun(prefs, 3000);
     tempTab.close();
     await handleOrganizeClick({ now: () => 3500 });
@@ -583,7 +586,10 @@ describe("transactional layout-only undo", () => {
     assert.equal(hasUndoSnapshot("ws-b"), true);
 
     // Block while another organize run is active without consuming snapshot.
-    env.addTab("ws-a", { url: "https://wait.test/", title: "Wait" });
+    // Place waitTab at the top so pre-Pass-2 ungrouped-to-top ordering is a true no-op.
+    const waitTab = env.addTab("ws-a", { url: "https://wait.test/", title: "Wait" });
+    const wsATabs = env.getWorkspace("ws-a").tabsContainer;
+    wsATabs.insertBefore(waitTab, wsATabs.firstChild);
     env.gZenWorkspaces.switchWorkspace("ws-a");
     const { runPromise: busyRun } = await startHangingOllamaRun(prefs, 3000);
 

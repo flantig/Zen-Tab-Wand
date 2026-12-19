@@ -25,7 +25,11 @@ import { runPass1, applyPass1, matchesDomain } from "./pass1.mjs";
 import { runPass2, runPass2Fresh, applyPass2 } from "./ai.mjs";
 import { createProgressTracker } from "./progress-tracker.mjs";
 import { checkOllamaReady, reportOllamaError, normalizeOllamaHost, runPass2Ollama, runPass2OllamaFresh, classifyExistingGroupsBatch, proposeTitleTermPatches } from "./ollama.mjs";
-import { getWorkspaceWandButton, setWandProgressState } from "./browser-ui.mjs";
+import {
+  getWorkspaceWandButton,
+  scrollWorkspaceToTop,
+  setWandProgressState,
+} from "./browser-ui.mjs";
 import {
   DEFAULT_AI_EXISTING_BEHAVIOR,
   DEFAULT_AI_NEW_GROUP_BEHAVIOR,
@@ -190,6 +194,52 @@ const applyStickiness = (pass2) => {
 };
 
 const defaultNow = () => globalThis.performance?.now?.() ?? Date.now();
+
+/**
+ * Push ungrouped tabs to the top of `workspaceId`, optionally apply rule-order
+ * sorting (with a preceding tab-index settle), and optionally sync rule styling
+ * while updating whether any DOM or style mutation occurred.
+ */
+const orderAndSyncWorkspace = (
+  workspaceId,
+  rules,
+  { isFreshLike, didMutateDom, settleStage, syncColors = true },
+) => {
+  let mutated = didMutateDom;
+
+  const movedUp = moveUngroupedToTop(workspaceId);
+  if (movedUp > 0) {
+    mutated = true;
+    console.log(`${LOG} moved ${movedUp} ungrouped tab(s) to the top of the list`);
+  }
+
+  if (!isFreshLike && isRuleOrderSortEnabled()) {
+    settleTabList(settleStage);
+    const ordered = applyRuleOrdering(workspaceId, rules);
+    if (ordered.groupsMoved > 0 || ordered.tabsMoved > 0) {
+      mutated = true;
+      console.log(
+        `${LOG} rule-order sort: moved ${ordered.groupsMoved} group(s), reordered ${ordered.tabsMoved} tab(s) across ${ordered.groupsSorted} group(s)`
+      );
+    }
+  }
+
+  if (syncColors) {
+    const preColorSnap = !mutated ? captureWorkspaceSnapshot(workspaceId) : null;
+    const colored = syncAllGroupColors(workspaceId, rules);
+    if (colored > 0) {
+      console.log(`${LOG} synced styling on ${colored} group(s) (minimal=${isMinimalStyle()})`);
+    }
+    if (preColorSnap && colored > 0) {
+      const postColorSnap = captureWorkspaceSnapshot(workspaceId);
+      if (postColorSnap && postColorSnap.signature !== preColorSnap.signature) {
+        mutated = true;
+      }
+    }
+  }
+
+  return mutated;
+};
 
 /**
  * Handle a wand button click with single-flight protection per window.
@@ -465,6 +515,23 @@ export const handleOrganizeClick = async (options = {}) => {
       // also run as a rule-audit pass over tabs already inside rule groups.
       shouldRunPass2 = aiEngine !== "off" &&
         (isFreshLike ? tabs.length > 0 : unmatched.length > 0 || titleAuditGroups.length > 0);
+
+      // 6c. Order unsorted tabs to the top and keep the sidebar scrolled to the
+      // wand progress bar BEFORE Pass 2 starts so users see unsorted tabs at the
+      // top and progress in view while Pass 2 runs. Skipped for fresh-like modes
+      // so identify-only / fresh-categories never mutate DOM before Pass 2.
+      if (!isFreshLike && (didMutateDom || shouldRunPass2)) {
+        didMutateDom = orderAndSyncWorkspace(workspaceId, rules, {
+          isFreshLike: false,
+          didMutateDom,
+          settleStage: "pre-pass2 tab-index settle",
+          syncColors: isRuleOrderSortEnabled(),
+        });
+        if (didMutateDom) settleTabList("pre-pass2 tab-index settle");
+        scrollWorkspaceToTop(workspaceId);
+      } else if (didMutateDom || shouldRunPass2) {
+        scrollWorkspaceToTop(workspaceId);
+      }
       const isTitleAuditOnly = !isFreshLike && unmatched.length === 0 && titleAuditGroups.length > 0;
       const pass1Sorted = (isFreshLike || isTitleAuditOnly) ? 0 : (tabs.length - unmatched.length);
       const isPreviewRun = willRunUsePreviewModal({
@@ -803,36 +870,13 @@ export const handleOrganizeClick = async (options = {}) => {
 
       if (signal.aborted) return;
 
-      // 8. Push any remaining ungrouped tabs to the top of the list.
-      const movedUp = moveUngroupedToTop(workspaceId);
-      if (movedUp > 0) {
-        didMutateDom = true;
-        console.log(`${LOG} moved ${movedUp} ungrouped tab(s) to the top of the list`);
-      }
-
-      // 8b. Order rule-matched group folders by rule row order and tabs inside
-      // each rule group by pill order (skipped in fresh-like modes, which ignore rules).
-      if (!isFreshLike && isRuleOrderSortEnabled()) {
-        settleTabList("pre-order tab-index settle");
-        const ordered = applyRuleOrdering(workspaceId, rules);
-        if (ordered.groupsMoved > 0 || ordered.tabsMoved > 0) {
-          didMutateDom = true;
-          console.log(
-            `${LOG} rule-order sort: moved ${ordered.groupsMoved} group(s), reordered ${ordered.tabsMoved} tab(s) across ${ordered.groupsSorted} group(s)`
-          );
-        }
-      }
-
-      // 9. Sync per-rule styling on every rule-matched group (covers groups Pass 1 didn't touch).
-      const preColorSnap = !didMutateDom ? captureWorkspaceSnapshot(workspaceId) : null;
-      const colored = syncAllGroupColors(workspaceId, rules);
-      if (colored > 0) console.log(`${LOG} synced styling on ${colored} group(s) (minimal=${isMinimalStyle()})`);
-      if (preColorSnap && colored > 0) {
-        const postColorSnap = captureWorkspaceSnapshot(workspaceId);
-        if (postColorSnap && postColorSnap.signature !== preColorSnap.signature) {
-          didMutateDom = true;
-        }
-      }
+      // 8, 8b, 9. Final ungrouped-to-top, rule-order sort, and per-rule styling sync.
+      didMutateDom = orderAndSyncWorkspace(workspaceId, rules, {
+        isFreshLike,
+        didMutateDom,
+        settleStage: "pre-order tab-index settle",
+        syncColors: true,
+      });
 
       // DIAGNOSTIC: detect folder tab-group nesting (ignoring Zen's split-view-group
       // wrappers, which legitimately nest inside folder groups).
@@ -853,6 +897,9 @@ export const handleOrganizeClick = async (options = {}) => {
 
       settleTabList();
       settled = true;
+      if (didMutateDom) {
+        scrollWorkspaceToTop(workspaceId);
+      }
     } finally {
       console.groupEnd();
     }

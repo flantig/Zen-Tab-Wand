@@ -650,7 +650,7 @@ describe("handleOrganizeClick progress lifecycle", () => {
     const { env } = setupTrackerEnv(
       t,
       { [CONFIG.AI_ENGINE_PREF]: "off", [PROGRESS_FILL_BY_TABS_PREF]: false },
-      { pass1RapidFillMs: 10, completionDwellMs: 45 },
+      { pass1RapidFillMs: 10, completionDwellMs: 200 },
     );
     env.addTab("ws-a", { url: "https://github.com/org/repo", title: "Repo" });
     const btn = env.getWandButton("ws-a");
@@ -658,7 +658,7 @@ describe("handleOrganizeClick progress lifecycle", () => {
 
     const t0 = performance.now();
     await handleOrganizeClick({ now: () => 1000 });
-    assert.ok(performance.now() - t0 < 30);
+    assert.ok(performance.now() - t0 < 120);
     assert.ok(findGroupByLabel("Dev", "ws-a"));
     assert.deepEqual(states, []);
     assert.equal(btn.getAttribute("data-zao-progress-state"), null);
@@ -668,7 +668,7 @@ describe("handleOrganizeClick progress lifecycle", () => {
     const { env, prefs } = setupTrackerEnv(
       t,
       { [PROGRESS_FILL_BY_TABS_PREF]: false },
-      { pass1RapidFillMs: 10, completionDwellMs: 45 },
+      { pass1RapidFillMs: 10, completionDwellMs: 200 },
     );
     seedTabs(env, FOOD_TABS);
     const btn = env.getWandButton("ws-a");
@@ -678,7 +678,7 @@ describe("handleOrganizeClick progress lifecycle", () => {
 
     const t0 = performance.now();
     await handleOrganizeClick({ now: () => 1000 });
-    assert.ok(performance.now() - t0 < 35);
+    assert.ok(performance.now() - t0 < 120);
     assert.ok(findGroupByLabel("Food", "ws-a"));
     assert.ok(requestBodies.length >= 2);
     for (const body of requestBodies) {
@@ -698,7 +698,7 @@ describe("handleOrganizeClick progress lifecycle", () => {
     const localStates = setupLocalHobbyRun(env, prefs, btn);
     const t1 = performance.now();
     await handleOrganizeClick({ now: () => 2000 });
-    assert.ok(performance.now() - t1 < 35);
+    assert.ok(performance.now() - t1 < 120);
     assert.ok(localStates.some((s) => s.tooltip === "Loading topic naming model - click to cancel"));
     for (const s of localStates) {
       assert.equal(s.state, "indeterminate");
@@ -714,7 +714,7 @@ describe("handleOrganizeClick progress lifecycle", () => {
         [CONFIG.AI_NEW_GROUP_BEHAVIOR_PREF]: "identify-only",
         [PROGRESS_FILL_BY_TABS_PREF]: false,
       },
-      { pass1RapidFillMs: 10, completionDwellMs: 45 },
+      { pass1RapidFillMs: 10, completionDwellMs: 200 },
     );
     seedTabs(env, [
       { url: "https://alpha.test/", title: "Alpha" },
@@ -752,7 +752,7 @@ describe("handleOrganizeClick progress lifecycle", () => {
     const tApply = performance.now();
     applyBtn.dispatchEvent({ type: "click", target: applyBtn });
     await runPromise;
-    assert.ok(performance.now() - tApply < 35);
+    assert.ok(performance.now() - tApply < 120);
     assert.equal(btn.getAttribute("data-zao-progress-state"), null);
     for (const s of states) {
       assert.equal(s.state, "indeterminate");

@@ -23,6 +23,7 @@ import {
 import { applyPass1, runPass1 } from "../modules/pass1.mjs";
 import { applyPass2 } from "../modules/ai.mjs";
 import { handleOrganizeClick } from "../modules/click-handler.mjs";
+import { scrollWorkspaceToTop } from "../modules/browser-ui.mjs";
 import { setupTabGroupContextMenu, teardownTabGroupContextMenu } from "../modules/browser-hooks.mjs";
 import { installMockServices } from "./helpers/mock-prefs.mjs";
 import {
@@ -575,20 +576,40 @@ describe("pre-commit re-validation, rule patches, collapsed & split-view safety"
   });
 });
 
+const ollamaTransientPrefs = (rules) => ({
+  [CONFIG.RULES_PREF]: JSON.stringify(rules),
+  [CONFIG.AI_ENGINE_PREF]: "ollama",
+  [CONFIG.AI_EXISTING_BEHAVIOR_PREF]: "transient",
+  [CONFIG.AI_NEW_GROUP_BEHAVIOR_PREF]: "transient",
+  [CONFIG.AI_OLLAMA_HOST_PREF]: "http://127.0.0.1:11434",
+  [CONFIG.AI_OLLAMA_MODEL_PREF]: "test-model",
+});
+
+const installOllamaMockFetch = (t, onGenerate) => {
+  const prevFetch = globalThis.fetch;
+  t.after(() => {
+    globalThis.fetch = prevFetch;
+  });
+  globalThis.fetch = async (url) => {
+    const u = String(url);
+    if (u.includes("/api/tags")) {
+      return { ok: true, json: async () => ({ models: [{ name: "test-model" }] }) };
+    }
+    if (u.includes("/api/generate")) {
+      const responseMap = await onGenerate();
+      return { ok: true, text: async () => "", json: async () => ({ response: JSON.stringify(responseMap) }) };
+    }
+    return { ok: false, status: 404, text: async () => "not found", json: async () => ({}) };
+  };
+};
+
 describe("handleOrganizeClick mid-sort workspace switch", () => {
   it("keeps mutations in Workspace A and clears Workspace A wand thinking class after switching to Workspace B mid-Pass-2", async (t) => {
     const { env } = setupPass2Env(t, {
       workspaces: ["ws-a", "ws-b"],
-      extraPrefs: {
-        [CONFIG.RULES_PREF]: JSON.stringify([
-          { name: "Dev", domains: ["github.com"], titleTerms: [] },
-        ]),
-        [CONFIG.AI_ENGINE_PREF]: "ollama",
-        [CONFIG.AI_EXISTING_BEHAVIOR_PREF]: "transient",
-        [CONFIG.AI_NEW_GROUP_BEHAVIOR_PREF]: "transient",
-        [CONFIG.AI_OLLAMA_HOST_PREF]: "http://127.0.0.1:11434",
-        [CONFIG.AI_OLLAMA_MODEL_PREF]: "test-model",
-      },
+      extraPrefs: ollamaTransientPrefs([
+        { name: "Dev", domains: ["github.com"], titleTerms: [] },
+      ]),
     });
 
     const aDev = env.addTab("ws-a", { url: "https://github.com/a", title: "GH A" });
@@ -598,35 +619,13 @@ describe("handleOrganizeClick mid-sort workspace switch", () => {
     const bTab = env.addTab("ws-b", { url: "https://stay.wsb.test/", title: "Stay B" });
     const bSnapshot = env.getWorkspace("ws-b").tabsContainer.children.slice();
 
-    const prevFetch = globalThis.fetch;
-    t.after(() => {
-      globalThis.fetch = prevFetch;
+    installOllamaMockFetch(t, () => {
+      // Confirm wand A is marked thinking while Pass 2 is in flight, then switch to Workspace B.
+      assert.equal(env.getWandButton("ws-a").classList.contains("zao-thinking"), true);
+      assert.equal(env.getWandButton("ws-b").classList.contains("zao-thinking"), false);
+      env.gZenWorkspaces.switchWorkspace("ws-b");
+      return { 0: "Cooking", 1: "Cooking" };
     });
-
-    globalThis.fetch = async (url) => {
-      const u = String(url);
-      if (u.includes("/api/tags")) {
-        return {
-          ok: true,
-          json: async () => ({ models: [{ name: "test-model" }] }),
-        };
-      }
-      if (u.includes("/api/generate")) {
-        // Confirm wand A is marked thinking while Pass 2 is in flight, then switch to Workspace B.
-        assert.equal(env.getWandButton("ws-a").classList.contains("zao-thinking"), true);
-        assert.equal(env.getWandButton("ws-b").classList.contains("zao-thinking"), false);
-        env.gZenWorkspaces.switchWorkspace("ws-b");
-
-        return {
-          ok: true,
-          text: async () => "",
-          json: async () => ({
-            response: JSON.stringify({ 0: "Cooking", 1: "Cooking" }),
-          }),
-        };
-      }
-      return { ok: false, status: 404, text: async () => "not found", json: async () => ({}) };
-    };
 
     await handleOrganizeClick();
 
@@ -645,5 +644,287 @@ describe("handleOrganizeClick mid-sort workspace switch", () => {
     assert.equal(findGroupByLabel("Cooking", "ws-b"), null);
     assert.deepEqual(env.getWorkspace("ws-b").tabsContainer.children, bSnapshot);
     assert.equal(bTab.parentNode, env.getWorkspace("ws-b").tabsContainer);
+  });
+});
+
+const attachScrollbox = (wsEl, { scrollTop = 0, clientHeight = 600, scrollHeight = 1600 } = {}) => {
+  const scrollToCalls = [];
+  const scroller = {
+    scrollTop,
+    clientHeight,
+    scrollHeight,
+    scrollToCalls,
+    scrollTo(opts) {
+      scrollToCalls.push(opts);
+      this.scrollTop = opts.top;
+    },
+    getBoundingClientRect: () => ({ top: 0, bottom: clientHeight, height: clientHeight }),
+  };
+  const listeners = new Map();
+  const arrowScrollbox = {
+    scrollbox: scroller,
+    _ensureElementIsVisibleAnimationFrame: 0,
+    addEventListener(type, fn) {
+      if (!listeners.has(type)) listeners.set(type, []);
+      listeners.get(type).push(fn);
+    },
+    removeEventListener(type, fn) {
+      const list = listeners.get(type);
+      if (!list) return;
+      const idx = list.indexOf(fn);
+      if (idx >= 0) list.splice(idx, 1);
+    },
+    dispatchEvent(evt) {
+      for (const fn of [...(listeners.get(evt.type) || [])]) fn(evt);
+    },
+    listenerCount(type) {
+      return (listeners.get(type) || []).length;
+    },
+  };
+  wsEl.scrollbox = arrowScrollbox;
+  return { arrowScrollbox, scroller };
+};
+
+const createDeferred = () => {
+  let resolve;
+  const promise = new Promise((r) => {
+    resolve = r;
+  });
+  return { promise, resolve };
+};
+
+const installFakeRaf = (win) => {
+  const cancelledIds = [];
+  const callbacks = new Map();
+  let nextId = 100;
+  win.requestAnimationFrame = (cb) => {
+    const id = ++nextId;
+    callbacks.set(id, cb);
+    return id;
+  };
+  win.cancelAnimationFrame = (id) => {
+    cancelledIds.push(id);
+    callbacks.delete(id);
+  };
+  const flush = () => {
+    for (const cb of [...callbacks.values()]) cb();
+    callbacks.clear();
+  };
+  return { cancelledIds, callbacks, flush };
+};
+
+describe("overflowing sidebar ordering mid-Pass-2 and scrollWorkspaceToTop", () => {
+  it("anchors new groups at periphery, moves unsorted tabs above all Pass 1 groups mid-Pass-2, and holds scrollTop at 0", async (t) => {
+    const { env } = setupPass2Env(t, {
+      workspaces: ["ws-a"],
+      extraPrefs: ollamaTransientPrefs([
+        { name: "Dev", domains: ["github.com"], titleTerms: [] },
+        { name: "Docs", domains: ["developer.mozilla.org"], titleTerms: [] },
+        { name: "Media", domains: ["youtube.com"], titleTerms: [] },
+      ]),
+    });
+
+    const wsEl = env.getWorkspace("ws-a");
+    const { arrowScrollbox, scroller } = attachScrollbox(wsEl);
+
+    // Seed a realistic 24-tab overflowing workspace:
+    // leading zen-empty-tab, existing groups, rule-matched tabs, and unsorted tabs at the bottom.
+    const emptyTab = env.addTab("ws-a", { url: "about:blank", title: "", empty: true });
+    const existingMediaTabs = Array.from({ length: 4 }, (_, i) =>
+      env.addTab("ws-a", { url: `https://youtube.com/watch?v=${i}`, title: `Video ${i}` }),
+    );
+    env.addGroup("ws-a", { label: "Media", tabs: existingMediaTabs });
+
+    const existingDocsTabs = Array.from({ length: 4 }, (_, i) =>
+      env.addTab("ws-a", { url: `https://developer.mozilla.org/doc/${i}`, title: `Doc ${i}` }),
+    );
+    env.addGroup("ws-a", { label: "Docs", tabs: existingDocsTabs });
+
+    for (let i = 0; i < 6; i++) {
+      env.addTab("ws-a", { url: `https://github.com/org/repo-${i}`, title: `Repo ${i}` });
+    }
+    for (let i = 0; i < 4; i++) {
+      env.addTab("ws-a", { url: `https://developer.mozilla.org/new/${i}`, title: `New Doc ${i}` });
+    }
+
+    const unsortedTabs = Array.from({ length: 5 }, (_, i) =>
+      env.addTab("ws-a", { url: `https://unsorted-${i}.test/page`, title: `Unsorted ${i}` }),
+    );
+    // Mark an unsorted tab as selected to mimic active tab relocation during organize.
+    unsortedTabs[2].setAttribute("selected", "true");
+
+    // Verify findSafeInsertAnchor always picks periphery (never emptyTab or an ungrouped tab).
+    assert.equal(findSafeInsertAnchor("ws-a").id, "tabbrowser-arrowscrollbox-periphery");
+
+    // Simulate Zen jumping scrollTop to the bottom whenever tabs move into groups.
+    const origAddGroup = env.gBrowser.addTabGroup.bind(env.gBrowser);
+    env.gBrowser.addTabGroup = (...args) => {
+      const g = origAddGroup(...args);
+      scroller.scrollTop = 640;
+      arrowScrollbox._ensureElementIsVisibleAnimationFrame = 17;
+      return g;
+    };
+    const origMoveToGroup = env.gBrowser.moveTabToExistingGroup.bind(env.gBrowser);
+    env.gBrowser.moveTabToExistingGroup = (...args) => {
+      origMoveToGroup(...args);
+      scroller.scrollTop = 680;
+    };
+
+    const cancelledFrames = [];
+    env.window.cancelAnimationFrame = (id) => cancelledFrames.push(id);
+
+    let sawMidPass2Order = false;
+    installOllamaMockFetch(t, () => {
+      // MID-RUN assertion while Pass 2 is in flight:
+      // emptyTab -> all 5 unsorted tabs at top -> rule groups in rule order (Dev, Docs, Media) -> periphery.
+      const children = wsEl.tabsContainer.children;
+      assert.equal(children[0], emptyTab);
+      assert.deepEqual(children.slice(1, 6), unsortedTabs);
+      const groupLabels = children
+        .filter((el) => el.tagName === TAB_GROUP_TAG)
+        .map((el) => el.getAttribute("label"));
+      assert.deepEqual(groupLabels, ["Dev", "Docs", "Media"]);
+      assert.equal(children[children.length - 1].id, "tabbrowser-arrowscrollbox-periphery");
+      assert.equal(scroller.scrollTop, 0);
+      assert.equal(arrowScrollbox._ensureElementIsVisibleAnimationFrame, 0);
+      assert.ok(cancelledFrames.includes(17));
+      sawMidPass2Order = true;
+
+      return { 0: "Reading", 1: "Reading", 2: "Reading" };
+    });
+
+    await handleOrganizeClick({ now: () => 5000 });
+
+    assert.equal(sawMidPass2Order, true);
+    assert.equal(scroller.scrollTop, 0);
+
+    // Remaining 2 skipped unsorted tabs stay at top above all groups including new "Reading".
+    const finalChildren = wsEl.tabsContainer.children;
+    assert.equal(finalChildren[0], emptyTab);
+    assert.deepEqual(finalChildren.slice(1, 3), unsortedTabs.slice(3, 5));
+    const finalGroupLabels = finalChildren
+      .filter((el) => el.tagName === TAB_GROUP_TAG)
+      .map((el) => el.getAttribute("label"));
+    assert.deepEqual(finalGroupLabels, ["Dev", "Docs", "Media", "Reading"]);
+  });
+
+  it("findSafeInsertAnchor falls back to first folder group and last child when periphery is absent", (t) => {
+    const env = createFakeZenEnv({
+      workspaces: ["ws-noperiph"],
+      activeWorkspace: "ws-noperiph",
+      includePeriphery: false,
+    });
+    t.after(env.install());
+
+    const emptyTab = env.addTab("ws-noperiph", { url: "about:blank", title: "", empty: true });
+    const t1 = env.addTab("ws-noperiph", { url: "https://one.test/", title: "One" });
+    const t2 = env.addTab("ws-noperiph", { url: "https://two.test/", title: "Two" });
+    // Without periphery or groups, falls back to last child (below leading ungrouped tabs).
+    assert.equal(findSafeInsertAnchor("ws-noperiph"), t2);
+    assert.notEqual(findSafeInsertAnchor("ws-noperiph"), emptyTab);
+
+    // With a folder group present and no periphery, falls back to the first folder group.
+    const groupedTab = env.addTab("ws-noperiph", { url: "https://three.test/", title: "Three" });
+    const folder = env.addGroup("ws-noperiph", { label: "Existing", tabs: [groupedTab] });
+    assert.equal(findSafeInsertAnchor("ws-noperiph"), folder);
+    assert.equal(findSafeInsertAnchor("ws-noperiph", t1), t1);
+  });
+
+  const setupScrollGuardEnv = (t, scrollOpts) => {
+    const env = createFakeZenEnv({ workspaces: ["ws-a"], activeWorkspace: "ws-a" });
+    t.after(env.install());
+    const wsEl = env.getWorkspace("ws-a");
+    const { arrowScrollbox, scroller } = attachScrollbox(wsEl, scrollOpts);
+    const bgDeferred = createDeferred();
+    const flushDeferred = createDeferred();
+    const raf = installFakeRaf(env.window);
+    return { env, wsEl, arrowScrollbox, scroller, bgDeferred, flushDeferred, raf };
+  };
+
+  it("scrollWorkspaceToTop neutralizes pending rAF, _backgroundTabScrollPromise, promiseDocumentFlushed, and rAF jumps", async (t) => {
+    const { env, arrowScrollbox, scroller, bgDeferred, flushDeferred, raf } =
+      setupScrollGuardEnv(t, { scrollTop: 600 });
+    arrowScrollbox._ensureElementIsVisibleAnimationFrame = 42;
+
+    env.gBrowser.tabContainer._backgroundTabScrollPromise = bgDeferred.promise.then(() => {
+      // Simulate Zen's _notifyBackgroundTab calling ensureElementIsVisible on resolve.
+      scroller.scrollTop = 600;
+      arrowScrollbox._ensureElementIsVisibleAnimationFrame = 77;
+    });
+    env.window.promiseDocumentFlushed = () =>
+      flushDeferred.promise.then(() => {
+        scroller.scrollTop = 600;
+      });
+
+    scrollWorkspaceToTop("ws-a");
+
+    // Synchronous snap clears initial pending rAF and resets scrollTop to 0 instantly.
+    assert.equal(scroller.scrollTop, 0);
+    assert.deepEqual(scroller.scrollToCalls[0], { top: 0, behavior: "instant" });
+    assert.equal(arrowScrollbox._ensureElementIsVisibleAnimationFrame, 0);
+    assert.deepEqual(raf.cancelledIds, [42]);
+    assert.equal(arrowScrollbox.listenerCount("wheel"), 1);
+
+    // Resolve _backgroundTabScrollPromise -> cancels its newly queued rAF 77 and snaps back to 0.
+    bgDeferred.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+    assert.equal(scroller.scrollTop, 0);
+    assert.equal(arrowScrollbox._ensureElementIsVisibleAnimationFrame, 0);
+    assert.ok(raf.cancelledIds.includes(77));
+
+    // Resolve promiseDocumentFlushed -> snaps back to 0 and queues one final rAF.
+    flushDeferred.resolve();
+    await new Promise((r) => setTimeout(r, 0));
+    assert.equal(scroller.scrollTop, 0);
+    assert.equal(raf.callbacks.size, 1);
+
+    // Even if scrollTop jumped again before the frame, final rAF resets to 0 and cleans up listeners.
+    scroller.scrollTop = 600;
+    raf.flush();
+    assert.equal(scroller.scrollTop, 0);
+    assert.equal(arrowScrollbox.listenerCount("wheel"), 0);
+    assert.equal(arrowScrollbox.listenerCount("pointerdown"), 0);
+    assert.equal(arrowScrollbox.listenerCount("touchstart"), 0);
+  });
+
+  it("scrollWorkspaceToTop stops on user wheel, supersedes overlapping calls, and handles tall pinned sections", async (t) => {
+    const { env, wsEl, arrowScrollbox, scroller, bgDeferred, flushDeferred, raf } =
+      setupScrollGuardEnv(t, { scrollTop: 500, clientHeight: 600, scrollHeight: 1800 });
+
+    env.gBrowser.tabContainer._backgroundTabScrollPromise = bgDeferred.promise;
+    env.window.promiseDocumentFlushed = () => flushDeferred.promise;
+
+    // Overlapping calls must tear down prior listeners rather than stacking them.
+    scrollWorkspaceToTop("ws-a");
+    scrollWorkspaceToTop("ws-a");
+    assert.equal(scroller.scrollTop, 0);
+    assert.equal(arrowScrollbox.listenerCount("wheel"), 1);
+
+    // User manually scrolls down with wheel -> must immediately abort guard and never fight user.
+    scroller.scrollTop = 340;
+    arrowScrollbox.dispatchEvent({ type: "wheel" });
+    assert.equal(arrowScrollbox.listenerCount("wheel"), 0);
+    assert.equal(arrowScrollbox.listenerCount("pointerdown"), 0);
+    assert.equal(arrowScrollbox.listenerCount("touchstart"), 0);
+
+    bgDeferred.resolve();
+    flushDeferred.resolve();
+    await new Promise((r) => setTimeout(r, 0));
+    raf.flush();
+    assert.equal(scroller.scrollTop, 340);
+
+    // Tall pinned-tabs section pushing separator below clientHeight keeps separator visible near top.
+    const sep = wsEl.querySelector(".pinned-tabs-container-separator");
+    scroller.scrollTop = 0;
+    sep.getBoundingClientRect = () => ({ top: 720, bottom: 752, height: 32 });
+    env.gBrowser.tabContainer._backgroundTabScrollPromise = null;
+    env.window.promiseDocumentFlushed = undefined;
+    env.window.requestAnimationFrame = undefined;
+
+    scrollWorkspaceToTop("ws-a");
+    assert.equal(scroller.scrollTop, 720);
+    assert.equal(arrowScrollbox.listenerCount("wheel"), 0);
   });
 });
