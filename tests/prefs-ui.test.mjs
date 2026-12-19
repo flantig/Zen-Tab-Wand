@@ -12,42 +12,7 @@ import {
 } from "../modules/ai-engine-fields.mjs";
 import { updateConditionalFields } from "../modules/prefs-ui.mjs";
 import { createMockPrefs, installMockServices, PREF_CHANGED_TOPIC } from "./helpers/mock-prefs.mjs";
-
-const makeClassList = () => {
-  const classes = new Set();
-  return {
-    add(name) {
-      classes.add(name);
-    },
-    remove(name) {
-      classes.delete(name);
-    },
-    contains(name) {
-      return classes.has(name);
-    },
-    toggle(name, force) {
-      const shouldHave = force === undefined ? !classes.has(name) : Boolean(force);
-      if (shouldHave) classes.add(name);
-      else classes.delete(name);
-      return shouldHave;
-    },
-  };
-};
-
-const makeAttrs = () => {
-  const attrs = new Map();
-  return {
-    setAttribute(name, value) {
-      attrs.set(name, String(value));
-    },
-    getAttribute(name) {
-      return attrs.has(name) ? attrs.get(name) : null;
-    },
-    hasAttribute(name) {
-      return attrs.has(name);
-    },
-  };
-};
+import { installStubCSS, makeAttrs, makeClassList } from "./helpers/mock-dom.mjs";
 
 const makeFakeDropdown = (initialValue, options) => {
   const styles = new Map();
@@ -111,16 +76,6 @@ const makeFakeRow = ({ dropdown = null, nativeSelect = null } = {}) => ({
     return [];
   },
 });
-
-const installStubCSS = (t) => {
-  const hadCSS = Object.prototype.hasOwnProperty.call(globalThis, "CSS");
-  const prevCSS = globalThis.CSS;
-  globalThis.CSS = { escape: (s) => s };
-  t.after(() => {
-    if (hadCSS) globalThis.CSS = prevCSS;
-    else delete globalThis.CSS;
-  });
-};
 
 const makeFakeDialog = (rowsByPref) => {
   const byId = new Map();

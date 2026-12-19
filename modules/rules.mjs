@@ -5,11 +5,16 @@
 import {
   CONFIG,
   DEFAULT_GRADIENT_STYLE,
+  DEFAULT_PROGRESS_COLOR,
+  DEFAULT_PROGRESS_STYLE,
   DEFAULT_RULES,
   GRADIENT_STYLES,
   LOG,
+  PROGRESS_COLOR_PREF,
+  PROGRESS_STYLE_PREF,
   ZEN_COLOR_NAMES,
   isValidHex,
+  isValidProgressStyle,
 } from "./config.mjs";
 import {
   DEFAULT_AI_NEW_GROUP_BEHAVIOR,
@@ -262,6 +267,42 @@ export const getGradientStyle = () => {
     if (Object.prototype.hasOwnProperty.call(GRADIENT_STYLES, style)) return style;
   } catch {}
   return DEFAULT_GRADIENT_STYLE;
+};
+
+/**
+ * Read the selected sidebar progress indicator style from prefs.
+ * Checks own keys of `PROGRESS_STYLES` so prototype names (e.g. "toString")
+ * or unknown values fall back to `DEFAULT_PROGRESS_STYLE`.
+ */
+export const getProgressStyle = () => {
+  try {
+    const style = Services.prefs.getStringPref(PROGRESS_STYLE_PREF, DEFAULT_PROGRESS_STYLE);
+    if (isValidProgressStyle(style)) return style;
+  } catch {}
+  return DEFAULT_PROGRESS_STYLE;
+};
+
+/**
+ * Read the sidebar progress indicator hex color from prefs.
+ * Trims surrounding whitespace and validates strictly via `isValidHex`;
+ * invalid or missing values fall back to `DEFAULT_PROGRESS_COLOR`.
+ */
+export const getProgressColor = () => {
+  try {
+    const value = Services.prefs.getStringPref(PROGRESS_COLOR_PREF, DEFAULT_PROGRESS_COLOR).trim();
+    if (isValidHex(value)) return value;
+  } catch {}
+  return DEFAULT_PROGRESS_COLOR;
+};
+
+/**
+ * Return whether the progress color picker row applies to `style`.
+ * Normalizes unknown or missing values to `DEFAULT_PROGRESS_STYLE`, hiding
+ * the color row only in `"ring"` mode where the ring renders in white.
+ */
+export const isProgressColorVisible = (style) => {
+  const normalized = isValidProgressStyle(style) ? style : DEFAULT_PROGRESS_STYLE;
+  return normalized !== "ring";
 };
 
 // Returns "off" | "local" | "ollama" — Sine's "None" option stores "" here, which maps to "off".

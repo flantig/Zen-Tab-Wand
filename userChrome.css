@@ -72,17 +72,29 @@ tab-group.zao-has-custom-icon .tab-group-label::before {
 /* Fade the wand like Zen's native separator buttons: hidden at rest, 50% while
    the sidebar is hovered, full on hover. Zen (gh-15724) moved this fade from
    the toolbarbutton onto its .toolbarbutton-icon/-text children, which our
-   inline-SVG button lacks, so we mirror it on the SVG. Non-!important, so the
-   thinking pulse below still shows the wand while AI runs. */
-.pinned-tabs-container-separator #tab-wand-button svg {
+   inline-SVG button lacks, so we mirror it on the wand SVG. Non-!important, so
+   the thinking pulse below still shows the wand while AI runs. */
+.pinned-tabs-container-separator #tab-wand-button .toolbarbutton-box {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+}
+.pinned-tabs-container-separator #tab-wand-button svg.zao-wand-icon {
   opacity: 0;
   transition: opacity 0.15s;
 }
-#navigator-toolbox[zen-has-implicit-hover="true"] .pinned-tabs-container-separator #tab-wand-button svg {
+#navigator-toolbox[zen-has-implicit-hover="true"] .pinned-tabs-container-separator #tab-wand-button svg.zao-wand-icon {
   opacity: var(--zen-opacity-50, 0.5);
 }
-#navigator-toolbox[zen-has-implicit-hover="true"] .pinned-tabs-container-separator #tab-wand-button:hover svg {
+#navigator-toolbox[zen-has-implicit-hover="true"] .pinned-tabs-container-separator #tab-wand-button:hover svg.zao-wand-icon {
   opacity: 1;
+}
+.pinned-tabs-container-separator #tab-wand-button .zao-stop-icon,
+.pinned-tabs-container-separator #tab-wand-button .zao-progress-ring {
+  display: none;
 }
 
 /* At rest Zen draws the separator line through each separator toolbarbutton
@@ -112,23 +124,202 @@ tab-group.zao-has-custom-icon .tab-group-label::before {
   100% { transform: rotate(0deg); }
 }
 
-#tab-wand-button.zao-wiggling svg {
+#tab-wand-button.zao-wiggling svg.zao-wand-icon {
   animation: zao-wand-wiggle 550ms ease-in-out;
   transform-origin: 22% 78%;
 }
 
-/* AI Pass 2 in progress — applied by click-handler.mjs setButtonThinking().
-   A gentle pulse on the wand SVG (rather than an icon swap) so it's visible
-   in peripheral vision without being distracting. Kicks in after the wiggle
-   class is removed; the two never animate the SVG simultaneously. */
+/* AI Pass 2 in progress - applied by click-handler.mjs / browser-ui.mjs.
+   A gentle pulse on the wand SVG keeps backward compatibility when no
+   data-zao-progress-style attribute is set (e.g. legacy wand-fade checks). */
 @keyframes zao-thinking-pulse {
   0%   { opacity: 1;    transform: scale(1); }
   50%  { opacity: 0.55; transform: scale(0.92); }
   100% { opacity: 1;    transform: scale(1); }
 }
-#tab-wand-button.zao-thinking svg {
+@keyframes zao-progress-shimmer {
+  0%   { background-position: -60% 0; }
+  100% { background-position: 160% 0; }
+}
+@keyframes zao-progress-sheen {
+  0%   { background-position: 200% 0; }
+  100% { background-position: -100% 0; }
+}
+@keyframes zao-progress-solid-slide {
+  0%   { background-position: -40% 0; }
+  100% { background-position: 140% 0; }
+}
+
+#tab-wand-button.zao-thinking:not([data-zao-progress-style]) svg.zao-wand-icon,
+#tab-wand-button.zao-thinking[data-zao-progress-style="shimmer"] svg.zao-wand-icon,
+#tab-wand-button.zao-thinking[data-zao-progress-style="solid"] svg.zao-wand-icon {
+  opacity: 1 !important;
   animation: zao-thinking-pulse 1.2s ease-in-out infinite;
   transform-origin: center;
+}
+
+/* Shared shimmer + solid separator progress hairline overlay. Drawn on the
+   separator so progress stays visible even when sidebar buttons are hidden. */
+.pinned-tabs-container-separator[data-zao-progress-style="shimmer"],
+.pinned-tabs-container-separator[data-zao-progress-style="solid"] {
+  position: relative !important;
+}
+.pinned-tabs-container-separator[data-zao-progress-style="shimmer"]::after,
+.pinned-tabs-container-separator[data-zao-progress-style="solid"]::after {
+  content: "" !important;
+  position: absolute !important;
+  inset-inline-start: 0 !important;
+  top: 50% !important;
+  transform: translateY(-50%) !important;
+  height: 1px !important;
+  pointer-events: none !important;
+  z-index: 2 !important;
+  background-repeat: no-repeat !important;
+}
+
+:root {
+  --zao-progress-default-color: #7aa2f7;
+  --zao-ring-color: #ffffff;
+  --zao-stop-hover-color: #e06c75;
+}
+
+/* Shimmer style: indeterminate sweep and determinate fill with sheen. */
+.pinned-tabs-container-separator[data-zao-progress-style="shimmer"][data-zao-progress-state="indeterminate"]::after {
+  width: 100% !important;
+  background-image: linear-gradient(
+    90deg,
+    transparent 0%,
+    var(--zao-progress-color, var(--zao-progress-default-color)) 50%,
+    transparent 100%
+  ) !important;
+  background-size: 45% 100% !important;
+  animation: zao-progress-shimmer 1.3s ease-in-out infinite !important;
+}
+.pinned-tabs-container-separator[data-zao-progress-style="shimmer"][data-zao-progress-state="determinate"]::after {
+  width: var(--zao-progress-pct, 0%) !important;
+  background-image: linear-gradient(
+    90deg,
+    var(--zao-progress-color, var(--zao-progress-default-color)) 0%,
+    color-mix(in srgb, var(--zao-ring-color) 55%, var(--zao-progress-color, var(--zao-progress-default-color))) 50%,
+    var(--zao-progress-color, var(--zao-progress-default-color)) 100%
+  ) !important;
+  background-size: 200% 100% !important;
+  animation: zao-progress-sheen 1.4s linear infinite !important;
+  transition: width 180ms ease !important;
+}
+
+/* Solid style: indeterminate sliding segment and crisp determinate fill. */
+.pinned-tabs-container-separator[data-zao-progress-style="solid"][data-zao-progress-state="indeterminate"]::after {
+  width: 100% !important;
+  background-image: linear-gradient(
+    90deg,
+    var(--zao-progress-color, var(--zao-progress-default-color)),
+    var(--zao-progress-color, var(--zao-progress-default-color))
+  ) !important;
+  background-size: 35% 100% !important;
+  animation: zao-progress-solid-slide 1.2s ease-in-out infinite !important;
+}
+.pinned-tabs-container-separator[data-zao-progress-style="solid"][data-zao-progress-state="determinate"]::after {
+  width: var(--zao-progress-pct, 0%) !important;
+  background: var(--zao-progress-color, var(--zao-progress-default-color)) !important;
+  transition: width 180ms ease !important;
+}
+
+/* Hover/focus stop affordance for shimmer and solid modes inside the wand hit box. */
+#tab-wand-button.zao-thinking[data-zao-progress-style="shimmer"]:is(:hover, :focus-visible) svg.zao-wand-icon,
+#tab-wand-button.zao-thinking[data-zao-progress-style="solid"]:is(:hover, :focus-visible) svg.zao-wand-icon {
+  display: none !important;
+}
+#tab-wand-button.zao-thinking[data-zao-progress-style="shimmer"]:is(:hover, :focus-visible) .zao-stop-icon,
+#tab-wand-button.zao-thinking[data-zao-progress-style="solid"]:is(:hover, :focus-visible) .zao-stop-icon {
+  display: block !important;
+  opacity: 1 !important;
+  color: var(--zao-stop-hover-color) !important;
+  transition: color 150ms ease !important;
+}
+
+/* Ring style: transparent button with white stop square and concentric progress ring. */
+#tab-wand-button.zao-thinking[data-zao-progress-style="ring"],
+#tab-wand-button.zao-thinking[data-zao-progress-style="ring"]:hover,
+#tab-wand-button.zao-thinking[data-zao-progress-style="ring"]:focus-visible,
+#tab-wand-button.zao-thinking[data-zao-progress-style="ring"]:active,
+#tab-wand-button.zao-thinking[data-zao-progress-style="ring"] .toolbarbutton-box {
+  background: transparent !important;
+  background-color: transparent !important;
+  background-image: none !important;
+}
+#tab-wand-button.zao-thinking[data-zao-progress-style="ring"] svg.zao-wand-icon {
+  display: none !important;
+}
+#tab-wand-button.zao-thinking[data-zao-progress-style="ring"] .zao-stop-icon {
+  display: block !important;
+  opacity: 1 !important;
+  width: 10px !important;
+  height: 10px !important;
+  color: var(--zao-ring-color) !important;
+  transition: color 150ms ease !important;
+}
+#tab-wand-button.zao-thinking[data-zao-progress-style="ring"]:is(:hover, :focus-visible) .zao-stop-icon {
+  color: var(--zao-stop-hover-color) !important;
+}
+#tab-wand-button.zao-thinking[data-zao-progress-style="ring"] .zao-progress-ring {
+  display: block !important;
+  opacity: 1 !important;
+  position: absolute !important;
+  inset: 0 !important;
+  margin: auto !important;
+  pointer-events: none !important;
+  overflow: visible !important;
+  transform-origin: center !important;
+}
+#tab-wand-button.zao-thinking[data-zao-progress-style="ring"] .zao-progress-ring-track {
+  stroke: rgba(255, 255, 255, 0.25) !important;
+}
+#tab-wand-button.zao-thinking[data-zao-progress-style="ring"] .zao-progress-ring-arc {
+  stroke: var(--zao-ring-color) !important;
+  stroke-dasharray: 100 !important;
+}
+#tab-wand-button.zao-thinking[data-zao-progress-style="ring"][data-zao-progress-state="indeterminate"] .zao-progress-ring {
+  animation: zao-spin 1s linear infinite !important;
+}
+#tab-wand-button.zao-thinking[data-zao-progress-style="ring"][data-zao-progress-state="indeterminate"] .zao-progress-ring-arc {
+  stroke-dashoffset: 72 !important;
+}
+#tab-wand-button.zao-thinking[data-zao-progress-style="ring"][data-zao-progress-state="determinate"] .zao-progress-ring {
+  transform: rotate(-90deg) !important;
+}
+#tab-wand-button.zao-thinking[data-zao-progress-style="ring"][data-zao-progress-state="determinate"] .zao-progress-ring-arc {
+  /* Use 100px because Gecko evaluates unitless calc(100 * ...) to 0 for stroke-dashoffset. */
+  stroke-dashoffset: calc((1 - var(--zao-progress-ratio, 0)) * 100px) !important;
+  transition: stroke-dashoffset 180ms ease !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #tab-wand-button.zao-thinking svg.zao-wand-icon,
+  #tab-wand-button.zao-thinking .zao-stop-icon,
+  #tab-wand-button.zao-thinking .zao-progress-ring,
+  #tab-wand-button.zao-thinking .zao-progress-ring-arc,
+  .pinned-tabs-container-separator[data-zao-progress-style]::after {
+    animation: none !important;
+    transition: none !important;
+  }
+  .pinned-tabs-container-separator[data-zao-progress-style="shimmer"][data-zao-progress-state="indeterminate"]::after,
+  .pinned-tabs-container-separator[data-zao-progress-style="solid"][data-zao-progress-state="indeterminate"]::after {
+    background: var(--zao-progress-color, var(--zao-progress-default-color)) !important;
+    background-size: 100% 100% !important;
+    width: 100% !important;
+    opacity: 0.65 !important;
+  }
+  #tab-wand-button.zao-thinking[data-zao-progress-style="ring"][data-zao-progress-state="indeterminate"] .zao-progress-ring {
+    animation: none !important;
+    transform: rotate(-90deg) !important;
+    opacity: 1 !important;
+  }
+  #tab-wand-button.zao-thinking:not([data-zao-progress-style="ring"]) svg.zao-wand-icon,
+  #tab-wand-button.zao-thinking[data-zao-progress-style="ring"] .zao-stop-icon,
+  #tab-wand-button.zao-thinking[data-zao-progress-style="ring"] .zao-progress-ring {
+    opacity: 1 !important;
+  }
 }
 
 /* ─── 3. Settings Base Layout ────────────────────────────────────────────── */
@@ -823,6 +1014,10 @@ tab-group.zao-has-custom-icon .tab-group-label::before {
 .zao-preset:hover {
   transform: scale(1.12);
 }
+.zao-preset:focus-visible {
+  outline: 2px solid AccentColor;
+  outline-offset: 2px;
+}
 .zao-preset-active {
   border-color: color-mix(in srgb, currentColor 65%, transparent);
 }
@@ -841,6 +1036,32 @@ tab-group.zao-has-custom-icon .tab-group-label::before {
 }
 .zao-color-hex:focus {
   border-color: color-mix(in srgb, currentColor 50%, transparent);
+}
+.zao-color-hex:focus-visible {
+  outline: 2px solid AccentColor;
+  outline-offset: 1px;
+}
+.zao-color-hex[aria-invalid="true"] {
+  border-color: var(--zao-stop-hover-color);
+}
+.zao-progress-color-control {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.zao-progress-color-input {
+  width: 78px;
+}
+.zao-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
 }
 
 .zao-icon-button {
