@@ -300,7 +300,7 @@ export const getProgressColor = () => {
 /**
  * Return whether the progress color picker row applies to `style`.
  * Normalizes unknown or missing values to `DEFAULT_PROGRESS_STYLE`, hiding
- * the color row only in `"ring"` mode where the ring renders in white.
+ * the color row only in `"ring"` mode where the ring follows the workspace foreground color.
  */
 export const isProgressColorVisible = (style) => {
   const normalized = isValidProgressStyle(style) ? style : DEFAULT_PROGRESS_STYLE;
