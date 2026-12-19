@@ -2,7 +2,7 @@
 // Models multi-workspace tabsContainers, strict addTabGroup(insertBefore) semantics,
 // collapsed tab-groups, split-view groups, and wand buttons per workspace.
 
-import { ARIA_LABEL_ATTR } from "../../modules/config.mjs";
+import { ARIA_LABEL_ATTR, PRESET_COLORS } from "../../modules/config.mjs";
 import { ARIA_HIDDEN_ATTR, TAB_GROUP_TAG, WORKSPACE_ID_ATTR } from "../../modules/tabs.mjs";
 import { NATIVE_TAB_GROUP_COLOR_PROPS } from "../../modules/groups.mjs";
 
@@ -383,16 +383,18 @@ const createGroupElement = (doc, { label = "", color = "", collapsed = false, is
     },
   });
 
-  // Match Zen 1.27b tabgroup.mjs:355-386: always writes all 7 --tab-group-*
-  // inline vars, producing invalid var(--tab-group-) if assigned "".
+  // Match Zen 1.27b tabgroup.mjs:125, 348-386: stores color in private
+  // #colorCode (not backed by a `color` attribute) and always writes all
+  // 7 --tab-group-* inline vars, producing invalid var(--tab-group-) if "".
+  let colorCode = "";
   Object.defineProperty(group, "color", {
+    configurable: true,
     get() {
-      return this.getAttribute("color") || "";
+      return colorCode;
     },
     set(val) {
       const next = val == null ? "" : String(val);
-      if (next) this.setAttribute("color", next);
-      else this.removeAttribute("color");
+      colorCode = next;
       for (const prop of NATIVE_TAB_GROUP_COLOR_PROPS) {
         this.style.setProperty(prop, `var(--tab-group-${next})`);
       }
@@ -488,6 +490,7 @@ export const createFakeZenEnv = ({
 
   const workspaceMap = new Map();
   let currentWorkspaceId = activeWorkspace;
+  let nextDefaultColorIdx = 0;
 
   for (const wsId of workspaces) {
     const wsEl = new FakeElement("zen-workspace", doc);
@@ -548,7 +551,9 @@ export const createFakeZenEnv = ({
       if (insertBefore == null) {
         throw new TypeError("Cannot read properties of null (reading 'before')");
       }
-      const group = createGroupElement(doc, { label, color, useGroupContainer });
+      // Match Zen 1.27b: assign a default native color when none is specified.
+      const nativeColor = color || PRESET_COLORS[nextDefaultColorIdx++ % PRESET_COLORS.length].name;
+      const group = createGroupElement(doc, { label, color: nativeColor, useGroupContainer });
       // Match Zen 1.27b: calls insertBefore.before(group) directly with no unwrapping.
       insertBefore.before(group);
       for (const item of tabsAndSplitViews || []) {

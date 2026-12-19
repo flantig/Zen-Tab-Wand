@@ -3,7 +3,14 @@
 // collapsed state) using WeakRef handles and restores surviving items without
 // touching saved rules prefs.
 
-import { LOG, closestFolderGroup, isValidHex, isZenColorName } from "./config.mjs";
+import {
+  LOG,
+  ZEN_UNSET_LABEL,
+  closestFolderGroup,
+  isUnsetLabel,
+  isValidHex,
+  isZenColorName,
+} from "./config.mjs";
 import {
   GROUP_STYLE_CLASSES,
   GROUP_STYLE_PROPS,
@@ -83,16 +90,25 @@ const setOrRemoveClass = (el, cls, on) => {
   } catch {}
 };
 
-// Prefer inline hex when valid because applyGroupColor() leaves any prior named
-// `color` attribute in place when overriding via CSS custom properties.
+const normalizeGroupLabel = (raw) => {
+  if (isUnsetLabel(raw)) return "";
+  const str = typeof raw === "string" ? raw : "";
+  return str.replaceAll(ZEN_UNSET_LABEL, "") ? str : "";
+};
+
+// Treat inline --tab-group-color as the source of truth because applyGroupColor()
+// leaves any prior named color in place on hex overrides and Zen 1.27b stores
+// group.color in a private #colorCode that survives clearGroupColor().
 const readGroupAppearance = (groupEl) => {
-  const rawAttr = groupEl?.color || groupEl?.getAttribute?.("color") || "";
-  const colorAttr = typeof rawAttr === "string" ? rawAttr.trim() : "";
-  const inlineHex = readStyleProp(groupEl, GROUP_STYLE_PROPS.color);
+  const inlineColor = readStyleProp(groupEl, GROUP_STYLE_PROPS.color);
+  const rawNamed = groupEl?.color || groupEl?.getAttribute?.("color") || "";
+  const namedColor = typeof rawNamed === "string" ? rawNamed.trim() : "";
   let color = "";
-  if (isValidHex(inlineHex)) color = inlineHex;
-  else if (isZenColorName(colorAttr)) color = colorAttr;
-  else if (colorAttr) color = colorAttr;
+  if (isValidHex(inlineColor)) {
+    color = inlineColor;
+  } else if (inlineColor && isZenColorName(namedColor)) {
+    color = namedColor;
+  }
 
   const gradient = readStyleProp(groupEl, GROUP_STYLE_PROPS.gradient);
   const hasGradient = hasClass(groupEl, GROUP_STYLE_CLASSES.hasGradient);
@@ -104,8 +120,7 @@ const readGroupAppearance = (groupEl) => {
 
   return {
     color,
-    colorAttr,
-    inlineHex,
+    inlineColor,
     gradient,
     hasGradient,
     icon,
@@ -114,8 +129,8 @@ const readGroupAppearance = (groupEl) => {
     hasCustomIcon,
     minimal,
     appearanceKey: JSON.stringify([
-      colorAttr,
-      inlineHex,
+      color,
+      inlineColor,
       gradient,
       hasGradient ? 1 : 0,
       icon,
@@ -131,17 +146,20 @@ const readGroupAppearance = (groupEl) => {
 // ARIA, and tooltip together; fall back to setAttribute only when unavailable.
 const applyCapturedGroupMeta = (groupEl, entry) => {
   if (typeof entry.label === "string") {
-    let didSetLabel = false;
-    try {
-      if ("label" in groupEl) {
-        groupEl.label = entry.label;
-        didSetLabel = true;
+    const currentLabel = normalizeGroupLabel(groupEl.getAttribute?.("label"));
+    if (entry.label !== currentLabel) {
+      let didSetLabel = false;
+      try {
+        if ("label" in groupEl) {
+          groupEl.label = entry.label;
+          didSetLabel = true;
+        }
+      } catch {}
+      if (!didSetLabel) {
+        try { groupEl.setAttribute("label", entry.label); } catch {}
+        const labelEl = groupEl.querySelector?.(".tab-group-label");
+        if (labelEl) labelEl.textContent = entry.label;
       }
-    } catch {}
-    if (!didSetLabel) {
-      try { groupEl.setAttribute("label", entry.label); } catch {}
-      const labelEl = groupEl.querySelector?.(".tab-group-label");
-      if (labelEl) labelEl.textContent = entry.label;
     }
   }
 
@@ -318,7 +336,7 @@ export const captureWorkspaceSnapshot = (workspaceId) => {
     }
     if (members.length === 0) continue;
 
-    const label = child.getAttribute?.("label") || "";
+    const label = normalizeGroupLabel(child.getAttribute?.("label"));
     const appearance = readGroupAppearance(child);
     const collapsed = Boolean(child.hasAttribute?.(COLLAPSED_ATTR));
     items.push({
@@ -406,12 +424,11 @@ export const undoLastOrganize = (workspaceId, deps = {}) => {
   if (!snapshot) {
     return { undone: false, reason: "empty" };
   }
-  undoByWorkspace.delete(workspaceId);
-
   const tabsContainer = getWorkspaceTabsContainer(workspaceId);
   if (!tabsContainer) {
     return { undone: false, reason: "no-container" };
   }
+  undoByWorkspace.delete(workspaceId);
 
   const browser = deps.gBrowser ?? globalThis.gBrowser;
   let restoredGroups = 0;
@@ -474,7 +491,8 @@ export const undoLastOrganize = (workspaceId, deps = {}) => {
       const canReuse =
         groupEl?.isConnected &&
         tabsContainer.contains(groupEl) &&
-        isFolderGroupElement(groupEl);
+        isFolderGroupElement(groupEl) &&
+        Boolean(groupEl.querySelector?.("tab"));
 
       if (!canReuse) {
         // Zen 1.27b addTabGroup([], opts) removes the group and returns null,
