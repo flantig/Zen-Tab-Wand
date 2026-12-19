@@ -247,8 +247,12 @@ export const handleOrganizeClick = async (options = {}) => {
 
   let didMutateDom = false;
   let didCompleteWork = false;
+  let shouldRunPass2 = false;
+  let pass2Succeeded = false;
+  let appliedViaModal = false;
   let activeTracker = null;
   let settled = false;
+  let undoCommitted = false;
   const preSnapshot = captureWorkspaceSnapshot(workspaceId);
 
   const emitWandProgress = (state) => {
@@ -456,7 +460,7 @@ export const handleOrganizeClick = async (options = {}) => {
       // see ALL tabs and may re-cluster rule-matched ones. Other modes only fire
       // when there's something Pass 1 couldn't place. Ollama title learning can
       // also run as a rule-audit pass over tabs already inside rule groups.
-      const shouldRunPass2 = aiEngine !== "off" &&
+      shouldRunPass2 = aiEngine !== "off" &&
         (isFreshLike ? tabs.length > 0 : unmatched.length > 0 || titleAuditGroups.length > 0);
       const isTitleAuditOnly = !isFreshLike && unmatched.length === 0 && titleAuditGroups.length > 0;
       const pass1Sorted = (isFreshLike || isTitleAuditOnly) ? 0 : (tabs.length - unmatched.length);
@@ -490,7 +494,6 @@ export const handleOrganizeClick = async (options = {}) => {
         });
         await activeTracker.animatePass1Fill(signal);
         if (signal.aborted) return;
-        didCompleteWork = true;
       }
 
       if (shouldRunPass2) {
@@ -507,6 +510,8 @@ export const handleOrganizeClick = async (options = {}) => {
 
         try {
           let pass2;
+          let pass2Failed = false;
+          let pass2Declined = false;
           if (aiEngine === "ollama") {
             const host = getOllamaHost();
             const model = getOllamaModel();
@@ -517,7 +522,13 @@ export const handleOrganizeClick = async (options = {}) => {
             }
             if (!status.reachable || !status.modelAvailable) {
               reportOllamaError(host, model, status);
-              pass2 = { assignedToExisting: [], newGroups: [], skipped: isFreshMode ? tabs : unmatched };
+              pass2Failed = true;
+              pass2 = {
+                assignedToExisting: [],
+                newGroups: [],
+                skipped: isFreshMode ? tabs : unmatched,
+                failed: true,
+              };
             } else {
               console.debug(`${LOG} Ollama ready at ${normalizeOllamaHost(host)} (model: ${model})`);
               const t0 = performance.now();
@@ -532,6 +543,9 @@ export const handleOrganizeClick = async (options = {}) => {
               if (signal.aborted || pass2?.aborted) {
                 console.log(`${LOG} Pass 2 cancelled during Ollama classification`);
                 return;
+              }
+              if (pass2?.failed) {
+                pass2Failed = true;
               }
               console.log(`${LOG} Ollama Pass 2 took ${Math.round(performance.now() - t0)}ms`);
             }
@@ -551,7 +565,6 @@ export const handleOrganizeClick = async (options = {}) => {
             // produces an empty-plan pass2 result; the outer flow (color sync,
             // settle, etc.) still runs.
             const localInput = isFreshLike ? tabs : unmatched;
-            let cancelled = false;
             if (localInput.length > CONFIG.AI_LOCAL_CONFIRM_THRESHOLD) {
               const proceed = window.confirm(
                 `You have ${localInput.length} ${isFreshLike ? "" : "unmatched "}tabs.\n\n` +
@@ -561,10 +574,10 @@ export const handleOrganizeClick = async (options = {}) => {
               if (!proceed) {
                 console.log(`${LOG} Pass 2 cancelled by user (soft cap at ${CONFIG.AI_LOCAL_CONFIRM_THRESHOLD})`);
                 pass2 = { assignedToExisting: [], newGroups: [], skipped: localInput };
-                cancelled = true;
+                pass2Declined = true;
               }
             }
-            if (!cancelled) {
+            if (!pass2Declined) {
               if (isFreshLike) {
                 pass2 = await runPass2Fresh(tabs, runContext);
               } else {
@@ -575,12 +588,18 @@ export const handleOrganizeClick = async (options = {}) => {
                 console.log(`${LOG} Pass 2 cancelled during Local AI classification`);
                 return;
               }
+              if (pass2?.failed) {
+                pass2Failed = true;
+              }
             }
           }
-          if (titleAuditGroups.length > 0) {
+          const pass2Ok = Boolean(pass2) && !pass2Declined && !pass2Failed && !pass2.failed && !pass2.aborted && !signal.aborted;
+          let modalCancelled = false;
+
+          if (pass2Ok && titleAuditGroups.length > 0) {
             pass2.titleAuditGroups = titleAuditGroups;
           }
-          if (pass2.assignedToExisting.length > 0 || pass2.newGroups.length > 0 || titleAuditGroups.length > 0) {
+          if (pass2Ok && (pass2.assignedToExisting.length > 0 || pass2.newGroups.length > 0 || titleAuditGroups.length > 0)) {
             console.log(`${LOG} Pass 2 plan: ${pass2.assignedToExisting.length} to existing group(s), ${pass2.newGroups.length} new group(s), ${pass2.skipped.length} skipped`);
             if (pass2.assignedToExisting.length > 0) {
               console.table(pass2.assignedToExisting.map((a) => ({
@@ -712,6 +731,7 @@ export const handleOrganizeClick = async (options = {}) => {
                 return;
               }
               if (planToApply === null) {
+                modalCancelled = true;
                 console.log(`${LOG} ${modalReason}: user cancelled — no changes applied`);
               }
             }
@@ -722,8 +742,8 @@ export const handleOrganizeClick = async (options = {}) => {
                 planToApply = filterPlanForLiveTabs(planToApply, workspaceId);
               }
               const ai = applyPass2(planToApply, workspaceId, rules);
-              if (!pass2?.failed) {
-                didCompleteWork = true;
+              if (showModal) {
+                appliedViaModal = true;
               }
               if (ai.movedToExisting > 0 || ai.newGroupsCreated > 0) {
                 didMutateDom = true;
@@ -763,8 +783,12 @@ export const handleOrganizeClick = async (options = {}) => {
                 }
               }
             }
-          } else if (pass2.skipped.length > 0) {
+          } else if (pass2Ok && pass2.skipped.length > 0) {
             console.log(`${LOG} Pass 2: nothing to group (skipped ${pass2.skipped.length} ${inputLabel})`);
+          }
+
+          if (pass2Ok && !modalCancelled && !signal.aborted) {
+            pass2Succeeded = true;
           }
         } catch (e) {
           if (signal.aborted) return;
@@ -828,9 +852,19 @@ export const handleOrganizeClick = async (options = {}) => {
       console.groupEnd();
     }
 
+    if (didMutateDom && !settled) {
+      settleTabList();
+      settled = true;
+    }
+    if (didMutateDom && preSnapshot && !undoCommitted) {
+      commitUndoSnapshotIfChanged(workspaceId, preSnapshot);
+      undoCommitted = true;
+    }
+
+    didCompleteWork = (didMutateDom && !shouldRunPass2) || pass2Succeeded;
     if (didCompleteWork && activeTracker && !signal.aborted && activeRun === currentRun) {
       currentRun.completing = true;
-      activeTracker.complete();
+      activeTracker.complete({ applied: appliedViaModal });
       await activeTracker.dwellCompletion(signal);
     }
 
@@ -839,9 +873,11 @@ export const handleOrganizeClick = async (options = {}) => {
     try {
       if (didMutateDom && !settled) {
         settleTabList(signal.aborted ? "abort tab-list settle" : "early-return tab-list settle");
+        settled = true;
       }
-      if (didMutateDom && preSnapshot) {
+      if (didMutateDom && preSnapshot && !undoCommitted) {
         commitUndoSnapshotIfChanged(workspaceId, preSnapshot);
+        undoCommitted = true;
       }
     } finally {
       if (activeRun === currentRun) {

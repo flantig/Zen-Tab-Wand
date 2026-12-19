@@ -15,7 +15,6 @@ export const PROGRESS_STAGE = {
   EXISTING_GROUPS: "existing-groups",
   CLASSIFY: "classify",
   MERGE: "merge",
-  DEDUPE: "dedupe",
   TITLE_LEARNING: "title-learning",
 };
 
@@ -27,13 +26,13 @@ const BANDS = Object.freeze({
   tailStart: 0.92,
   tailEnd: 0.99,
   mergeEnd: 0.96,
-  dedupeFloor: 0.96,
   titleMetaEnd: 0.94,
   indeterminateFloor: 0.02,
 });
 
 const DEFAULT_PASS1_RAPID_FILL_MS = 32;
 const DEFAULT_COMPLETION_DWELL_MS = 320;
+const MIN_PAINT_FRAME_FALLBACK_MS = 50;
 
 let pass1RapidFillMs = DEFAULT_PASS1_RAPID_FILL_MS;
 let completionDwellMs = DEFAULT_COMPLETION_DWELL_MS;
@@ -74,6 +73,35 @@ export const emitProgress = (onProgress, payload) => {
   }
 };
 
+// Resolve after `ms` milliseconds, on `signal` abort, or when an optional
+// `attach(finish)` callback settles earlier; always cleans up timer and listener.
+const awaitWithTimeout = (ms, signal, attach) =>
+  new Promise((resolve) => {
+    let settled = false;
+    let timer = null;
+    let cleanup = null;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      if (timer !== null) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      if (cleanup) {
+        const fn = cleanup;
+        cleanup = null;
+        fn();
+      }
+      signal?.removeEventListener?.("abort", finish);
+      resolve();
+    };
+    signal?.addEventListener?.("abort", finish, { once: true });
+    timer = setTimeout(finish, ms);
+    if (attach) {
+      cleanup = attach(finish) || null;
+    }
+  });
+
 /**
  * Sleep for `ms` milliseconds, resolving immediately if `ms <= 0` or if
  * `signal` aborts. Always cleans up both timer and abort listener on settle.
@@ -82,51 +110,39 @@ export const waitAbortable = (ms, signal) => {
   if (!Number.isFinite(ms) || ms <= 0 || signal?.aborted) {
     return Promise.resolve();
   }
-  return new Promise((resolve) => {
-    let timer = null;
-    const finish = () => {
-      if (timer !== null) {
-        clearTimeout(timer);
-        timer = null;
-      }
-      signal?.removeEventListener?.("abort", finish);
-      resolve();
-    };
-    signal?.addEventListener?.("abort", finish, { once: true });
-    timer = setTimeout(finish, ms);
-  });
+  return awaitWithTimeout(ms, signal);
 };
 
 // Wait one animation frame when running inside a browser window so Gecko paints
 // the 0% initial state before applying the target Pass 1 ratio transition.
+// Races against a fallback timeout so a hidden/minimized window with paused rAF
+// can never stall Pass 2.
 const waitPaintFrame = (signal) => {
   const raf = globalThis.requestAnimationFrame;
   if (signal?.aborted || !raf) {
     return Promise.resolve();
   }
-  return new Promise((resolve) => {
+  const fallbackMs = Math.max(pass1RapidFillMs, MIN_PAINT_FRAME_FALLBACK_MS);
+  return awaitWithTimeout(fallbackMs, signal, (finish) => {
     let rafId = null;
-    const finish = () => {
-      if (rafId !== null) {
-        globalThis.cancelAnimationFrame?.(rafId);
-      }
-      rafId = null;
-      signal?.removeEventListener?.("abort", finish);
-      resolve();
-    };
-    signal?.addEventListener?.("abort", finish, { once: true });
     rafId = raf(() => {
       rafId = null;
-      signal?.removeEventListener?.("abort", finish);
-      resolve();
+      finish();
     });
+    return () => {
+      if (rafId !== null) {
+        globalThis.cancelAnimationFrame?.(rafId);
+        rafId = null;
+      }
+    };
   });
 };
 
 const formatCancelTooltip = (rawMessage, fallback) => {
   const msg = (typeof rawMessage === "string" ? rawMessage.trim() : "") || fallback;
   if (/click to cancel/i.test(msg)) return msg;
-  return `${msg} - click to cancel`;
+  const cleaned = msg.replace(/(?:\.{3}|…)+\s*$/, "").trim() || msg;
+  return `${cleaned} - click to cancel`;
 };
 
 const readUnitRatio = (event) => {
@@ -230,12 +246,7 @@ export const createProgressTracker = ({
     }
     if (stage === PROGRESS_STAGE.TITLE_LEARNING) {
       const ratio = mapAiBand(BANDS.titleMetaEnd, BANDS.tailEnd, frac ?? 0);
-      emitState(ratio, formatCancelTooltip(event?.message, "Proposing title rules..."));
-      return;
-    }
-    if (stage === PROGRESS_STAGE.DEDUPE) {
-      const ratio = Math.max(highWaterRatio, mapAiBand(BANDS.dedupeFloor, BANDS.tailEnd, 0));
-      emitState(ratio, formatCancelTooltip(event?.message, "Checking duplicate group names..."));
+      emitState(ratio, formatCancelTooltip(event?.message, "Proposing title rules"));
       return;
     }
     if (frac !== null) {
@@ -313,10 +324,13 @@ export const createProgressTracker = ({
 
     /**
      * Advance to 100% with the final completed tab count tooltip.
+     * Pass `{ applied: true }` after an accepted Preview Modal so the tooltip
+     * reads "Sorted" rather than "Classified".
      */
-    complete() {
+    complete({ applied = false } = {}) {
       const noun = tabWord(safeTotal);
-      emitState(1, `${doneVerb} ${safeTotal} / ${safeTotal} ${noun}`);
+      const verb = applied ? "Sorted" : doneVerb;
+      emitState(1, `${verb} ${safeTotal} / ${safeTotal} ${noun}`);
     },
 
     /**

@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { CONFIG, PROGRESS_COLOR_PREF, PROGRESS_STYLE_PREF } from "../modules/config.mjs";
 import { findGroupByLabel } from "../modules/groups.mjs";
 import { handleOrganizeClick, getActiveRun, resetActiveRunForTests } from "../modules/click-handler.mjs";
+import { hasUndoSnapshot, resetUndoSnapshotsForTests } from "../modules/undo.mjs";
 import { resetEnginesForTests } from "../modules/ai.mjs";
 import {
   PROGRESS_PHASE,
@@ -27,20 +28,69 @@ const makeNdjsonBody = (lines) =>
     },
   });
 
-const observeWandStates = (btn) => {
+const observeWandStates = (btn, onEntry) => {
   const states = [];
   const origSetAttr = btn.setAttribute.bind(btn);
   btn.setAttribute = (name, value) => {
     origSetAttr(name, value);
     if (name === "tooltiptext" && btn.getAttribute("data-zao-progress-state")) {
-      states.push({
+      const entry = {
         state: btn.getAttribute("data-zao-progress-state"),
         ratio: Number(btn.style.getPropertyValue("--zao-progress-ratio")),
         pct: btn.style.getPropertyValue("--zao-progress-pct"),
         tooltip: value,
-      });
+      };
+      states.push(entry);
+      onEntry?.(entry);
     }
   };
+  return states;
+};
+
+const installOrthogonalLocalEngine = (topicText = "Hobby") => {
+  globalThis.ChromeUtils = {
+    importESModule: () => ({
+      createEngine: async ({ taskName }) => ({
+        run: async ({ args }) => {
+          if (taskName !== "feature-extraction") return [{ generated_text: topicText }];
+          const text = String(args?.[0]?.[0] || "");
+          return text.includes("github.com") ? [[[0, 1, 0, 0]]] : [[[1, 0, 0, 0]]];
+        },
+      }),
+    }),
+  };
+};
+
+const interceptDialogs = (env) => {
+  const dialogs = [];
+  const origCreate = env.document.createElementNS.bind(env.document);
+  env.document.createElementNS = (ns, tag) => {
+    const el = origCreate(ns, tag);
+    if (tag === "dialog") {
+      el.showModal = () => {
+        el.open = true;
+        dialogs.push(el);
+      };
+      el.close = () => { el.open = false; };
+    }
+    el.focus = () => {};
+    return el;
+  };
+  return dialogs;
+};
+
+const runAndExpectDwellComplete = async (btn, expectedTooltip) => {
+  let completingSeen = false;
+  const states = observeWandStates(btn, (entry) => {
+    if (entry.ratio === 1 && getActiveRun()?.completing) completingSeen = true;
+  });
+  const t0 = performance.now();
+  await handleOrganizeClick({ now: () => 1000 });
+  assert.ok(performance.now() - t0 >= 15);
+  assert.equal(completingSeen, true);
+  assert.equal(states[states.length - 1].ratio, 1);
+  assert.equal(states[states.length - 1].tooltip, expectedTooltip);
+  assert.equal(btn.getAttribute("data-zao-progress-state"), null);
   return states;
 };
 
@@ -71,11 +121,13 @@ const setupTrackerEnv = (t, extraPrefs = {}, timings = { pass1RapidFillMs: 0, co
   const prevChromeUtils = globalThis.ChromeUtils;
   const prevConfirm = globalThis.window.confirm;
   resetEnginesForTests();
+  resetUndoSnapshotsForTests();
 
   t.after(() => {
     resetActiveRunForTests();
     resetProgressTimingsForTests();
     resetEnginesForTests();
+    resetUndoSnapshotsForTests();
     globalThis.fetch = prevFetch;
     if (prevChromeUtils === undefined) delete globalThis.ChromeUtils;
     else globalThis.ChromeUtils = prevChromeUtils;
@@ -125,7 +177,7 @@ describe("createProgressTracker state machine", () => {
     tracker.update({ phase: PROGRESS_PHASE.MODEL_LOAD, indeterminate: true, message: "Loading topic naming model..." });
     assert.equal(emitted[emitted.length - 1].indeterminate, false);
     assert.equal(emitted[emitted.length - 1].ratio, ratioBeforeLoad);
-    assert.equal(emitted[emitted.length - 1].tooltip, "Loading topic naming model... - click to cancel");
+    assert.equal(emitted[emitted.length - 1].tooltip, "Loading topic naming model - click to cancel");
 
     // Tail stages map into [0.92, 0.99] of AI span and complete lands on 1.0.
     tracker.update({ phase: PROGRESS_PHASE.OLLAMA, stage: PROGRESS_STAGE.MERGE, completed: 1, total: 2, message: "Merging similar categories..." });
@@ -192,6 +244,37 @@ describe("createProgressTracker state machine", () => {
 
     tracker.complete();
     assert.equal(emitted[emitted.length - 1].tooltip, "Classified 3 / 3 tabs");
+    tracker.complete({ applied: true });
+    assert.equal(emitted[emitted.length - 1].tooltip, "Sorted 3 / 3 tabs");
+  });
+
+  it("falls back via timeout when requestAnimationFrame never fires", async (t) => {
+    const prevRaf = globalThis.requestAnimationFrame;
+    const prevCancelRaf = globalThis.cancelAnimationFrame;
+    const cancelledIds = [];
+    globalThis.requestAnimationFrame = () => 42;
+    globalThis.cancelAnimationFrame = (id) => cancelledIds.push(id);
+    t.after(() => {
+      resetProgressTimingsForTests();
+      if (prevRaf === undefined) delete globalThis.requestAnimationFrame;
+      else globalThis.requestAnimationFrame = prevRaf;
+      if (prevCancelRaf === undefined) delete globalThis.cancelAnimationFrame;
+      else globalThis.cancelAnimationFrame = prevCancelRaf;
+    });
+
+    setProgressTimingsForTests({ pass1RapidFillMs: 5, completionDwellMs: 0 });
+    const emitted = [];
+    const tracker = createProgressTracker({
+      totalTabs: 4,
+      pass1Sorted: 2,
+      isPreview: false,
+      emit: (state) => emitted.push(state),
+    });
+
+    await tracker.animatePass1Fill();
+    assert.deepEqual(cancelledIds, [42]);
+    assert.equal(emitted[0].ratio, 0);
+    assert.equal(emitted[1].ratio, 0.5);
   });
 });
 
@@ -256,26 +339,16 @@ describe("handleOrganizeClick progress lifecycle", () => {
       assert.ok(states[i].ratio >= states[i - 1].ratio);
     }
 
-    // Local AI cold topic-model load emits "Loading topic naming model... - click to cancel"
+    // Local AI cold topic-model load emits "Loading topic naming model - click to cancel"
     // without dropping high-water ratio. Return orthogonal embeddings for Dev vs new tabs
     // so the new tabs form a fresh cluster that invokes topic naming.
     prefs.setStringPref(CONFIG.AI_ENGINE_PREF, "local");
-    globalThis.ChromeUtils = {
-      importESModule: () => ({
-        createEngine: async ({ taskName }) => ({
-          run: async ({ args }) => {
-            if (taskName !== "feature-extraction") return [{ generated_text: "Hobby" }];
-            const text = String(args?.[0]?.[0] || "");
-            return text.includes("github.com") ? [[[0, 1, 0, 0]]] : [[[1, 0, 0, 0]]];
-          },
-        }),
-      }),
-    };
+    installOrthogonalLocalEngine("Hobby");
     env.addTab("ws-a", { url: "https://paint.test/", title: "Watercolor" });
     env.addTab("ws-a", { url: "https://sketch.test/", title: "Charcoal" });
     const localStates = observeWandStates(btn);
     await handleOrganizeClick({ now: () => 2000 });
-    assert.ok(localStates.some((s) => s.tooltip === "Loading topic naming model... - click to cancel"));
+    assert.ok(localStates.some((s) => s.tooltip === "Loading topic naming model - click to cancel"));
     for (let i = 1; i < localStates.length; i++) {
       assert.ok(localStates[i].ratio >= localStates[i - 1].ratio);
     }
@@ -335,6 +408,8 @@ describe("handleOrganizeClick progress lifecycle", () => {
         const runDuringDwell = getActiveRun();
         assert.ok(runDuringDwell);
         assert.equal(runDuringDwell.completing, true);
+        // Undo snapshot must already be committed before the completion dwell runs.
+        assert.equal(hasUndoSnapshot("ws-a"), true);
         // Click past the 400ms grace window while completing: must NOT cancel or start a second run.
         handleOrganizeClick({ now: () => 2000 });
         assert.equal(runDuringDwell.cancelling, false);
@@ -362,20 +437,7 @@ describe("handleOrganizeClick progress lifecycle", () => {
 
     // Intercept the modal dialog creation so we can inspect wand state while open,
     // click Re-assign, and then either Cancel or Apply deterministically.
-    const dialogs = [];
-    const origCreate = env.document.createElementNS.bind(env.document);
-    env.document.createElementNS = (ns, tag) => {
-      const el = origCreate(ns, tag);
-      if (tag === "dialog") {
-        el.showModal = () => {
-          el.open = true;
-          dialogs.push(el);
-        };
-        el.close = () => { el.open = false; };
-      }
-      el.focus = () => {};
-      return el;
-    };
+    const dialogs = interceptDialogs(env);
 
     const makeStreamFetch = (payload) => makeOllamaRouter(async () => ({
       ok: true,
@@ -419,7 +481,7 @@ describe("handleOrganizeClick progress lifecycle", () => {
     await cancelRun;
     assert.equal(statesCancel.some((s) => s.ratio === 1), false);
 
-    // 2. Open Preview Modal again and click Apply -> complete() DOES fire with "Classified 2 / 2 tabs".
+    // 2. Open Preview Modal again and click Apply -> complete() DOES fire with "Sorted 2 / 2 tabs".
     globalThis.fetch = makeStreamFetch({ 0: "Research", 1: "Research" });
     const statesApply = observeWandStates(btn);
     const applyRun = handleOrganizeClick({ now: () => 2000 });
@@ -435,7 +497,72 @@ describe("handleOrganizeClick progress lifecycle", () => {
     await applyRun;
 
     assert.equal(statesApply[statesApply.length - 1].ratio, 1);
-    assert.equal(statesApply[statesApply.length - 1].tooltip, "Classified 2 / 2 tabs");
+    assert.equal(statesApply[statesApply.length - 1].tooltip, "Sorted 2 / 2 tabs");
     assert.ok(findGroupByLabel("Research", "ws-a"));
+  });
+
+  it("skips title-learning and Preview Modal when Ollama is unreachable or Pass 2 fails", async (t) => {
+    const { env } = setupTrackerEnv(t, {
+      [CONFIG.AI_EXISTING_BEHAVIOR_PREF]: "auto-add",
+      [CONFIG.AI_NEW_GROUP_BEHAVIOR_PREF]: "auto-add",
+      [CONFIG.AI_TITLE_LEARNING_PREF]: "review-save-simple",
+    });
+    env.addTab("ws-a", { url: "https://github.com/org/repo-a", title: "Widget Engine Docs" });
+    env.addTab("ws-a", { url: "https://github.com/org/repo-b", title: "Widget Engine Guide" });
+    env.addTab("ws-a", { url: "https://unmatched.test/", title: "Solo" });
+    const btn = env.getWandButton("ws-a");
+    const dialogs = interceptDialogs(env);
+
+    // 1. Ollama unreachable -> /api/generate never called, modal never opened, ratio stays below 94%.
+    let generateCalls = 0;
+    globalThis.fetch = async (url) => {
+      if (String(url).includes("/api/generate")) generateCalls++;
+      throw new Error("ECONNREFUSED");
+    };
+    const deadStates = observeWandStates(btn);
+    await handleOrganizeClick({ now: () => 1000 });
+    assert.equal(generateCalls, 0);
+    assert.equal(dialogs.length, 0);
+    assert.equal(deadStates.some((s) => s.ratio >= 0.94), false);
+
+    // 2. runPass2Ollama fails with HTTP 500 -> proposeTitleTermPatches never runs, modal never opens.
+    generateCalls = 0;
+    globalThis.fetch = makeOllamaRouter(async (url) => {
+      if (String(url).includes("/api/generate")) generateCalls++;
+      return { ok: false, status: 500, text: async () => "boom" };
+    });
+    const failedStates = observeWandStates(btn);
+    await handleOrganizeClick({ now: () => 2000 });
+    assert.equal(generateCalls, 1);
+    assert.equal(dialogs.length, 0);
+    assert.equal(failedStates.some((s) => s.ratio >= 0.94), false);
+  });
+
+  it("reaches 100% and dwells cleanly when Ollama classifies all unmatched tabs as skipped", async (t) => {
+    const { env } = setupTrackerEnv(t, {}, { pass1RapidFillMs: 0, completionDwellMs: 25 });
+    env.addTab("ws-a", { url: "https://github.com/a", title: "GH A" });
+    env.addTab("ws-a", { url: "https://github.com/b", title: "GH B" });
+    env.addTab("ws-a", { url: "https://solo.test/", title: "Solo" });
+
+    globalThis.fetch = makeOllamaRouter(async () => ({
+      ok: true,
+      body: makeNdjsonBody([{ response: '{"0":"skipped"}', done: true }]),
+    }));
+
+    await runAndExpectDwellComplete(env.getWandButton("ws-a"), "Sorted 3 / 3 tabs");
+  });
+
+  it("reaches 100% and dwells cleanly when Local AI leaves unmatched tabs in skipped", async (t) => {
+    const { env } = setupTrackerEnv(
+      t,
+      { [CONFIG.AI_ENGINE_PREF]: "local" },
+      { pass1RapidFillMs: 0, completionDwellMs: 25 },
+    );
+    env.addTab("ws-a", { url: "https://github.com/a", title: "GH A" });
+    env.addTab("ws-a", { url: "https://github.com/b", title: "GH B" });
+    env.addTab("ws-a", { url: "https://orphan.test/", title: "Orphan" });
+    installOrthogonalLocalEngine();
+
+    await runAndExpectDwellComplete(env.getWandButton("ws-a"), "Sorted 3 / 3 tabs");
   });
 });

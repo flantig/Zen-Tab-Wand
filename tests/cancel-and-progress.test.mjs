@@ -526,7 +526,7 @@ describe("single-flight guard, double-click grace, and live progress wiring", ()
     assert.equal(devGroup.contains(devTab), true);
   });
 
-  it("keeps Ollama collision-dedupe progress indeterminate without misleading 100% tab ratios", async (t) => {
+  it("emits indeterminate Ollama dedupe status without leaking Local AI embedding events", async (t) => {
     const { env } = setupClickEnv(t, {
       [CONFIG.LOCAL_ACKNOWLEDGED_PREF]: true,
     });
@@ -579,7 +579,7 @@ describe("single-flight guard, double-click grace, and live progress wiring", ()
     );
 
     await handleOrganizeClick({ now: () => 2000 });
-    assert.ok(tooltips.some((tip) => tip === "Merging similar categories with Ollama... - click to cancel"));
+    assert.ok(tooltips.some((tip) => tip === "Merging similar categories with Ollama - click to cancel"));
     assertIdleWand(btnA);
   });
 });
