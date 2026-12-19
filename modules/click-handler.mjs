@@ -282,7 +282,9 @@ export const handleOrganizeClick = async () => {
       // them. Strict mode never fires in fresh/identify-only modes — those
       // bypass Pass 1 entirely.
       if (isStrictRulesEnforced()) {
-        const candidates = unmatched.filter((t) => t.currentGroup && t._tab?.isConnected);
+        const candidates = unmatched.filter(
+          (t) => t.currentGroup && isTabStillEligible(t._tab, workspaceId, t.url),
+        );
         if (candidates.length > 0) {
           const ejected = moveTabsToTop(candidates.map((t) => t._tab), workspaceId);
           if (ejected > 0) {

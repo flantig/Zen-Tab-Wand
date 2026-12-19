@@ -430,24 +430,166 @@ describe("pre-commit re-validation, rule patches, collapsed & split-view safety"
     menu.dispatchEvent({ type: POPUP_SHOWING_EVENT, target: menu });
     assert.equal(dissolveItem.hidden, true);
   });
+
+  it("leaves nested Zen Glance tabs untouched during dissolveStaleGroups and consolidateDuplicateGroups", (t) => {
+    const { env } = setupPass2Env(t);
+
+    // Stale group holding a live tab with a nested Glance preview inside .tab-content.
+    const staleGroup = env.addGroup("ws-a", { label: "StaleGlance" });
+    const hostTab = env.addTab("ws-a", { url: "https://host.test/", title: "Host", group: staleGroup });
+    const tabContent = env.document.createElement("vbox");
+    tabContent.className = "tab-content";
+    hostTab.appendChild(tabContent);
+    const glanceTab = env.addTab("ws-a", { url: "https://preview.test/", title: "Preview", glance: true });
+    tabContent.appendChild(glanceTab);
+
+    // Dissolve leaves the Glance preview untouched and refuses to delete a non-empty group.
+    const emptyTab = env.addTab("ws-a", { url: "about:blank", title: "", empty: true, group: staleGroup });
+    const closingTab = env.addTab("ws-a", { url: "https://closing.test/", title: "Closing", closing: true, group: staleGroup });
+    const dissolved = dissolveStaleGroups("ws-a", [{ name: "Dev", domains: ["github.com"] }]);
+    assert.equal(dissolved.ungrouped, 1);
+    assert.equal(hostTab.parentNode, env.getWorkspace("ws-a").tabsContainer);
+    assert.equal(glanceTab.parentNode, tabContent);
+    assert.equal(emptyTab.parentNode, staleGroup.groupContainer);
+    assert.equal(closingTab.parentNode, staleGroup.groupContainer);
+    assert.equal(staleGroup.isConnected, true);
+
+    // Duplicate group with a nested Glance preview leaves the Glance tab behind.
+    const canonical = env.addGroup("ws-a", { label: "Docs" });
+    const dup = env.addGroup("ws-a", { label: "Docs" });
+    const dupHost = env.addTab("ws-a", { url: "https://docs.test/", title: "Docs", group: dup });
+    const dupContent = env.document.createElement("vbox");
+    dupContent.className = "tab-content";
+    dupHost.appendChild(dupContent);
+    const dupGlance = env.addTab("ws-a", { url: "https://glance-doc.test/", title: "Doc Glance", glance: true });
+    dupContent.appendChild(dupGlance);
+    const standaloneGlance = env.addTab("ws-a", { url: "https://solo-glance.test/", title: "Solo Glance", glance: true, group: dup });
+
+    const cons = consolidateDuplicateGroups("ws-a");
+    assert.equal(cons.mergedLabels, 1);
+    assert.equal(dupHost.parentNode, canonical.groupContainer);
+    assert.equal(dupGlance.parentNode, dupContent);
+    assert.equal(standaloneGlance.parentNode, dup.groupContainer);
+    assert.equal(dup.isConnected, true);
+  });
+
+  it("clears stale aria-hidden on split-view tabs moved out of a collapsed folder group", (t) => {
+    const { env } = setupPass2Env(t);
+
+    // Case 1: dissolveStaleGroups moves a nested split view out of a collapsed folder to tabsContainer.
+    const staleCollapsed = env.addGroup("ws-a", { label: "OldCollapsed", collapsed: true });
+    const staleSplit = env.addSplitView("ws-a", [], { group: staleCollapsed });
+    const s1 = env.addTab("ws-a", { url: "https://cs1.test/", title: "CS1", splitView: staleSplit });
+    const s2 = env.addTab("ws-a", { url: "https://cs2.test/", title: "CS2", splitView: staleSplit });
+    s1.setAttribute(ARIA_HIDDEN_ATTR, "true");
+    s2.setAttribute(ARIA_HIDDEN_ATTR, "true");
+
+    const dissolved = dissolveStaleGroups("ws-a", []);
+    assert.equal(dissolved.dissolved, 1);
+    assert.equal(staleSplit.parentNode, env.getWorkspace("ws-a").tabsContainer);
+    assert.equal(s1.getAttribute(ARIA_HIDDEN_ATTR), null);
+    assert.equal(s2.getAttribute(ARIA_HIDDEN_ATTR), null);
+
+    // Case 2: consolidateDuplicateGroups moves a nested split view from a collapsed dup into an expanded canonical.
+    const canonicalOpen = env.addGroup("ws-a", { label: "Work", collapsed: false });
+    const dupCollapsed = env.addGroup("ws-a", { label: "Work", collapsed: true });
+    const dupSplit = env.addSplitView("ws-a", [], { group: dupCollapsed });
+    const ds1 = env.addTab("ws-a", { url: "https://cd1.test/", title: "CD1", splitView: dupSplit });
+    const ds2 = env.addTab("ws-a", { url: "https://cd2.test/", title: "CD2", splitView: dupSplit });
+    ds1.setAttribute(ARIA_HIDDEN_ATTR, "true");
+    ds2.setAttribute(ARIA_HIDDEN_ATTR, "true");
+
+    consolidateDuplicateGroups("ws-a");
+    assert.equal(canonicalOpen.contains(dupSplit), true);
+    assert.equal(ds1.getAttribute(ARIA_HIDDEN_ATTR), null);
+    assert.equal(ds2.getAttribute(ARIA_HIDDEN_ATTR), null);
+
+    // Case 3: canonical group is collapsed, so merged split-view tabs stay hidden.
+    const canonicalClosed = env.addGroup("ws-a", { label: "Muted", collapsed: true });
+    const dupClosed = env.addGroup("ws-a", { label: "Muted", collapsed: true });
+    const mutedSplit = env.addSplitView("ws-a", [], { group: dupClosed });
+    const ms1 = env.addTab("ws-a", { url: "https://cm1.test/", title: "CM1", splitView: mutedSplit });
+    ms1.setAttribute(ARIA_HIDDEN_ATTR, "true");
+
+    consolidateDuplicateGroups("ws-a");
+    assert.equal(canonicalClosed.contains(mutedSplit), true);
+    assert.equal(canonicalClosed.collapsed, true);
+    assert.equal(ms1.getAttribute(ARIA_HIDDEN_ATTR), "true");
+  });
+
+  it("preserves user-chosen color when auto-adding a rule from a mid-flight merged group", (t) => {
+    const { env } = setupPass2Env(t, { newGroupBehavior: AUTO_ADD_MODE });
+
+    const existing = env.addGroup("ws-a", { label: "Reading", color: "purple" });
+    const t1 = env.addTab("ws-a", { url: "https://blog.test/post", title: "Post" });
+
+    const res = applyPass2(
+      {
+        assignedToExisting: [],
+        newGroups: [{ name: "Reading", tabs: [makeTabInfo(t1, 0)] }],
+        skipped: [],
+      },
+      "ws-a",
+      [],
+    );
+
+    assert.equal(res.newGroupsCreated, 0);
+    assert.equal(res.movedToExisting, 1);
+    assert.equal(res.newRulesCreated, 1);
+    assert.equal(existing.contains(t1), true);
+    const readingRule = readRulesPref().find((r) => r.name === "Reading");
+    assert.equal(readingRule.color, "purple");
+    assert.deepEqual(readingRule.domains, ["blog.test"]);
+  });
+
+  it("strict-mode ejection skips an unmatched grouped tab that navigated mid-flight", async (t) => {
+    const { env } = setupPass2Env(t, {
+      extraPrefs: {
+        [CONFIG.RULES_PREF]: JSON.stringify([
+          { name: "Dev", domains: ["github.com"], titleTerms: [] },
+        ]),
+        [CONFIG.STRICT_RULES_PREF]: true,
+        [CONFIG.AI_ENGINE_PREF]: "off",
+      },
+    });
+
+    const devSeed = env.addTab("ws-a", { url: "https://github.com/seed", title: "Seed" });
+    const devGroup = env.addGroup("ws-a", { label: "Dev", tabs: [devSeed] });
+    const toMove = env.addTab("ws-a", { url: "https://github.com/pr", title: "PR" });
+    const navUnmatched = env.addTab("ws-a", { url: "https://old.test/1", title: "Old", group: devGroup });
+    const stayUnmatched = env.addTab("ws-a", { url: "https://other.test/1", title: "Other", group: devGroup });
+
+    const origMove = env.gBrowser.moveTabToExistingGroup.bind(env.gBrowser);
+    env.gBrowser.moveTabToExistingGroup = (tab, group) => {
+      origMove(tab, group);
+      if (tab === toMove) {
+        navUnmatched.navigate("https://bank.example/login");
+      }
+    };
+
+    await handleOrganizeClick();
+
+    // Unmatched tab that stayed on its domain was ejected; navigated tab was skipped safely.
+    assert.equal(stayUnmatched.parentNode, env.getWorkspace("ws-a").tabsContainer);
+    assert.equal(navUnmatched.parentNode, devGroup.groupContainer);
+  });
 });
 
 describe("handleOrganizeClick mid-sort workspace switch", () => {
   it("keeps mutations in Workspace A and clears Workspace A wand thinking class after switching to Workspace B mid-Pass-2", async (t) => {
-    const env = createFakeZenEnv({ workspaces: ["ws-a", "ws-b"], activeWorkspace: "ws-a" });
-    t.after(env.install());
-
-    const { restore: restorePrefs } = installMockServices({
-      [CONFIG.RULES_PREF]: JSON.stringify([
-        { name: "Dev", domains: ["github.com"], titleTerms: [] },
-      ]),
-      [CONFIG.AI_ENGINE_PREF]: "ollama",
-      [CONFIG.AI_EXISTING_BEHAVIOR_PREF]: "transient",
-      [CONFIG.AI_NEW_GROUP_BEHAVIOR_PREF]: "transient",
-      [CONFIG.AI_OLLAMA_HOST_PREF]: "http://127.0.0.1:11434",
-      [CONFIG.AI_OLLAMA_MODEL_PREF]: "test-model",
+    const { env } = setupPass2Env(t, {
+      workspaces: ["ws-a", "ws-b"],
+      extraPrefs: {
+        [CONFIG.RULES_PREF]: JSON.stringify([
+          { name: "Dev", domains: ["github.com"], titleTerms: [] },
+        ]),
+        [CONFIG.AI_ENGINE_PREF]: "ollama",
+        [CONFIG.AI_EXISTING_BEHAVIOR_PREF]: "transient",
+        [CONFIG.AI_NEW_GROUP_BEHAVIOR_PREF]: "transient",
+        [CONFIG.AI_OLLAMA_HOST_PREF]: "http://127.0.0.1:11434",
+        [CONFIG.AI_OLLAMA_MODEL_PREF]: "test-model",
+      },
     });
-    t.after(restorePrefs);
 
     const aDev = env.addTab("ws-a", { url: "https://github.com/a", title: "GH A" });
     const aGroup = env.addGroup("ws-a", { label: "Dev", tabs: [aDev] });

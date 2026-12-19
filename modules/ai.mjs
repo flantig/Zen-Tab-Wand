@@ -7,7 +7,7 @@
 // applyPass2's `newGroups` can be non-empty from this engine too — callers must not
 // assume local-engine new-group creation is a no-op.
 
-import { CONFIG, LOG, PRESET_COLORS, closestFolderGroup } from "./config.mjs";
+import { CONFIG, LOG, PRESET_COLORS, closestFolderGroup, isZenColorName } from "./config.mjs";
 import {
   readRulesPref,
   writeRulesPref,
@@ -15,7 +15,7 @@ import {
   getAINewGroupBehavior,
   getLocalAIBatchSize,
 } from "./rules.mjs";
-import { WORKSPACE_ID_ATTR, getTabTitle, isInsideSplitView, isTabStillEligible } from "./tabs.mjs";
+import { getTabTitle, isEligibleTabElement, isTabStillEligible } from "./tabs.mjs";
 import { extractTabSnippets, selectHostnameRepresentatives } from "./page-meta.mjs";
 import {
   findGroupByLabel,
@@ -195,12 +195,7 @@ const computeExistingGroupTabEmbeddings = async (workspaceId, rules, excludeTabs
     const label = groupEl.getAttribute("label");
     if (!label || !ruleNames.has(label)) continue;
     const tabsInGroup = Array.from(groupEl.querySelectorAll?.("tab") || []).filter(
-      (t) =>
-        t?.isConnected &&
-        !t.closing &&
-        t.getAttribute?.(WORKSPACE_ID_ATTR) === workspaceId &&
-        !excludeTabs.has(t) &&
-        !isInsideSplitView(t),
+      (t) => isEligibleTabElement(t, workspaceId) && !excludeTabs.has(t),
     );
     if (tabsInGroup.length === 0) continue;
     // Same title+hostname format as the unmatched candidates, so embeddings share a semantic space.
@@ -1001,7 +996,8 @@ export const applyPass2 = (pass2Result, workspaceId, rules) => {
         }
         if (wasCollapsed) collapseGroup(existingGroup);
         if (isAutoAdd && hostnames.length > 0) {
-          newRuleAdditions.push({ name: cluster.name, hostnames, color: null });
+          const existingColor = isZenColorName(existingGroup.color) ? existingGroup.color : null;
+          newRuleAdditions.push({ name: cluster.name, hostnames, color: existingColor });
         }
       } catch (e) {
         console.error(`${LOG} AI: failed to merge cluster into existing group "${cluster.name}":`, e);

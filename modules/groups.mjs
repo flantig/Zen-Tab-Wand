@@ -16,9 +16,9 @@ import {
 import { findCustomIcon, readCustomIconsPref } from "./custom-icons.mjs";
 import { getGradientStyle, getMatchMode, isMinimalStyle } from "./rules.mjs";
 import {
+  ARIA_HIDDEN_ATTR,
   SPLIT_VIEW_SELECTOR,
   TAB_GROUP_TAG,
-  WORKSPACE_ID_ATTR,
   getHostname,
   getTabTitle,
   getTabUrl,
@@ -106,8 +106,7 @@ export const collectGroupMoveUnits = (groupEl, workspaceId) => {
   const units = [];
   const seen = new Set();
   for (const tab of Array.from(groupEl.querySelectorAll?.("tab") || [])) {
-    if (!tab?.isConnected) continue;
-    if (tab.getAttribute?.(WORKSPACE_ID_ATTR) !== workspaceId) continue;
+    if (!isEligibleTabElement(tab, workspaceId, { allowSplitView: true })) continue;
     const splitEl = tab.closest?.(SPLIT_VIEW_SELECTOR);
     if (splitEl && splitEl !== groupEl && groupEl.contains?.(splitEl)) {
       if (!seen.has(splitEl)) {
@@ -175,8 +174,8 @@ export const expandIfCollapsed = (groupEl) => {
     try { groupEl.removeAttribute("collapsed"); } catch {}
     // Property setter wasn't available; manually clear aria-hidden so the
     // newly-visible tabs don't stay invisibly hidden by our CSS rule.
-    for (const tab of groupEl.querySelectorAll("tab[aria-hidden]")) {
-      try { tab.removeAttribute("aria-hidden"); } catch {}
+    for (const tab of groupEl.querySelectorAll(`tab[${ARIA_HIDDEN_ATTR}]`)) {
+      try { tab.removeAttribute(ARIA_HIDDEN_ATTR); } catch {}
     }
   }
   const labelEl = groupEl.querySelector(".tab-group-label");
@@ -196,7 +195,7 @@ export const collapseGroup = (groupEl) => {
     // Fallback aria-hidden if property setter wasn't available
     for (const tab of groupEl.querySelectorAll("tab")) {
       if (!tab.hasAttribute("selected")) {
-        try { tab.setAttribute("aria-hidden", "true"); } catch {}
+        try { tab.setAttribute(ARIA_HIDDEN_ATTR, "true"); } catch {}
       }
     }
   }
@@ -362,6 +361,14 @@ export const syncAllGroupColors = (workspaceId, rules, root = document) => {
   return touched;
 };
 
+const clearHiddenAttrsOnSplitTabs = (splitEl) => {
+  // Zen's #tabChangeObserver does not clear aria-hidden for nested
+  // <tab-group split-view-group="true"> units when they leave a collapsed folder.
+  for (const tab of splitEl.querySelectorAll?.(`tab[${ARIA_HIDDEN_ATTR}]`) || []) {
+    try { tab.removeAttribute(ARIA_HIDDEN_ATTR); } catch {}
+  }
+};
+
 // Eject specific tabs or split-view containers out of whatever folder group
 // they're in and park them at the top of `workspaceId`'s tab list. Individual
 // tabs nested inside a split view are skipped so split views never get broken.
@@ -391,6 +398,7 @@ export const moveTabsToTop = (tabs, workspaceId) => {
       const anchor = topAnchor && topAnchor.parentNode === tabsContainer ? topAnchor : tabsContainer.firstChild;
       if (isSplit) {
         performTabTreeMove(item, () => tabsContainer.insertBefore(item, anchor));
+        clearHiddenAttrsOnSplitTabs(item);
         moved++;
         continue;
       }
@@ -475,6 +483,7 @@ export const dissolveStaleGroups = (workspaceId, rules) => {
     if (isUnsetLabel(label) || ruleNames.has(label)) continue;
 
     const units = collectGroupMoveUnits(groupEl, workspaceId);
+    const wasCollapsed = units.length > 0 && expandIfCollapsed(groupEl);
     ungrouped += moveTabsToTop(units, workspaceId);
 
     if (groupEl.isConnected && !groupEl.querySelector("tab")) {
@@ -485,6 +494,8 @@ export const dissolveStaleGroups = (workspaceId, rules) => {
       } catch (e) {
         console.error(`${LOG} error removing stale group "${label}":`, e);
       }
+    } else if (wasCollapsed && groupEl.isConnected) {
+      collapseGroup(groupEl);
     }
   }
 
@@ -599,11 +610,13 @@ export const consolidateDuplicateGroups = (workspaceId) => {
       if (!dup.isConnected) continue;
 
       const dupUnits = collectGroupMoveUnits(dup, workspaceId);
+      const dupWasCollapsed = dupUnits.length > 0 && expandIfCollapsed(dup);
       for (const unit of dupUnits) {
         if (!unit.isConnected) continue;
         try {
           if (isSplitViewContainer(unit)) {
             performTabTreeMove(unit, () => canonicalContainer.appendChild(unit));
+            if (!wasCollapsed) clearHiddenAttrsOnSplitTabs(unit);
           } else {
             gBrowser.moveTabToExistingGroup(unit, canonical);
           }
@@ -617,6 +630,8 @@ export const consolidateDuplicateGroups = (workspaceId) => {
         try { dup.remove(); } catch (e) {
           console.error(`${LOG} error removing empty duplicate "${label}":`, e);
         }
+      } else if (dupWasCollapsed && dup.isConnected) {
+        collapseGroup(dup);
       }
     }
 

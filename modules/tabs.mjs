@@ -34,6 +34,7 @@ export const getHostname = (url) => {
 
 export const WORKSPACE_ID_ATTR = "zen-workspace-id";
 export const TAB_GROUP_TAG = "tab-group";
+export const ARIA_HIDDEN_ATTR = "aria-hidden";
 export const SPLIT_VIEW_SELECTOR = "tab-split-view-wrapper, tab-group[split-view-group]";
 
 /**

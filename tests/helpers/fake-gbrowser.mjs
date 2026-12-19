@@ -2,10 +2,10 @@
 // Models multi-workspace tabsContainers, strict addTabGroup(insertBefore) semantics,
 // collapsed tab-groups, split-view groups, and wand buttons per workspace.
 
-import { TAB_GROUP_TAG, WORKSPACE_ID_ATTR } from "../../modules/tabs.mjs";
+import { ARIA_HIDDEN_ATTR, TAB_GROUP_TAG, WORKSPACE_ID_ATTR } from "../../modules/tabs.mjs";
 
+export { ARIA_HIDDEN_ATTR };
 export const COLLAPSED_ATTR = "collapsed"; // dupe:allow Zen/XUL boolean attribute name
-export const ARIA_HIDDEN_ATTR = "aria-hidden"; // dupe:allow ARIA visibility attribute name
 
 const splitTopLevelCommas = (selector) => {
   const parts = [];
