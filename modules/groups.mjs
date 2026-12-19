@@ -17,6 +17,8 @@ import { findCustomIcon, readCustomIconsPref } from "./custom-icons.mjs";
 import { getGradientStyle, getMatchMode, isMinimalStyle } from "./rules.mjs";
 import {
   ARIA_HIDDEN_ATTR,
+  COLLAPSED_ATTR,
+  EMPTY_TAB_ATTR,
   SPLIT_VIEW_SELECTOR,
   TAB_GROUP_TAG,
   getHostname,
@@ -48,6 +50,15 @@ export const isSplitViewContainer = (el) => {
 const isFolderGroup = (el) =>
   el?.tagName?.toLowerCase() === TAB_GROUP_TAG &&
   !el.hasAttribute?.("split-view-group");
+
+/**
+ * Return the element holding a folder group's member tabs and nested split
+ * views, preferring Zen's `.tab-group-container` wrapper over flat fallback markup.
+ */
+export const getGroupBodyContainer = (groupEl) =>
+  groupEl.groupContainer ||
+  groupEl.querySelector?.(":scope > .tab-group-container") ||
+  groupEl;
 
 const isGroupOrSplitContainer = (el) =>
   isFolderGroup(el) || isSplitViewContainer(el);
@@ -361,11 +372,30 @@ export const syncAllGroupColors = (workspaceId, rules, root = document) => {
   return touched;
 };
 
-const clearHiddenAttrsOnSplitTabs = (splitEl) => {
-  // Zen's #tabChangeObserver does not clear aria-hidden for nested
-  // <tab-group split-view-group="true"> units when they leave a collapsed folder.
+/**
+ * Clear stale `aria-hidden` attributes on tabs nested inside a split-view container
+ * after moving that container out of a collapsed folder group.
+ * Zen's observer skips nested split-view tabs during reparenting.
+ */
+export const clearHiddenAttrsOnSplitTabs = (splitEl) => {
   for (const tab of splitEl.querySelectorAll?.(`tab[${ARIA_HIDDEN_ATTR}]`) || []) {
     try { tab.removeAttribute(ARIA_HIDDEN_ATTR); } catch {}
+  }
+};
+
+/**
+ * Resync Zen's empty-tab sentinel and Firefox's cached tab indices after raw
+ * DOM moves so `gBrowser.handleTabMove` snapshots accurate previous indices and
+ * first-attempt tab drags stay reliable.
+ */
+export const settleTabList = (stage = "tab-list settle") => {
+  try {
+    window.gZenWorkspaces?.makeSureEmptyTabIsFirst?.();
+    window.gBrowser?.tabContainer?._invalidateCachedTabs?.();
+    window.gZenWorkspaces?.updateTabsContainers?.();
+    void window.gBrowser?.tabs?.length;
+  } catch (e) {
+    console.warn(`${LOG} ${stage} failed (non-fatal):`, e);
   }
 };
 
@@ -434,7 +464,7 @@ export const moveUngroupedToTop = (workspaceId) => {
 
   // Keep Zen's leading zen-empty-tab sentinel at index 0 and skip items that
   // are already in position so no-op clicks report 0 moves.
-  let cursor = tabsContainer.firstChild?.hasAttribute?.("zen-empty-tab")
+  let cursor = tabsContainer.firstChild?.hasAttribute?.(EMPTY_TAB_ATTR)
     ? tabsContainer.firstChild
     : null;
   let moved = 0;
@@ -598,10 +628,7 @@ export const consolidateDuplicateGroups = (workspaceId) => {
     if (groupEls.length < 2) continue;
 
     const canonical = groupEls[0];
-    const canonicalContainer =
-      canonical.groupContainer ||
-      canonical.querySelector?.(":scope > .tab-group-container") ||
-      canonical;
+    const canonicalContainer = getGroupBodyContainer(canonical);
     const wasCollapsed = expandIfCollapsed(canonical);
     let movedThisLabel = 0;
 
@@ -644,11 +671,13 @@ export const consolidateDuplicateGroups = (workspaceId) => {
   return { mergedLabels, tabsMoved: totalTabsMoved };
 };
 
-// Wrap DOM moves in Firefox/Zen's handleTabMove when available so SessionStore
-// and ZenWindowSync see TabMove/TabGroupMoved even when no tab changed groups.
-// Guard against empty <tab-group> / <tab-split-view-wrapper> containers because
-// Tabbrowser.#handleTabMove reads previousTabStates[0].tabIndex unconditionally.
-const performTabTreeMove = (element, domMoveFn) => {
+/**
+ * Wrap DOM moves in Firefox/Zen's `handleTabMove` when available so SessionStore
+ * and ZenWindowSync observe `TabMove`/`TabGroupMoved` even without group changes.
+ * Skips the wrapper for empty containers because `Tabbrowser.#handleTabMove`
+ * reads `previousTabStates[0].tabIndex` unconditionally.
+ */
+export const performTabTreeMove = (element, domMoveFn) => {
   const browser = globalThis.gBrowser;
   const moveApi =
     typeof browser?.handleTabMove === "function"
@@ -675,11 +704,12 @@ const isWorkspaceFolderGroup = (el, escapedWs) =>
     el.querySelector(`tab[zen-workspace-id="${escapedWs}"]`)
   );
 
-// Walk `orderedEls` right-to-left, placing each out-of-place element directly
-// before `nextAnchor` (starting at `endAnchor`). Only advances `nextAnchor` if
-// the element actually ends up in position, so a thrown move never drags earlier
-// siblings to the wrong part of `parent`.
-const reorderChildrenBeforeAnchor = (parent, orderedEls, endAnchor, move, describeError) => {
+/**
+ * Walk `orderedEls` right-to-left, moving each out-of-place element directly
+ * before `nextAnchor` (starting at `endAnchor`). Advances `nextAnchor` only when
+ * `el` lands in place so a thrown move never drags earlier siblings off course.
+ */
+export const reorderChildrenBeforeAnchor = (parent, orderedEls, endAnchor, move, describeError) => {
   let moved = 0;
   let nextAnchor = endAnchor;
   for (let i = orderedEls.length - 1; i >= 0; i--) {
@@ -820,10 +850,7 @@ export const sortTabsInRuleGroups = (workspaceId, rules, opts = {}) => {
     const matchingRules = rulesByName.get(label);
     if (!matchingRules) continue;
 
-    const container =
-      groupEl.groupContainer ||
-      groupEl.querySelector?.(":scope > .tab-group-container") ||
-      groupEl;
+    const container = getGroupBodyContainer(groupEl);
     const movable = collectMovableGroupItems(container, workspaceId, escapedWs);
     if (movable.length < 2) continue;
 

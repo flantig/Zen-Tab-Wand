@@ -22,6 +22,8 @@ import {
   setupCollapsedStatePersistence,
   setupMinimalStylePrefObserver,
   teardownMinimalStylePrefObserver,
+  setupUndoShortcut,
+  teardownUndoShortcut,
 } from "./modules/browser-hooks.mjs";
 import {
   setupSettingsObserver,
@@ -50,6 +52,7 @@ const tryInitializeBrowser = () => {
       setupTabGroupCreateHook();
       setupCollapsedStatePersistence();
       setupMinimalStylePrefObserver();
+      setupUndoShortcut();
 
       // Apply colors to groups that were restored before our hook installed
       // (the TabGroupCreate event already fired by the time the listener registered).
@@ -110,6 +113,7 @@ const cleanup = () => {
     teardownTabContextMenu();
     teardownTabGroupContextMenu();
     teardownMinimalStylePrefObserver();
+    teardownUndoShortcut();
   } catch (e) {
     console.error(`${LOG} cleanup error:`, e);
   }
