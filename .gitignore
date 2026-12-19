@@ -7,3 +7,7 @@ recovery-rules.json
 .DS_Store
 *.swp
 *~
+
+# zen-e2e build and recorded artifacts
+tools/zen-e2e/out/
+tools/zen-e2e/zen-e2e
