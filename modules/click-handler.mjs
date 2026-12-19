@@ -4,13 +4,15 @@
 
 import { CONFIG, FOLDER_GROUP_SELECTOR, LOG, BUILD_VERSION, closestFolderGroup } from "./config.mjs";
 // (CONFIG is used inside the click pipeline for thresholds, pref names, and DOM ids.)
-import { loadRules, readSkipDomainsPref, isMinimalStyle, isStrictRulesEnforced, isRuleOrderSortEnabled, getAIEngine, getOllamaHost, getOllamaModel, getAINewGroupBehavior, getAIExistingBehavior, getAITitleLearning } from "./rules.mjs";
-import { getEligibleTabs } from "./tabs.mjs";
+import { loadRules, readRulesPref, readSkipDomainsPref, isMinimalStyle, isStrictRulesEnforced, isRuleOrderSortEnabled, getAIEngine, getOllamaHost, getOllamaModel, getAINewGroupBehavior, getAIExistingBehavior, getAITitleLearning } from "./rules.mjs";
+import { getEligibleTabs, isTabStillEligible } from "./tabs.mjs";
 import {
   applyRuleOrdering,
   consolidateDuplicateGroups,
   dissolveStaleGroups,
   dissolveEmptyGroups,
+  getWorkspaceElement,
+  getWorkspaceTabsContainer,
   moveTabsToTop,
   moveUngroupedToTop,
   syncAllGroupColors,
@@ -24,8 +26,25 @@ import { showPreviewModal } from "./preview-modal.mjs";
 // If you don't see this in the Browser Console after restart, ES module cache is stale.
 console.log(`${LOG} click-handler.mjs loaded — v${BUILD_VERSION}`);
 
-const getTidyButton = () =>
-  window.gZenWorkspaces?.activeWorkspaceElement?.querySelector(`#${CONFIG.BUTTON_ID}`) || null;
+const getTidyButton = (workspaceId) =>
+  // dupe:allow selector referencing CONFIG.BUTTON_ID (browser-ui.mjs owned by parallel PR)
+  getWorkspaceElement(workspaceId)?.querySelector?.(`#${CONFIG.BUTTON_ID}`) || null;
+
+const filterPlanForLiveTabs = (plan, workspaceId) => ({
+  ...plan,
+  assignedToExisting: (plan.assignedToExisting || []).filter((a) =>
+    isTabStillEligible(a?.tabInfo?._tab, workspaceId, a?.tabInfo?.url)
+  ),
+  newGroups: (plan.newGroups || [])
+    .map((g) => ({
+      ...g,
+      tabs: (g.tabs || []).filter((t) => isTabStillEligible(t?._tab, workspaceId, t?.url)),
+    }))
+    .filter((g) => g.tabs.length > 0),
+  skipped: (plan.skipped || []).filter((t) =>
+    isTabStillEligible(t?._tab, workspaceId, t?.url)
+  ),
+});
 
 const buildTitleAuditGroups = (tabs, rules) => {
   const ruleNameByLower = new Map(rules.map((r) => [String(r.name || "").toLocaleLowerCase(), r.name]));
@@ -40,9 +59,9 @@ const buildTitleAuditGroups = (tabs, rules) => {
   return [...byName.values()].filter((g) => g.tabs.length > 0);
 };
 
-const wiggleButton = () => {
+const wiggleButton = (workspaceId) => {
   try {
-    const button = getTidyButton();
+    const button = getTidyButton(workspaceId);
     if (!button) return;
     button.classList.remove("zao-wiggling");
     // Reading offsetWidth forces a synchronous layout flush. This is the standard
@@ -62,9 +81,9 @@ const wiggleButton = () => {
 // Mark the tidy button as "AI thinking" — applied when Pass 2 starts, removed
 // when it finishes (success or failure). CSS animates a subtle pulse so the
 // user knows the click is still in flight without a blocking modal.
-const setButtonThinking = (thinking) => {
+const setButtonThinking = (workspaceId, thinking) => {
   try {
-    const button = getTidyButton();
+    const button = getTidyButton(workspaceId);
     if (!button) return;
     button.classList.toggle("zao-thinking", !!thinking);
   } catch (e) {
@@ -127,15 +146,15 @@ const settleTabList = (stage = "tab-list settle") => {
 };
 
 export const handleOrganizeClick = async () => {
-  wiggleButton();
-
   const workspaceId = window.gZenWorkspaces?.activeWorkspace;
+  wiggleButton(workspaceId);
+
   if (!workspaceId) {
     console.warn(`${LOG} no active workspace`);
     return;
   }
 
-  console.log(`${LOG} click START — v${BUILD_VERSION}`);
+  console.log(`${LOG} click START - v${BUILD_VERSION}`);
 
   // 1. Merge any duplicate-name groups before lookups assume uniqueness.
   const consolidation = consolidateDuplicateGroups(workspaceId);
@@ -144,7 +163,7 @@ export const handleOrganizeClick = async () => {
   }
 
   // 2. Load rules BEFORE the stale-group sweep so we know which group names are valid.
-  const rules = await loadRules();
+  let rules = await loadRules();
 
   // 3. Dissolve groups whose names don't match any current rule.
   const dissolution = dissolveStaleGroups(workspaceId, rules);
@@ -152,8 +171,9 @@ export const handleOrganizeClick = async () => {
     console.log(`${LOG} dissolved ${dissolution.dissolved} stale group(s), ungrouped ${dissolution.ungrouped} tab(s)`);
   }
 
-  // 4. Enumerate eligible tabs (post-dissolution state).
-  const allTabs = getEligibleTabs().tabs;
+  // 4. Enumerate eligible tabs (post-dissolution state) using the workspace
+  // captured at click start so a mid-load workspace switch cannot swap targets.
+  const allTabs = getEligibleTabs(workspaceId).tabs;
   if (allTabs.length === 0) {
     console.log(`${LOG} no eligible tabs in workspace ${workspaceId}`);
     return;
@@ -302,7 +322,7 @@ export const handleOrganizeClick = async () => {
       // Visual feedback on the toolbar wand while AI thinks (can be several
       // seconds, especially on cold start). Cleared in the finally below
       // regardless of success/failure/modal-cancellation.
-      setButtonThinking(true);
+      setButtonThinking(workspaceId, true);
       try {
         let pass2;
         if (aiEngine === "ollama") {
@@ -517,8 +537,14 @@ export const handleOrganizeClick = async () => {
           }
 
           if (planToApply) {
+            if (showModal) {
+              planToApply = filterPlanForLiveTabs(planToApply, workspaceId);
+            }
             const ai = applyPass2(planToApply, workspaceId, rules);
-            console.log(`${LOG} Pass 2 applied: ${ai.movedToExisting} tab(s) → existing groups, ${ai.newGroupsCreated} new group(s), ${ai.rulesGrown} domain rule add(s), ${ai.titleTermsGrown || 0} title term add(s), ${ai.newRulesCreated} new rule(s)`);
+            if (ai.rulesGrown > 0 || ai.titleTermsGrown > 0 || ai.newRulesCreated > 0) {
+              rules = readRulesPref() || rules;
+            }
+            console.log(`${LOG} Pass 2 applied: ${ai.movedToExisting} tab(s) -> existing groups, ${ai.newGroupsCreated} new group(s), ${ai.rulesGrown} domain rule add(s), ${ai.titleTermsGrown || 0} title term add(s), ${ai.newRulesCreated} new rule(s)`);
             // Use the filtered plan's skipped list for the post-apply cleanup
             // (in Preview Only, this includes tabs from un-kept groups, which
             // should also get ungrouped from their pre-tidy containers).
@@ -531,27 +557,16 @@ export const handleOrganizeClick = async () => {
             // Yank them out to workspace top, then dissolveEmptyGroups can
             // remove the newly-emptied containers.
             if (isFreshLike) {
-              const tabsContainer = window.gZenWorkspaces?.activeWorkspaceElement?.tabsContainer;
+              const tabsContainer = getWorkspaceTabsContainer(workspaceId);
               if (tabsContainer) {
-                let movedSkipped = 0;
-                for (const tabInfo of pass2.skipped) {
-                  const tab = tabInfo?._tab;
-                  if (!tab?.isConnected) continue;
-                  // Use closest() rather than parentElement — Zen often wraps
-                  // a tab in an intermediate container inside the tab-group,
-                  // so parentElement isn't the tab-group element directly.
-                  if (closestFolderGroup(tab)) {
-                    try {
-                      tabsContainer.insertBefore(tab, tabsContainer.firstChild);
-                      movedSkipped++;
-                    } catch (e) {
-                      console.error(`${LOG} error ungrouping skipped tab:`, e);
-                    }
-                  }
-                }
+                const groupedSkipped = (pass2.skipped || [])
+                  .filter((tabInfo) => isTabStillEligible(tabInfo?._tab, workspaceId, tabInfo?.url))
+                  .map((tabInfo) => tabInfo._tab)
+                  .filter((tab) => closestFolderGroup(tab));
+                const movedSkipped = moveTabsToTop(groupedSkipped, workspaceId);
                 if (movedSkipped > 0) console.log(`${LOG} ${newGroupBehavior} mode: ungrouped ${movedSkipped} AI-skipped tab(s) from their previous groups`);
               }
-              const dropped = dissolveEmptyGroups();
+              const dropped = dissolveEmptyGroups(workspaceId);
               if (dropped > 0) console.log(`${LOG} dissolved ${dropped} empty group(s) after re-tidy`);
             }
           }
@@ -561,7 +576,7 @@ export const handleOrganizeClick = async () => {
       } catch (e) {
         console.error(`${LOG} Pass 2 failed:`, e);
       } finally {
-        setButtonThinking(false);
+        setButtonThinking(workspaceId, false);
       }
     }
 
