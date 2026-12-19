@@ -121,7 +121,8 @@ const formatProgressUpdate = (event, tabCount = 0) => {
     total > 0;
   const ratio = hasRatio ? Math.min(1, Math.max(0, completed / total)) : 0;
   const pct = Math.round(ratio * 100);
-  const tabLabel = `${tabCount} ${tabCount === 1 ? "tab" : "tabs"}`;
+  const displayCount = hasRatio ? total : tabCount;
+  const tabLabel = `${displayCount} ${displayCount === 1 ? "tab" : "tabs"}`;
 
   switch (phase) {
     case PROGRESS_PHASE.METADATA:
@@ -137,12 +138,22 @@ const formatProgressUpdate = (event, tabCount = 0) => {
             indeterminate: true,
             tooltip: "Reading tab metadata... click to cancel",
           };
-    case PROGRESS_PHASE.OLLAMA:
+    case PROGRESS_PHASE.OLLAMA: {
+      const rawMsg = typeof event?.message === "string" ? event.message.trim() : "";
+      let tooltip = "Classifying tabs with Ollama... click to cancel";
+      if (rawMsg) {
+        if (/click to cancel/i.test(rawMsg)) {
+          tooltip = rawMsg;
+        } else {
+          tooltip = rawMsg.endsWith("...") ? `${rawMsg} click to cancel` : `${rawMsg} - click to cancel`;
+        }
+      }
       return {
         active: true,
         indeterminate: true,
-        tooltip: "Classifying tabs with Ollama... click to cancel",
+        tooltip,
       };
+    }
     case PROGRESS_PHASE.MODEL_LOAD:
       return {
         active: true,
@@ -257,6 +268,8 @@ const settleTabList = (stage = "tab-list settle") => {
   }
 };
 
+const defaultNow = () => globalThis.performance?.now?.() ?? Date.now();
+
 /**
  * Handle a wand button click with single-flight protection per window.
  * Ignores rapid double-clicks within DOUBLE_CLICK_GRACE_MS (400ms); later clicks
@@ -264,7 +277,7 @@ const settleTabList = (stage = "tab-list settle") => {
  * without starting a second run. Accepts optional `{ now }` for deterministic tests.
  */
 export const handleOrganizeClick = async (options = {}) => {
-  const nowFn = typeof options?.now === "function" ? options.now : Date.now;
+  const nowFn = typeof options?.now === "function" ? options.now : defaultNow;
   const clickTime = nowFn();
 
   if (activeRun) {
@@ -293,11 +306,15 @@ export const handleOrganizeClick = async (options = {}) => {
   const currentRun = { workspaceId, controller, startedAt: clickTime };
   activeRun = currentRun;
 
+  let didMutateDom = false;
+  let settled = false;
+
   try {
     console.log(`${LOG} click START - v${BUILD_VERSION}`);
 
     // 1. Merge any duplicate-name groups before lookups assume uniqueness.
     const consolidation = consolidateDuplicateGroups(workspaceId);
+    didMutateDom = true;
     if (consolidation.mergedLabels > 0) {
       console.log(`${LOG} pre-pass consolidation: merged ${consolidation.mergedLabels} duplicate label(s), moved ${consolidation.tabsMoved} tab(s)`);
     }
@@ -786,12 +803,16 @@ export const handleOrganizeClick = async (options = {}) => {
       }
 
       settleTabList();
+      settled = true;
     } finally {
       console.groupEnd();
     }
 
     console.log(`${LOG} click END`);
   } finally {
+    if (signal.aborted && didMutateDom && !settled) {
+      settleTabList("abort tab-list settle");
+    }
     if (activeRun === currentRun) {
       activeRun = null;
       setWandProgressState(getWorkspaceElement(workspaceId), null);

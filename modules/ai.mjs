@@ -229,11 +229,11 @@ export const embedBatch = async (inputs, opts = {}) => {
 // AI moved into a group last run under "transient" behavior (so not claimed by the
 // rule) would show up here AND as an unmatched candidate this run, self-matching at
 // cosine 1.0.
-const computeExistingGroupTabEmbeddings = async (workspaceId, rules, excludeTabs = new Set(), opts = {}) => {
-  const { batchSize, yieldBetween, signal, onProgress } = opts;
-  const groupEmbeddings = new Map(); // groupName -> number[][]
-  if (signal?.aborted) return groupEmbeddings;
-
+/**
+ * Collect eligible embedding inputs per existing rule-matched group so callers
+ * can compute one combined progress total before Step 1 starts.
+ */
+const collectExistingGroupWork = (workspaceId, rules, excludeTabs = new Set()) => {
   const ruleNames = new Set(rules.map((r) => r.name));
   const groups = getWorkspaceFolderGroups(workspaceId);
   const work = [];
@@ -257,8 +257,18 @@ const computeExistingGroupTabEmbeddings = async (workspaceId, rules, excludeTabs
     work.push({ label, inputs });
     totalInputs += inputs.length;
   }
+  return { work, totalInputs };
+};
 
-  let progressOffset = 0;
+const computeExistingGroupTabEmbeddings = async (workspaceId, rules, excludeTabs = new Set(), opts = {}) => {
+  const { batchSize, yieldBetween, signal, onProgress, precollectedWork } = opts;
+  const groupEmbeddings = new Map(); // groupName -> number[][]
+  if (signal?.aborted) return groupEmbeddings;
+
+  const { work, totalInputs } = precollectedWork || collectExistingGroupWork(workspaceId, rules, excludeTabs);
+  let progressOffset = Number.isFinite(opts.progressOffset) ? opts.progressOffset : 0;
+  const progressTotal = Number.isFinite(opts.progressTotal) ? opts.progressTotal : totalInputs;
+
   for (const { label, inputs } of work) {
     if (signal?.aborted) return new Map();
     const rawEmbs = await embedBatch(inputs, {
@@ -267,7 +277,7 @@ const computeExistingGroupTabEmbeddings = async (workspaceId, rules, excludeTabs
       signal,
       onProgress,
       progressOffset,
-      progressTotal: totalInputs,
+      progressTotal,
     });
     if (signal?.aborted) return new Map();
     progressOffset += inputs.length;
@@ -393,6 +403,14 @@ const nameClusterWithTopic = async (members, opts = {}) => {
   }
 };
 
+/**
+ * Clear cached local ML engine promises for deterministic test isolation.
+ */
+export const resetEnginesForTests = () => {
+  embeddingEnginePromise = null;
+  topicEnginePromise = null;
+};
+
 // ─── Public API ───────────────────────────────────────────────────────────────
 
 /**
@@ -422,9 +440,16 @@ export const runPass2 = async (unmatched, rules, workspaceId, runContext = {}) =
   const useChunking = unmatched.length > CONFIG.AI_LOCAL_CHUNK_THRESHOLD;
   const batchSize = useChunking ? getLocalAIBatchSize() : CONFIG.AI_EMBEDDING_BATCH_SIZE;
 
+  // Pre-collect existing rule-group inputs before Step 1 so unmatched tabs and
+  // existing-group tabs share one monotonically increasing embedding progress total.
+  const excludeSet = new Set(unmatched.map((t) => t._tab).filter((t) => t));
+  const existingWork = collectExistingGroupWork(workspaceId, rules, excludeSet);
+
   // Resolve a per-tab embedding: without chunking, `tabEmbeddings[i]`; with chunking,
   // the embedding for the tab's hostname.
   let getEmbeddingForTab;
+  let unmatchedInputCount = 0;
+  let progressTotal = 0;
 
   try {
     if (useChunking) {
@@ -436,11 +461,13 @@ export const runPass2 = async (unmatched, rules, workspaceId, runContext = {}) =
         if (t.hostname && !repByHostname.has(t.hostname)) repByHostname.set(t.hostname, t);
       }
       const reps = [...repByHostname.values()];
+      unmatchedInputCount = reps.length;
+      progressTotal = unmatchedInputCount + existingWork.totalInputs;
       console.log(`${LOG} AI: large workspace (${unmatched.length} > ${CONFIG.AI_LOCAL_CHUNK_THRESHOLD}) - chunking on, deduped to ${reps.length} unique hostname(s), batchSize=${batchSize}`);
 
       const repEmbeddings = await embedBatch(
         reps.map((t) => ({ title: t.title, hostname: t.hostname })),
-        { batchSize, yieldBetween: true, signal, onProgress },
+        { batchSize, yieldBetween: true, signal, onProgress, progressOffset: 0, progressTotal },
       );
       if (signal?.aborted) return { ...empty, aborted: true };
       const hostToEmb = new Map();
@@ -449,9 +476,11 @@ export const runPass2 = async (unmatched, rules, workspaceId, runContext = {}) =
       });
       getEmbeddingForTab = (tabInfo) => hostToEmb.get(tabInfo.hostname);
     } else {
+      unmatchedInputCount = unmatched.length;
+      progressTotal = unmatchedInputCount + existingWork.totalInputs;
       const tabEmbeddings = await embedBatch(
         unmatched.map((t) => ({ title: t.title, hostname: t.hostname })),
-        { batchSize, signal, onProgress },
+        { batchSize, signal, onProgress, progressOffset: 0, progressTotal },
       );
       if (signal?.aborted) return { ...empty, aborted: true };
       getEmbeddingForTab = (_tabInfo, idx) => tabEmbeddings[idx];
@@ -465,12 +494,14 @@ export const runPass2 = async (unmatched, rules, workspaceId, runContext = {}) =
 
   // 2. Collect per-tab embeddings for existing rule-matched groups (excludes the
   //    unmatched tabs themselves - see computeExistingGroupTabEmbeddings).
-  const excludeSet = new Set(unmatched.map((t) => t._tab).filter((t) => t));
   const groupTabEmbeddings = await computeExistingGroupTabEmbeddings(workspaceId, rules, excludeSet, {
     batchSize: useChunking ? batchSize : undefined,
     yieldBetween: useChunking,
     signal,
     onProgress,
+    precollectedWork: existingWork,
+    progressOffset: unmatchedInputCount,
+    progressTotal,
   });
   if (signal?.aborted) return { ...empty, aborted: true };
   console.log(`${LOG} AI: collected per-tab embeddings for ${groupTabEmbeddings.size} existing group(s): ${[...groupTabEmbeddings.keys()].map((n) => `${n}(${groupTabEmbeddings.get(n).length})`).join(", ") || "(none)"}`);

@@ -74,21 +74,32 @@ const createTimeoutAbort = (timeoutMs, externalSignal) => {
   };
 };
 
-// AbortController-based timeout combined with an optional caller signal so a
-// down daemon cannot hang the click handler and Stop cancels promptly.
-const fetchWithTimeout = async (url, opts = {}, timeoutMs = PING_TIMEOUT_MS, externalSignal) => {
-  const callerSignal = externalSignal ?? opts.signal;
-  if (callerSignal?.aborted) {
+/**
+ * Run an async fetch+body operation under one combined timeout and caller
+ * AbortSignal so body-stream stalls abort cleanly alongside HTTP headers.
+ * Cleans up the timer and abort listener once `fn` settles.
+ */
+const withTimeoutAbort = async (timeoutMs, externalSignal, fn) => {
+  if (externalSignal?.aborted) {
     const err = new Error("Cancelled by user");
     err.name = "AbortError";
     throw err;
   }
-  const combined = createTimeoutAbort(timeoutMs, callerSignal);
+  const combined = createTimeoutAbort(timeoutMs, externalSignal);
   try {
-    return await fetch(url, { ...opts, signal: combined.signal });
+    return await fn(combined.signal);
   } finally {
     combined.cleanup();
   }
+};
+
+// AbortController-based timeout combined with an optional caller signal so a
+// down daemon cannot hang the click handler and Stop cancels promptly.
+const fetchWithTimeout = (url, opts = {}, timeoutMs = PING_TIMEOUT_MS, externalSignal) => {
+  const callerSignal = externalSignal ?? opts.signal;
+  return withTimeoutAbort(timeoutMs, callerSignal, (fetchSignal) =>
+    fetch(url, { ...opts, signal: fetchSignal })
+  );
 };
 
 // GET /api/tags - Ollama's "list models" endpoint. Cheap, no model load.
@@ -96,18 +107,21 @@ const pingOllama = async (host, signal) => {
   if (signal?.aborted) return abortedResult();
   const base = normalizeOllamaHost(host);
   try {
-    const res = await fetchWithTimeout(`${base}/api/tags`, { cache: "no-store" }, PING_TIMEOUT_MS, signal);
-    if (signal?.aborted) return abortedResult();
-    if (!res.ok) return { ok: false, error: `HTTP ${res.status}` };
-    const data = await res.json();
-    if (signal?.aborted) return abortedResult();
-    const models = Array.isArray(data?.models) ? data.models : [];
-    return { ok: true, models };
+    return await withTimeoutAbort(PING_TIMEOUT_MS, signal, async (fetchSignal) => {
+      const res = await fetch(`${base}/api/tags`, { cache: "no-store", signal: fetchSignal });
+      if (signal?.aborted) return abortedResult();
+      // dupe:allow standard HTTP status label
+      if (!res.ok) return { ok: false, error: `HTTP ${res.status}` };
+      const data = await res.json();
+      if (signal?.aborted) return abortedResult();
+      const models = Array.isArray(data?.models) ? data.models : [];
+      return { ok: true, models };
+    });
   } catch (e) {
     if (signal?.aborted) return abortedResult();
     return {
       ok: false,
-      error: e.name === "AbortError" ? `timeout after ${PING_TIMEOUT_MS}ms` : (e.message || String(e)),
+      error: e?.name === "AbortError" ? `timeout after ${PING_TIMEOUT_MS}ms` : (e?.message || String(e)),
     };
   }
 };
@@ -154,11 +168,9 @@ export const checkOllamaReady = async (host, model, signal) => {
 export const ollamaGenerateJson = async (host, model, prompt, signal) => {
   if (signal?.aborted) return abortedResult();
   const base = normalizeOllamaHost(host);
-  let res;
   try {
-    res = await fetchWithTimeout(
-      `${base}/api/generate`,
-      {
+    return await withTimeoutAbort(GENERATE_TIMEOUT_MS, signal, async (fetchSignal) => {
+      const res = await fetch(`${base}/api/generate`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -169,34 +181,36 @@ export const ollamaGenerateJson = async (host, model, prompt, signal) => {
           options: { temperature: 0, seed: 42 },
           ...withKeepAlive(),
         }),
-      },
-      GENERATE_TIMEOUT_MS,
-      signal
-    );
+        signal: fetchSignal,
+      });
+      if (signal?.aborted) return abortedResult();
+      if (!res.ok) {
+        const body = await res.text().catch(() => "");
+        if (signal?.aborted) return abortedResult();
+        return { ok: false, errorType: "http", error: `HTTP ${res.status}: ${body.slice(0, 200)}` };
+      }
+      const data = await res.json();
+      if (signal?.aborted) return abortedResult();
+      const text = (data?.response || "").trim();
+      if (!text) {
+        return { ok: false, errorType: "empty", error: "Ollama returned empty response" };
+      }
+      try {
+        return { ok: true, parsed: JSON.parse(text) };
+      } catch {
+        return { ok: false, errorType: "parse", error: `Invalid JSON: ${text.slice(0, 200)}` };
+      }
+    });
   } catch (e) {
     if (signal?.aborted) return abortedResult();
+    if (e instanceof SyntaxError) {
+      return { ok: false, errorType: "parse", error: `Invalid response JSON: ${e.message}` };
+    }
     return {
       ok: false,
       errorType: "network",
-      error: e.name === "AbortError" ? `timeout after ${GENERATE_TIMEOUT_MS}ms` : (e.message || String(e)),
+      error: e?.name === "AbortError" ? `timeout after ${GENERATE_TIMEOUT_MS}ms` : (e?.message || String(e)),
     };
-  }
-  if (signal?.aborted) return abortedResult();
-  if (!res.ok) {
-    const body = await res.text().catch(() => "");
-    if (signal?.aborted) return abortedResult();
-    return { ok: false, errorType: "http", error: `HTTP ${res.status}: ${body.slice(0, 200)}` };
-  }
-  const data = await res.json();
-  if (signal?.aborted) return abortedResult();
-  const text = (data?.response || "").trim();
-  if (!text) {
-    return { ok: false, errorType: "empty", error: "Ollama returned empty response" };
-  }
-  try {
-    return { ok: true, parsed: JSON.parse(text) };
-  } catch {
-    return { ok: false, errorType: "parse", error: `Invalid JSON: ${text.slice(0, 200)}` };
   }
 };
 

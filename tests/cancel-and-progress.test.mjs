@@ -6,7 +6,7 @@ import { findGroupByLabel } from "../modules/groups.mjs";
 import { handleOrganizeClick, getActiveRun, resetActiveRunForTests } from "../modules/click-handler.mjs";
 import { checkOllamaReady, ollamaGenerateJson, reportOllamaError } from "../modules/ollama-transport.mjs";
 import { runPass2Ollama, runPass2OllamaFresh } from "../modules/ollama.mjs";
-import { embedBatch, runPass2, runPass2Fresh, PROGRESS_PHASE } from "../modules/ai.mjs";
+import { embedBatch, runPass2, runPass2Fresh, PROGRESS_PHASE, resetEnginesForTests } from "../modules/ai.mjs";
 import { showPreviewModal } from "../modules/preview-modal.mjs";
 import { createFakeZenEnv } from "./helpers/fake-gbrowser.mjs";
 import { installMockServices } from "./helpers/mock-prefs.mjs";
@@ -175,6 +175,66 @@ describe("ollama-transport cancellation vs timeout", () => {
     assert.equal(toasts.length, 1);
   });
 
+  it("keeps timeout/abort active during res.json() and returns structured errors without throwing", async (t) => {
+    const prevFetch = globalThis.fetch;
+    t.after(() => {
+      globalThis.fetch = prevFetch;
+    });
+
+    // Abort while res.json() is pending must return aborted: true without throwing.
+    const bodyAbort = new AbortController();
+    let seenSignal = null;
+    let bodySignalAborted = false;
+    globalThis.fetch = async (_url, opts = {}) => {
+      seenSignal = opts.signal;
+      return {
+        ok: true,
+        json: () =>
+          new Promise((_resolve, reject) => {
+            opts.signal?.addEventListener("abort", () => {
+              bodySignalAborted = true;
+              reject(makeAbortError("body aborted"));
+            }, { once: true });
+          }),
+      };
+    };
+
+    const abortedPromise = ollamaGenerateJson("http://127.0.0.1:11434", "qwen2.5:1.5b", "prompt", bodyAbort.signal);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assert.equal(seenSignal.aborted, false);
+    bodyAbort.abort();
+    const abortedBodyRes = await abortedPromise;
+    assert.equal(bodySignalAborted, true);
+    assert.equal(abortedBodyRes.ok, false);
+    assert.equal(abortedBodyRes.aborted, true);
+    assert.equal(abortedBodyRes.errorType, "aborted");
+
+    // SyntaxError from res.json() returns errorType: "parse" instead of rejecting.
+    globalThis.fetch = async () => ({
+      ok: true,
+      json: async () => {
+        throw new SyntaxError("Unexpected token < in JSON");
+      },
+    });
+    const parseErrRes = await ollamaGenerateJson("http://127.0.0.1:11434", "qwen2.5:1.5b", "prompt");
+    assert.equal(parseErrRes.ok, false);
+    assert.equal(Boolean(parseErrRes.aborted), false);
+    assert.equal(parseErrRes.errorType, "parse");
+
+    // Generic body-read rejection returns errorType: "network" instead of rejecting.
+    globalThis.fetch = async () => ({
+      ok: true,
+      json: async () => {
+        throw new TypeError("stream reset");
+      },
+    });
+    const streamErrRes = await ollamaGenerateJson("http://127.0.0.1:11434", "qwen2.5:1.5b", "prompt");
+    assert.equal(streamErrRes.ok, false);
+    assert.equal(Boolean(streamErrRes.aborted), false);
+    assert.equal(streamErrRes.errorType, "network");
+    assert.match(streamErrRes.error, /stream reset/);
+  });
+
   it("runPass2Ollama and runPass2OllamaFresh return aborted without toasting on mid-fetch abort", async (t) => {
     const { toasts } = setupClickEnv(t);
     const controller = new AbortController();
@@ -249,6 +309,14 @@ describe("single-flight guard, double-click grace, and live progress wiring", ()
 
     const genStarted = createDeferred();
     let seenSignal = null;
+    let invalidateCalls = 0;
+    let updateContainersCalls = 0;
+    env.gBrowser.tabContainer._invalidateCachedTabs = () => {
+      invalidateCalls++;
+    };
+    env.gZenWorkspaces.updateTabsContainers = () => {
+      updateContainersCalls++;
+    };
 
     globalThis.fetch = makeOllamaFetch((url, opts) => {
       seenSignal = opts.signal;
@@ -278,6 +346,10 @@ describe("single-flight guard, double-click grace, and live progress wiring", ()
     assertIdleWand(btnB, null, { initialized: false });
 
     await runPromise;
+
+    // Abort after Pass 1 DOM moves must settle tab indices to prevent sticky drags.
+    assert.ok(invalidateCalls >= 1);
+    assert.ok(updateContainersCalls >= 1);
 
     // Pass 1 move stayed intact; Pass 2 group was never created; zero toasts fired.
     const devGroup = findGroupByLabel("Dev", "ws-a");
@@ -340,39 +412,84 @@ describe("single-flight guard, double-click grace, and live progress wiring", ()
     assert.equal(findGroupByLabel("OldGroup", "ws-a"), null);
     assert.ok(findGroupByLabel("NewGroup", "ws-a"));
   });
+
+  it("preserves Ollama sub-phase progress messages with cancel hint", async (t) => {
+    const { env } = setupClickEnv(t);
+    env.addTab("ws-a", { url: "https://one.test/", title: "One" });
+    env.addTab("ws-a", { url: "https://two.test/", title: "Two" });
+    const btnA = env.getWandButton("ws-a");
+
+    const tooltips = [];
+    observeWandTooltips(btnA, "indeterminate", (tip) => tooltips.push(tip));
+
+    let genCount = 0;
+    globalThis.fetch = makeOllamaFetch(async () => {
+      genCount++;
+      if (genCount === 1) {
+        return {
+          ok: true,
+          json: async () => ({ response: JSON.stringify({ 0: "Cooking", 1: "Recipes" }) }),
+        };
+      }
+      return {
+        ok: true,
+        json: async () => ({ response: JSON.stringify({ Cooking: "Food", Recipes: "Food" }) }),
+      };
+    });
+
+    await handleOrganizeClick({ now: () => 2000 });
+    assert.ok(tooltips.some((tip) => tip === "Merging similar categories with Ollama... click to cancel"));
+    assertIdleWand(btnA);
+  });
 });
+
+const installFakeLocalEngines = (t, { onEmbed, onTopic }) => {
+  const prevChromeUtils = globalThis.ChromeUtils;
+  resetEnginesForTests();
+  globalThis.ChromeUtils = {
+    importESModule: (uri) => {
+      if (!String(uri).includes("EngineProcess")) return {};
+      return {
+        createEngine: async ({ taskName }) => ({
+          run: async () => (taskName === "feature-extraction" ? onEmbed() : onTopic()),
+        }),
+      };
+    },
+  };
+  t.after(() => {
+    resetEnginesForTests();
+    if (prevChromeUtils === undefined) delete globalThis.ChromeUtils;
+    else globalThis.ChromeUtils = prevChromeUtils;
+  });
+};
+
+const observeWandTooltips = (btn, state, onCapture) => {
+  const origSetAttr = btn.setAttribute.bind(btn);
+  btn.setAttribute = (name, val) => {
+    origSetAttr(name, val);
+    // tooltiptext is written last by applyProgressState, so all style vars are settled.
+    if (name === "tooltiptext" && btn.getAttribute("data-zao-progress-state") === state) {
+      onCapture(val);
+    }
+  };
+};
 
 describe("local AI cancellation and determinate progress", () => {
   it("aborts embedBatch, runPass2, and runPass2Fresh cleanly between chunks without toasting", async (t) => {
     const { env, toasts } = setupClickEnv(t, { [CONFIG.AI_ENGINE_PREF]: "local" });
-    const prevChromeUtils = globalThis.ChromeUtils;
-    t.after(() => {
-      if (prevChromeUtils === undefined) delete globalThis.ChromeUtils;
-      else globalThis.ChromeUtils = prevChromeUtils;
-    });
-
     let embedCalls = 0;
     let topicCalls = 0;
     const fakeVec = [1, 0, 0, 0];
-    globalThis.ChromeUtils = {
-      importESModule: (uri) => {
-        if (String(uri).includes("EngineProcess")) {
-          return {
-            createEngine: async ({ taskName }) => ({
-              run: async () => {
-                if (taskName === "feature-extraction") {
-                  embedCalls++;
-                  return [[fakeVec]];
-                }
-                topicCalls++;
-                return [{ generated_text: "Topic Name" }];
-              },
-            }),
-          };
-        }
-        return {};
+    installFakeLocalEngines(t, {
+      onEmbed: () => {
+        embedCalls++;
+        return [[fakeVec]];
       },
-    };
+      onTopic: () => {
+        topicCalls++;
+        return [{ generated_text: "Topic Name" }];
+      },
+    });
 
     const inputs = [
       { title: "One", hostname: "one.test" },
@@ -442,24 +559,80 @@ describe("local AI cancellation and determinate progress", () => {
     const btnA = env.getWandButton("ws-a");
     const sepA = btnA.closest(".pinned-tabs-container-separator");
     const observedRatios = [];
-    const origSetAttr = btnA.setAttribute.bind(btnA);
-    btnA.setAttribute = (name, val) => {
-      origSetAttr(name, val);
-      // tooltiptext is written last by applyProgressState, so all style vars are settled.
-      if (name === "tooltiptext" && btnA.getAttribute("data-zao-progress-state") === "determinate") {
-        observedRatios.push({
-          pct: btnA.style.getPropertyValue("--zao-progress-pct"),
-          ratio: btnA.style.getPropertyValue("--zao-progress-ratio"),
-          tooltip: val,
-        });
-      }
-    };
+    observeWandTooltips(btnA, "determinate", (tooltip) => {
+      observedRatios.push({
+        pct: btnA.style.getPropertyValue("--zao-progress-pct"),
+        ratio: btnA.style.getPropertyValue("--zao-progress-ratio"),
+        tooltip,
+      });
+    });
     await handleOrganizeClick({ now: () => 5000 });
     assert.ok(observedRatios.length > 0);
     assert.equal(observedRatios[0].pct, "100%");
     assert.equal(observedRatios[0].ratio, "1");
     assert.match(observedRatios[0].tooltip, /click to cancel/i);
     assertIdleWand(btnA, sepA);
+    assert.deepEqual(toasts, []);
+  });
+
+  it("emits monotonically non-decreasing embedding progress across unmatched and existing group tabs", async (t) => {
+    const { env, toasts } = setupClickEnv(t, { [CONFIG.AI_ENGINE_PREF]: "local" });
+    installFakeLocalEngines(t, {
+      onEmbed: () => [[[0.5, 0.5, 0, 0]]],
+      onTopic: () => [{ generated_text: "Topic" }],
+    });
+
+    const dev1 = env.addTab("ws-a", { url: "https://github.com/a", title: "GH A" });
+    const dev2 = env.addTab("ws-a", { url: "https://github.com/b", title: "GH B" });
+    env.addGroup("ws-a", { label: "Dev", tabs: [dev1, dev2] });
+
+    const u1 = env.addTab("ws-a", { url: "https://alpha.test/", title: "Alpha" });
+    const u2 = env.addTab("ws-a", { url: "https://beta.test/", title: "Beta" });
+    const rules = [{ name: "Dev", domains: ["github.com"], titleTerms: [] }];
+    const unmatched = [
+      { _tab: u1, url: "https://alpha.test/", hostname: "alpha.test", title: "Alpha" },
+      { _tab: u2, url: "https://beta.test/", hostname: "beta.test", title: "Beta" },
+    ];
+
+    const embeddingEvents = [];
+    await runPass2(unmatched, rules, "ws-a", {
+      onProgress: (ev) => {
+        if (ev.phase === PROGRESS_PHASE.EMBEDDING) embeddingEvents.push(ev);
+      },
+    });
+
+    assert.equal(embeddingEvents.length, 2);
+    assert.deepEqual(embeddingEvents[0], {
+      phase: PROGRESS_PHASE.EMBEDDING,
+      indeterminate: false,
+      completed: 2,
+      total: 4,
+    });
+    assert.deepEqual(embeddingEvents[1], {
+      phase: PROGRESS_PHASE.EMBEDDING,
+      indeterminate: false,
+      completed: 4,
+      total: 4,
+    });
+
+    // Verify ratios never decrease across the full handleOrganizeClick run too.
+    const btnA = env.getWandButton("ws-a");
+    const observed = [];
+    observeWandTooltips(btnA, "determinate", (tooltip) => {
+      observed.push({
+        ratio: Number(btnA.style.getPropertyValue("--zao-progress-ratio")),
+        tooltip,
+      });
+    });
+
+    await handleOrganizeClick({ now: () => 6000 });
+    assert.ok(observed.length >= 2);
+    for (let i = 1; i < observed.length; i++) {
+      assert.ok(observed[i].ratio >= observed[i - 1].ratio);
+    }
+    assert.match(observed[0].tooltip, /Classifying 4 tabs \(50%\) - click to cancel/);
+    assert.match(observed[1].tooltip, /Classifying 4 tabs \(100%\) - click to cancel/);
+    assertIdleWand(btnA);
     assert.deepEqual(toasts, []);
   });
 });
