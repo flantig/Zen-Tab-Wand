@@ -1,16 +1,19 @@
-// Zen Tab Wand — browser-context UI: tidy button, command, workspace hooks.
+// Zen Tab Wand - browser-context UI: tidy button, progress states, workspace hooks.
 
-import { CONFIG, LOG } from "./config.mjs";
+import { ARIA_LABEL_ATTR, CONFIG, LOG, isValidHex, isValidProgressStyle } from "./config.mjs";
+import { getProgressColor, getProgressStyle } from "./rules.mjs";
 import { domCache } from "./tabs.mjs";
 import { handleOrganizeClick } from "./click-handler.mjs";
 
-// Lucide "wand-sparkles" — the magic wand with a sparkle around the tip.
+const DEFAULT_WAND_TOOLTIP = "Auto Organize Tabs (domain rules + AI fallback)";
+
+// Lucide "wand-sparkles" - the magic wand with a sparkle around the tip.
 // Inline SVG (not an icon-font / external file) so it inherits currentColor from
 // the toolbar theme and animates cleanly with the .zao-wiggling class.
 const WAND_ICON_SVG = `
-  <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24"
+  <svg class="zao-wand-icon" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24"
        fill="none" stroke="currentColor" stroke-width="2"
-       stroke-linecap="round" stroke-linejoin="round">
+       stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
     <path d="M15 4V2"/>
     <path d="M15 16v-2"/>
     <path d="M8 9h2"/>
@@ -23,35 +26,165 @@ const WAND_ICON_SVG = `
   </svg>
 `;
 
+const STOP_ICON_SVG = `
+  <svg class="zao-stop-icon" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24"
+       aria-hidden="true">
+    <rect x="6" y="6" width="12" height="12" rx="2.5" fill="currentColor"/>
+  </svg>
+`;
+
+const PROGRESS_RING_SVG = `
+  <svg class="zao-progress-ring" xmlns="http://www.w3.org/2000/svg" width="22" height="22" viewBox="0 0 24 24"
+       aria-hidden="true">
+    <circle class="zao-progress-ring-track" cx="12" cy="12" r="10" fill="none" stroke="currentColor" stroke-width="2"/>
+    <circle class="zao-progress-ring-arc" cx="12" cy="12" r="10" fill="none" stroke-width="2"
+            stroke-linecap="round" pathLength="100"/>
+  </svg>
+`;
+
+const PROGRESS_STYLE_ATTR = "data-zao-progress-style";
+const PROGRESS_ATTRS = [PROGRESS_STYLE_ATTR, "data-zao-progress-state"];
+const PROGRESS_VARS = ["--zao-progress-pct", "--zao-progress-ratio", "--zao-progress-color"];
+const THINKING_CLASS = "zao-thinking";
+const BUTTON_SELECTOR = `#${CONFIG.BUTTON_ID}`;
+const SEPARATOR_SELECTOR = ".pinned-tabs-container-separator";
+
+// Stores active progress state keyed by workspace element so separator
+// re-injection only re-applies state within its owning workspace.
+const activeProgressByWorkspace = new WeakMap();
+
 const buttonXul = () => `
   <toolbarbutton
     id="${CONFIG.BUTTON_ID}"
     command="${CONFIG.COMMAND_ID}"
-    tooltiptext="Auto Organize Tabs (domain rules + AI fallback)">
+    tooltiptext="${DEFAULT_WAND_TOOLTIP}">
     <hbox class="toolbarbutton-box" align="center">
       ${WAND_ICON_SVG}
+      ${STOP_ICON_SVG}
+      ${PROGRESS_RING_SVG}
     </hbox>
   </toolbarbutton>
 `;
 
+const clearProgressFromElement = (el, removeThinking) => {
+  if (!el) return;
+  if (removeThinking) el.classList?.remove?.(THINKING_CLASS);
+  for (const attr of PROGRESS_ATTRS) el.removeAttribute?.(attr);
+  for (const prop of PROGRESS_VARS) el.style?.removeProperty?.(prop);
+};
+
+const applyProgressToElement = (el, normalized, addThinking) => {
+  if (!el) return;
+  if (addThinking) el.classList?.add?.(THINKING_CLASS);
+  el.setAttribute?.(PROGRESS_STYLE_ATTR, normalized.style);
+  el.setAttribute?.("data-zao-progress-state", normalized.indeterminate ? "indeterminate" : "determinate");
+  el.style?.setProperty?.("--zao-progress-pct", normalized.pct);
+  el.style?.setProperty?.("--zao-progress-ratio", String(normalized.ratio));
+  el.style?.setProperty?.("--zao-progress-color", normalized.color);
+};
+
+const clearProgressState = (btn, sep) => {
+  clearProgressFromElement(btn, true);
+  clearProgressFromElement(sep, false);
+  if (!btn) return;
+  btn.setAttribute?.("tooltiptext", DEFAULT_WAND_TOOLTIP);
+  btn.setAttribute?.(ARIA_LABEL_ATTR, DEFAULT_WAND_TOOLTIP);
+  btn.removeAttribute?.("aria-busy");
+};
+
+const applyProgressState = (btn, sep, normalized) => {
+  if (!btn) return;
+  applyProgressToElement(btn, normalized, true);
+  applyProgressToElement(sep, normalized, false);
+  btn.setAttribute?.("tooltiptext", normalized.tooltip);
+  btn.setAttribute?.(ARIA_LABEL_ATTR, normalized.tooltip);
+  btn.setAttribute?.("aria-busy", "true");
+};
+
+const findActiveProgressForSeparator = (separator) => {
+  let node = separator;
+  while (node) {
+    if (activeProgressByWorkspace.has(node)) return activeProgressByWorkspace.get(node);
+    const parent = node.parentElement || node.parentNode || null;
+    if (parent === node) break;
+    node = parent;
+  }
+  return null;
+};
+
+const normalizeProgressState = (state) => {
+  const style = isValidProgressStyle(state.style) ? state.style : getProgressStyle();
+  const rawColor = typeof state.color === "string" ? state.color.trim() : "";
+  const color = isValidHex(rawColor) ? rawColor : getProgressColor();
+  const indeterminate =
+    state.indeterminate === undefined && state.ratio === undefined
+      ? true
+      : Boolean(state.indeterminate);
+  const rawRatio = Number(state.ratio);
+  const ratio = indeterminate || !Number.isFinite(rawRatio) ? 0 : Math.min(1, Math.max(0, rawRatio));
+  const pct = `${Math.round(ratio * 100)}%`;
+  const tooltip =
+    typeof state.tooltip === "string" && state.tooltip.trim() ? state.tooltip : DEFAULT_WAND_TOOLTIP;
+  return { active: true, style, color, indeterminate, ratio, pct, tooltip };
+};
+
+/**
+ * Update the wand button and its separator with active or idle progress state
+ * scoped to `workspaceEl`. Normalizes `workspaceEl` to its enclosing
+ * `zen-workspace` element so parent and inner-section callers share one WeakMap
+ * entry, and clears separator state even if the wand button is transiently absent.
+ */
+export const setWandProgressState = (workspaceEl, state) => {
+  if (!workspaceEl) return;
+
+  const ownerEl = workspaceEl.closest?.("zen-workspace") || workspaceEl;
+  const btn = workspaceEl.querySelector?.(BUTTON_SELECTOR) || null;
+  const sep = btn
+    ? btn.closest?.(SEPARATOR_SELECTOR) || null
+    : workspaceEl.querySelector?.(SEPARATOR_SELECTOR) || null;
+
+  if (!state || !state.active) {
+    activeProgressByWorkspace.delete(ownerEl);
+    clearProgressState(btn, sep);
+    return;
+  }
+
+  const normalized = normalizeProgressState(state);
+  activeProgressByWorkspace.set(ownerEl, normalized);
+  applyProgressState(btn, sep, normalized);
+};
+
 const ensureOrganizeButton = (separator) => {
-  if (!separator || separator.querySelector(`#${CONFIG.BUTTON_ID}`)) return;
+  if (!separator) return;
+  let button = separator.querySelector(BUTTON_SELECTOR);
+  if (!button) {
+    try {
+      // Position before the native clear button if it exists (matches Tidy Tabs).
+      const nativeClearButton = separator.querySelector(
+        ".zen-workspace-close-unpinned-tabs-button"
+      );
 
-  try {
-    // Position before the native clear button if it exists (matches Tidy Tabs).
-    const nativeClearButton = separator.querySelector(
-      ".zen-workspace-close-unpinned-tabs-button"
-    );
-
-    const buttonFragment = window.MozXULElement.parseXULToFragment(buttonXul());
-    const button = buttonFragment.firstChild;
-    if (nativeClearButton) {
-      separator.insertBefore(button, nativeClearButton);
-    } else {
-      separator.appendChild(button);
+      const buttonFragment = window.MozXULElement.parseXULToFragment(buttonXul());
+      button = buttonFragment.firstChild;
+      if (nativeClearButton) {
+        separator.insertBefore(button, nativeClearButton);
+      } else {
+        separator.appendChild(button);
+      }
+    } catch (e) {
+      console.error(`${LOG} ensureOrganizeButton error:`, e);
+      return;
     }
-  } catch (e) {
-    console.error(`${LOG} ensureOrganizeButton error:`, e);
+  }
+
+  const active = findActiveProgressForSeparator(separator);
+  if (active && button) {
+    applyProgressState(button, separator, active);
+  } else if (
+    button &&
+    (button.hasAttribute?.(PROGRESS_STYLE_ATTR) || separator.hasAttribute?.(PROGRESS_STYLE_ATTR))
+  ) {
+    clearProgressState(button, separator);
   }
 };
 
@@ -61,7 +194,7 @@ export const addButtonToAllSeparators = () => {
     separators.forEach(ensureOrganizeButton);
   } else {
     const periphery = document.querySelector("#tabbrowser-arrowscrollbox-periphery");
-    if (periphery && !periphery.querySelector(`#${CONFIG.BUTTON_ID}`)) {
+    if (periphery && !periphery.querySelector(BUTTON_SELECTOR)) {
       ensureOrganizeButton(periphery);
     }
   }

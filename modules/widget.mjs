@@ -11,6 +11,7 @@ import {
   getOrderedMatches,
 } from "./rules.mjs";
 import {
+  mountAnchoredPopover,
   openColorPopover,
   updateSwatchAppearance,
 } from "./color-picker.mjs";
@@ -733,43 +734,13 @@ export const buildCustomIconsEditor = () => {
   };
 
   const openManager = (anchor) => {
-    document.querySelectorAll(".zao-custom-icons-popover").forEach((p) => p.remove());
     const pop = h("div", { class: "zao-custom-icons-popover" });
     const grid = h("div", { class: "zao-custom-icons-grid" });
     pop.appendChild(grid);
     renderPopoverGrid(grid);
-
-    const dialog = anchor.closest(".sineItemPreferenceDialog") || document.body;
-    dialog.appendChild(pop);
-
-    const r = anchor.getBoundingClientRect();
-    const popRect = pop.getBoundingClientRect();
-    const gap = CONFIG.POPOVER_GAP_PX;
-    const maxLeft = Math.max(gap, window.innerWidth - popRect.width - gap);
-    pop.style.left = `${Math.min(Math.max(gap, r.left), maxLeft)}px`;
-    const aboveTop = r.top - popRect.height - gap;
-    pop.style.top = `${aboveTop >= gap ? aboveTop : r.bottom + gap}px`;
-
-    const closeIfOutside = (e) => {
-      if (!pop.contains(e.target) && e.target !== anchor) {
-        pop.remove();
-        cleanup();
-      }
-    };
-    const onKey = (e) => {
-      if (e.key === "Escape") {
-        pop.remove();
-        cleanup();
-      }
-    };
-    const cleanup = () => {
-      document.removeEventListener("mousedown", closeIfOutside, true);
-      document.removeEventListener("keydown", onKey, true);
-    };
-    setTimeout(() => {
-      document.addEventListener("mousedown", closeIfOutside, true);
-      document.addEventListener("keydown", onKey, true);
-    }, 0);
+    mountAnchoredPopover(pop, anchor, {
+      replaceSelector: ".zao-custom-icons-popover",
+    });
   };
 
   upload.addEventListener("click", () => {

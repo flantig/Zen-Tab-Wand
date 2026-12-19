@@ -26,15 +26,25 @@ cd tools/zen-e2e
 go run . --scenario wand-fade
 ```
 
+Run the `progress-styles` scenario headless (records three clips: `progress-shimmer`, `progress-solid`, and `progress-ring`):
+
+```bash
+cd tools/zen-e2e
+go run . --scenario progress-styles
+```
+
 Useful flags:
 
-- `--scenario wand-fade`: Scenario name (default `wand-fade`).
-- `--out <dir>`: Output directory for `wand-fade.mp4`, `wand-fade-keyframes.png`, and captured PNG frames (default `<repo>/tools/zen-e2e/out`).
+- `--scenario wand-fade|progress-styles`: Scenario name (default `wand-fade`).
+- `--out <dir>`: Output directory for MP4 clips, `*-keyframes.png` sheets, and captured PNG frames (default `<repo>/tools/zen-e2e/out`).
+  - `wand-fade` writes `wand-fade.mp4` and `wand-fade-keyframes.png`.
+  - `progress-styles` writes `progress-shimmer.{mp4,-keyframes.png}`, `progress-solid.{mp4,-keyframes.png}`, and `progress-ring.{mp4,-keyframes.png}`.
 - `--zen <path>`: Path to Zen binary (defaults to `$ZEN_BIN`, `zen` in `PATH`, then `~/.local/share/zen/zen`).
 - `--repo <path>`: Path to Zen Tab Wand repo root (auto-detected by walking up for `theme.json` and `userChrome.css`).
 - `--source-profile <path>`: Source profile containing `chrome/utils` and `chrome/JS`.
 - `--keep-profile`: Preserve the temporary Zen profile directory after exit for inspection.
 - `--headless=true|false`: Run Zen headless (default `true`).
+- `--dark`: Apply dark theme prefs (`ui.systemUsesDarkTheme`, `layout.css.prefers-color-scheme.content-override`, `extensions.activeThemeID`) before `--pref` overrides.
 - `--pref key=value`: Repeatable `user.js` override (supports `bool`, `int`, raw strings, and quoted strings like `"123"`).
 
 ## Notes

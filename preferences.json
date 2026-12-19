@@ -63,6 +63,24 @@
       { "label": "Radial", "value": "radial" }
     ]
   },
+  {
+    "type": "dropdown",
+    "label": "Progress indicator style - choose how organizing progress appears on the sidebar",
+    "property": "extensions.zen-auto-organize.progress-style",
+    "defaultValue": "shimmer",
+    "placeholder": false,
+    "options": [
+      { "label": "Accent Shimmer fill", "value": "shimmer" },
+      { "label": "Solid separator line fill", "value": "solid" },
+      { "label": "White stop square with progress ring", "value": "ring" }
+    ]
+  },
+  {
+    "type": "string",
+    "label": "Progress indicator color",
+    "property": "extensions.zen-auto-organize.progress-color",
+    "defaultValue": "#7aa2f7"
+  },
 
   {
     "type": "separator",
