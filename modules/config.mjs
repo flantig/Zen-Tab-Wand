@@ -13,7 +13,7 @@
 export const LOG = "[ZenTabWand]";
 
 // +tag.N suffix (dev builds only) flags a stale module-cache load in the Browser Console.
-export const BUILD_VERSION = "1.0.7.1";
+export const BUILD_VERSION = "1.0.8";
 
 export const PROGRESS_STYLE_PREF = "extensions.zen-auto-organize.progress-style";
 export const PROGRESS_COLOR_PREF = "extensions.zen-auto-organize.progress-color";
