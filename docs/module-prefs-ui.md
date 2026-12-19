@@ -8,6 +8,7 @@ Watches Sine's preferences page for our mod's settings dialog and injects the ru
 |---|---|
 | `setupSettingsObserver()` | Registers the `MutationObserver` watching for our `<dialog>` element, plus an immediate scan of the existing DOM in case our dialog is already mounted. |
 | `teardownSettingsObserver()` | Disconnects the observer + tears down the engine-pref observer + the rules-pref observer (so window unload doesn't leak observers into the parent process). |
+| `updateConditionalFields(dialog)` | Recomputes AI row visibility, allowed new-group options, custom dropdown selections, and row alignment from `getAIEngine()` without mutating stored prefs. |
 
 ## How we find OUR dialog
 
@@ -31,8 +32,8 @@ In order, after the rules editor is appended:
 4. **injectSupportButton** — adds a `♥ Support` `<button>` in `.sineItemPreferenceDialogTopBar` right after the `<h3>` title (keeping `Close` autofocused on the right edge) that opens `CONFIG.DONATE_URL` in a new tab.
 5. **alignSettingRows** — tags native Look & Feel and AI preference rows so labels and controls share fixed columns. Checkbox controls stay first in DOM order for Sine's toggle code, then CSS grid places them in the shared control column.
 6. **installCustomDropdowns** — hides Sine's native dropdown controls and installs one shared dropdown UI for every dropdown pref. Closed buttons show the short label before the dash separator; opened menus show the full explanatory option labels and smoothly scroll the dialog into view (flipping upward only if downward scrolling cannot fit the menu).
-7. **setupEnginePrefObserver** — installs an `nsIPrefBranch.addObserver` on `extensions.zen-auto-organize.ai-engine`. On change, re-runs the conditional-fields pass.
-8. **updateConditionalFields** — toggles the `.zao-pref-hidden` class on each AI-related row based on the engine pref (and scrolls newly revealed AI fields into view when interactively selecting `local` or `ollama`). Engine `"off"` hides title learning + existing-behavior + new-group-behavior + all Ollama rows; `"local"` shows new-group behavior plus local batch size and limits new-group choices to the three Local-supported modes; `"ollama"` shows title learning, existing/new behavior, and Ollama host/model/warmup.
+7. **setupEnginePrefObserver** - installs an `nsIPrefBranch.addObserver` on `extensions.zen-auto-organize.ai-engine`. On change, re-runs `updateConditionalFields` using `getAIEngine()` as the single source of truth (no stale UI read or fallback timers).
+8. **updateConditionalFields** - delegates visibility rules and new-group behavior coercion to `modules/ai-engine-fields.mjs`, toggles `.zao-pref-hidden` on each AI-related row, and scrolls newly revealed AI fields into view when interactively selecting `local` or `ollama`. Engine `"off"` hides all conditional AI rows; `"local"` shows new-group behavior plus `localBatchSize` and limits new-group choices to the three Local-supported modes; `"ollama"` shows title learning, existing/new behavior, and Ollama host/model/warmup (while keeping `localBatchSize` hidden). New-group coercion is non-destructive: stored `"prompt"` and `"identify-only"` values stay preserved in prefs across `ollama -> local -> ollama` and are displayed as `"auto-add"` under Local.
 
 ## Stylesheet injection
 

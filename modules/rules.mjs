@@ -11,6 +11,10 @@ import {
   ZEN_COLOR_NAMES,
   isValidHex,
 } from "./config.mjs";
+import {
+  DEFAULT_AI_NEW_GROUP_BEHAVIOR,
+  getEffectiveNewGroupBehavior,
+} from "./ai-engine-fields.mjs";
 
 const cleanStringList = (value) =>
   Array.isArray(value)
@@ -352,13 +356,20 @@ export const getAIExistingBehavior = () => {
   }
 };
 
-// "auto-add" creates the group and a matching rule (default); "transient"
-// creates the group without saving a rule; "prompt" also opens Zen's edit
-// modal to confirm.
+/**
+ * Read the effective new-group behavior for the active AI engine.
+ * Applies non-destructive read-time coercion via `getEffectiveNewGroupBehavior`
+ * so Ollama-only values ("prompt", "identify-only") act as "auto-add" under
+ * Local while staying intact in prefs if the user switches back to Ollama.
+ */
 export const getAINewGroupBehavior = () => {
   try {
-    return Services.prefs.getStringPref(CONFIG.AI_NEW_GROUP_BEHAVIOR_PREF, "auto-add");
+    const stored = Services.prefs.getStringPref(
+      CONFIG.AI_NEW_GROUP_BEHAVIOR_PREF,
+      DEFAULT_AI_NEW_GROUP_BEHAVIOR,
+    );
+    return getEffectiveNewGroupBehavior(getAIEngine(), stored);
   } catch {
-    return "auto-add";
+    return DEFAULT_AI_NEW_GROUP_BEHAVIOR;
   }
 };
