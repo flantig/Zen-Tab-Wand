@@ -1,6 +1,8 @@
 // Inspects Zen chrome and Zen Tab Wand button state without mutating the DOM.
 // Returns opacity as null when the wand SVG is missing or its computed opacity is non-finite.
 const sep = document.querySelector(".pinned-tabs-container-separator");
+const sepLine = sep ? sep.querySelector("toolbarseparator") : null;
+const sepAfterTarget = sepLine || sep;
 const btn = sep ? sep.querySelector("#tab-wand-button") : null;
 const svg = btn ? (btn.querySelector("svg.zao-wand-icon") || btn.querySelector("svg")) : null;
 const stopIcon = btn ? btn.querySelector(".zao-stop-icon") : null;
@@ -43,7 +45,7 @@ const svgStyle = svg ? getComputedStyle(svg) : null;
 const stopStyle = stopIcon ? getComputedStyle(stopIcon) : null;
 const ringStyle = ring ? getComputedStyle(ring) : null;
 const ringArcStyle = ringArc ? getComputedStyle(ringArc) : null;
-const sepAfterStyle = sep ? getComputedStyle(sep, "::after") : null;
+const sepAfterStyle = sepAfterTarget ? getComputedStyle(sepAfterTarget, "::after") : null;
 
 const rawOpacity = svgStyle ? parseNum(svgStyle.opacity) : null;
 const rawStopOpacity = stopStyle ? parseNum(stopStyle.opacity) : null;
@@ -63,6 +65,7 @@ return {
   toolboxRect: rectOf(toolbox),
   buttonRect: rectOf(btn),
   separatorRect: rectOf(sep),
+  separatorLineRect: rectOf(sepLine),
   readyState: document.readyState,
   windowWidth: window.innerWidth,
   windowHeight: window.innerHeight,
@@ -84,7 +87,7 @@ return {
   ringOpacity: rawRingOpacity,
   ringArcOffset: ringArcStyle ? parseNum(ringArcStyle.strokeDashoffset) : null,
   ringAnimations: runningAnims(ring),
-  separatorAnimations: runningAnims(sep, "::after"),
+  separatorAnimations: runningAnims(sepAfterTarget, "::after"),
   separatorAfterContent: sepAfterStyle ? sepAfterStyle.content : "",
   separatorAfterWidth: sepAfterStyle ? sepAfterStyle.width : "",
 };

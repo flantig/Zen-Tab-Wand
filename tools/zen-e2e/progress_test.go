@@ -1,6 +1,7 @@
 package main
 
 import (
+	"strings"
 	"testing"
 )
 
@@ -162,5 +163,56 @@ func TestProgressAssertionHelpers(t *testing.T) {
 		StopColor:   "rgb(224, 108, 117)",
 	}, "shimmer") {
 		t.Fatal("expected visible wand icon to fail hover-stop")
+	}
+
+	// SeparatorLineRect takes precedence over SeparatorRect when present.
+	if !isSeparatorProgressWidth(wandState{
+		SeparatorRect:       domRect{Width: 200},
+		SeparatorLineRect:   domRect{Width: 150},
+		SeparatorAfterWidth: "90px",
+	}, 0.6, progressWidthTolPct) {
+		t.Fatal("expected 90px/150px to match 60% using SeparatorLineRect")
+	}
+}
+
+func TestDarkFlagAndUserJS(t *testing.T) {
+	cfgDefault, err := parseCLI([]string{"--scenario", "progress-styles"})
+	if err != nil {
+		t.Fatalf("parseCLI default failed: %v", err)
+	}
+	if cfgDefault.dark {
+		t.Fatal("expected --dark to default to false")
+	}
+
+	cfgDark, err := parseCLI([]string{"--scenario", "progress-styles", "--dark"})
+	if err != nil {
+		t.Fatalf("parseCLI --dark failed: %v", err)
+	}
+	if !cfgDark.dark {
+		t.Fatal("expected --dark to parse true")
+	}
+
+	lightJS, err := BuildUserJS(44556, false, nil)
+	if err != nil {
+		t.Fatalf("BuildUserJS light failed: %v", err)
+	}
+	if strings.Contains(lightJS, "ui.systemUsesDarkTheme") {
+		t.Errorf("light user.js should not set ui.systemUsesDarkTheme:\n%s", lightJS)
+	}
+
+	darkJS, err := BuildUserJS(44556, true, map[string]any{
+		"extensions.activeThemeID": "custom-theme@example.com",
+	})
+	if err != nil {
+		t.Fatalf("BuildUserJS dark failed: %v", err)
+	}
+	for _, want := range []string{
+		`user_pref("ui.systemUsesDarkTheme", 1);`,
+		`user_pref("layout.css.prefers-color-scheme.content-override", 0);`,
+		`user_pref("extensions.activeThemeID", "custom-theme@example.com");`,
+	} {
+		if !strings.Contains(darkJS, want) {
+			t.Errorf("dark user.js missing %q\nfull content:\n%s", want, darkJS)
+		}
 	}
 }

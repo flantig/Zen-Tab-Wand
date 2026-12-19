@@ -44,6 +44,7 @@ Useful flags:
 - `--source-profile <path>`: Source profile containing `chrome/utils` and `chrome/JS`.
 - `--keep-profile`: Preserve the temporary Zen profile directory after exit for inspection.
 - `--headless=true|false`: Run Zen headless (default `true`).
+- `--dark`: Apply dark theme prefs (`ui.systemUsesDarkTheme`, `layout.css.prefers-color-scheme.content-override`, `extensions.activeThemeID`) before `--pref` overrides.
 - `--pref key=value`: Repeatable `user.js` override (supports `bool`, `int`, raw strings, and quoted strings like `"123"`).
 
 ## Notes

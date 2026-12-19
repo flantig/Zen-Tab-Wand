@@ -42,10 +42,12 @@ const PROGRESS_RING_SVG = `
   </svg>
 `;
 
-const PROGRESS_ATTRS = ["data-zao-progress-style", "data-zao-progress-state"];
+const PROGRESS_STYLE_ATTR = "data-zao-progress-style";
+const PROGRESS_ATTRS = [PROGRESS_STYLE_ATTR, "data-zao-progress-state"];
 const PROGRESS_VARS = ["--zao-progress-pct", "--zao-progress-ratio", "--zao-progress-color"];
 const THINKING_CLASS = "zao-thinking";
 const BUTTON_SELECTOR = `#${CONFIG.BUTTON_ID}`;
+const SEPARATOR_SELECTOR = ".pinned-tabs-container-separator";
 
 // Stores active progress state keyed by workspace element so separator
 // re-injection only re-applies state within its owning workspace.
@@ -74,7 +76,7 @@ const clearProgressFromElement = (el, removeThinking) => {
 const applyProgressToElement = (el, normalized, addThinking) => {
   if (!el) return;
   if (addThinking) el.classList?.add?.(THINKING_CLASS);
-  el.setAttribute?.("data-zao-progress-style", normalized.style);
+  el.setAttribute?.(PROGRESS_STYLE_ATTR, normalized.style);
   el.setAttribute?.("data-zao-progress-state", normalized.indeterminate ? "indeterminate" : "determinate");
   el.style?.setProperty?.("--zao-progress-pct", normalized.pct);
   el.style?.setProperty?.("--zao-progress-ratio", String(normalized.ratio));
@@ -82,9 +84,9 @@ const applyProgressToElement = (el, normalized, addThinking) => {
 };
 
 const clearProgressState = (btn, sep) => {
-  if (!btn) return;
   clearProgressFromElement(btn, true);
   clearProgressFromElement(sep, false);
+  if (!btn) return;
   btn.setAttribute?.("tooltiptext", DEFAULT_WAND_TOOLTIP);
   btn.setAttribute?.(ARIA_LABEL_ATTR, DEFAULT_WAND_TOOLTIP);
   btn.removeAttribute?.("aria-busy");
@@ -128,23 +130,27 @@ const normalizeProgressState = (state) => {
 
 /**
  * Update the wand button and its separator with active or idle progress state
- * scoped to `workspaceEl`. Persists active state in `activeProgressByWorkspace`
- * so separator re-injection restores only that workspace's indicator.
+ * scoped to `workspaceEl`. Normalizes `workspaceEl` to its enclosing
+ * `zen-workspace` element so parent and inner-section callers share one WeakMap
+ * entry, and clears separator state even if the wand button is transiently absent.
  */
 export const setWandProgressState = (workspaceEl, state) => {
   if (!workspaceEl) return;
 
+  const ownerEl = workspaceEl.closest?.("zen-workspace") || workspaceEl;
   const btn = workspaceEl.querySelector?.(BUTTON_SELECTOR) || null;
-  const sep = btn?.closest?.(".pinned-tabs-container-separator") || null;
+  const sep = btn
+    ? btn.closest?.(SEPARATOR_SELECTOR) || null
+    : workspaceEl.querySelector?.(SEPARATOR_SELECTOR) || null;
 
   if (!state || !state.active) {
-    activeProgressByWorkspace.delete(workspaceEl);
+    activeProgressByWorkspace.delete(ownerEl);
     clearProgressState(btn, sep);
     return;
   }
 
   const normalized = normalizeProgressState(state);
-  activeProgressByWorkspace.set(workspaceEl, normalized);
+  activeProgressByWorkspace.set(ownerEl, normalized);
   applyProgressState(btn, sep, normalized);
 };
 
@@ -174,7 +180,10 @@ const ensureOrganizeButton = (separator) => {
   const active = findActiveProgressForSeparator(separator);
   if (active && button) {
     applyProgressState(button, separator, active);
-  } else if (button) {
+  } else if (
+    button &&
+    (button.hasAttribute?.(PROGRESS_STYLE_ATTR) || separator.hasAttribute?.(PROGRESS_STYLE_ATTR))
+  ) {
     clearProgressState(button, separator);
   }
 };

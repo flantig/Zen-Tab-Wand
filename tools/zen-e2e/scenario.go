@@ -132,6 +132,7 @@ type wandState struct {
 	ToolboxRect           domRect  `json:"toolboxRect"`
 	ButtonRect            domRect  `json:"buttonRect"`
 	SeparatorRect         domRect  `json:"separatorRect"`
+	SeparatorLineRect     domRect  `json:"separatorLineRect"`
 	ReadyState            string   `json:"readyState"`
 	WindowWidth           float64  `json:"windowWidth"`
 	WindowHeight          float64  `json:"windowHeight"`

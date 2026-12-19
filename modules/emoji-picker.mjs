@@ -1,6 +1,7 @@
 // Zen Tab Wand — tiny no-dependency emoji picker for rule icons.
 
-import { CONFIG, h } from "./config.mjs";
+import { h } from "./config.mjs";
+import { mountAnchoredPopover } from "./color-picker.mjs";
 import { findCustomIcon, readCustomIconsPref } from "./custom-icons.mjs";
 
 const EMOJI_SETS = [
@@ -325,8 +326,6 @@ export const updateIconButtonAppearance = (button, icon) => {
 };
 
 export const openEmojiPopover = (rule, anchor, onChange) => {
-  document.querySelectorAll(".zao-emoji-popover").forEach((p) => p.remove());
-
   const pop = h("div", { class: "zao-emoji-popover" });
   const searchRow = h("div", { class: "zao-emoji-search-row" });
   const current = h("button", { class: "zao-emoji-current" });
@@ -416,8 +415,7 @@ export const openEmojiPopover = (rule, anchor, onChange) => {
       btn.addEventListener("click", (e) => {
         e.stopPropagation();
         commit(item.id);
-        pop.remove();
-        cleanup();
+        closePopover();
       });
       grid.appendChild(btn);
     }
@@ -445,52 +443,25 @@ export const openEmojiPopover = (rule, anchor, onChange) => {
     page = 0;
     renderGrid();
   });
+  let closePopover = () => {};
   search.addEventListener("keydown", (e) => {
     if (e.key === "Enter") {
       e.preventDefault();
       grid.querySelector(".zao-emoji-choice")?.click();
     } else if (e.key === "Escape") {
       e.preventDefault();
-      pop.remove();
-      cleanup();
+      e.stopPropagation();
+      closePopover({ restoreFocus: true });
     }
   });
   pop.addEventListener("click", (e) => e.stopPropagation());
 
-  const dialog = anchor.closest(".sineItemPreferenceDialog") || document.body;
-  dialog.appendChild(pop);
-
-  const r = anchor.getBoundingClientRect();
-  const popRect = pop.getBoundingClientRect();
-  const gap = CONFIG.POPOVER_GAP_PX;
-  const maxLeft = Math.max(gap, window.innerWidth - popRect.width - gap);
-  pop.style.left = `${Math.min(Math.max(gap, r.left), maxLeft)}px`;
-  const aboveTop = r.top - popRect.height - gap;
-  pop.style.top = `${aboveTop >= gap ? aboveTop : r.bottom + gap}px`;
-
-  const closeIfOutside = (e) => {
-    if (!pop.contains(e.target) && e.target !== anchor) {
-      pop.remove();
-      cleanup();
-    }
-  };
-  const onKey = (e) => {
-    if (e.key === "Escape") {
-      pop.remove();
-      cleanup();
-    }
-  };
-  const cleanup = () => {
-    document.removeEventListener("mousedown", closeIfOutside, true);
-    document.removeEventListener("keydown", onKey, true);
-  };
-
   renderCurrent();
   renderGrid();
-  setTimeout(() => {
-    document.addEventListener("mousedown", closeIfOutside, true);
-    document.addEventListener("keydown", onKey, true);
-    search.focus();
-    search.select();
-  }, 0);
+  ({ close: closePopover } = mountAnchoredPopover(pop, anchor, {
+    replaceSelector: ".zao-emoji-popover",
+    focusEl: search,
+    selectFocus: true,
+    focusAsync: true,
+  }));
 };

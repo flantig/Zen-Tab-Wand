@@ -7,12 +7,13 @@ import {
   CONFIG,
   DEFAULT_PROGRESS_COLOR,
   DEFAULT_PROGRESS_STYLE,
+  DIALOG_SELECTOR,
   HEX_BY_NAME,
   PRESET_COLORS,
   PROGRESS_COLOR_PREF,
   PROGRESS_STYLE_PREF,
 } from "../modules/config.mjs";
-import { openSingleColorPopover } from "../modules/color-picker.mjs";
+import { mountAnchoredPopover, openSingleColorPopover } from "../modules/color-picker.mjs";
 import {
   getProgressColor,
   getProgressStyle,
@@ -90,15 +91,23 @@ const makeFakeElement = (tag = "div") => {
         target: el,
         defaultPrevented: false,
         propagationStopped: false,
+        immediatePropagationStopped: false,
         preventDefault() {
           this.defaultPrevented = true;
         },
         stopPropagation() {
           this.propagationStopped = true;
         },
+        stopImmediatePropagation() {
+          this.immediatePropagationStopped = true;
+          this.propagationStopped = true;
+        },
         ...event,
       };
-      for (const fn of list) fn(evt);
+      for (const fn of list) {
+        fn(evt);
+        if (evt.immediatePropagationStopped) break;
+      }
       return evt;
     },
     appendChild(child) {
@@ -476,6 +485,228 @@ describe("setWandProgressState", () => {
     assert.doesNotThrow(() => setWandProgressState(doc, null));
     assert.equal(btn.getAttribute("aria-busy"), null);
   });
+
+  it("preserves bare .zao-thinking during separator refresh when progress style attr is absent", (t) => {
+    const { restore } = installMockServices({});
+    t.after(restore);
+
+    const { sep, btn } = makeWorkspace();
+    btn.classList.add("zao-thinking");
+
+    const prevGetSeparators = domCache.getSeparators;
+    domCache.getSeparators = () => [sep];
+    t.after(() => {
+      domCache.getSeparators = prevGetSeparators;
+    });
+
+    addButtonToAllSeparators();
+    assert.equal(btn.classList.contains("zao-thinking"), true);
+    assert.equal(btn.getAttribute("data-zao-progress-style"), null);
+  });
+
+  it("normalizes workspaceEl via closest('zen-workspace') so parent and child share state", (t) => {
+    const { restore } = installMockServices({});
+    t.after(restore);
+
+    const zenWs = makeFakeElement("zen-workspace");
+    const section = makeFakeElement("vbox");
+    const sep = makeFakeElement("vbox");
+    const btn = makeFakeElement("toolbarbutton");
+    btn.id = CONFIG.BUTTON_ID;
+    btn.closest = (sel) => (sel === ".pinned-tabs-container-separator" ? sep : null);
+    section.closest = (sel) => (sel === "zen-workspace" ? zenWs : null);
+    zenWs.closest = (sel) => (sel === "zen-workspace" ? zenWs : null);
+
+    sep.appendChild(btn);
+    section.appendChild(sep);
+    zenWs.appendChild(section);
+
+    setWandProgressState(section, { active: true, style: "solid", ratio: 0.5, tooltip: "Shared" });
+    assert.equal(btn.getAttribute("data-zao-progress-style"), "solid");
+    assert.equal(btn.style.getPropertyValue("--zao-progress-pct"), "50%");
+
+    // Clearing via the parent <zen-workspace> clears the state written via inner section.
+    setWandProgressState(zenWs, null);
+    assert.equal(btn.classList.contains("zao-thinking"), false);
+    assert.equal(btn.getAttribute("data-zao-progress-style"), null);
+
+    const prevGetSeparators = domCache.getSeparators;
+    domCache.getSeparators = () => [sep];
+    t.after(() => {
+      domCache.getSeparators = prevGetSeparators;
+    });
+    btn.classList.add("zao-thinking");
+    btn.setAttribute("data-zao-progress-style", "solid");
+    addButtonToAllSeparators();
+    assert.equal(btn.classList.contains("zao-thinking"), false);
+    assert.equal(btn.getAttribute("data-zao-progress-style"), null);
+  });
+
+  it("clears separator progress state even when #tab-wand-button is missing", (t) => {
+    const { restore } = installMockServices({});
+    t.after(restore);
+
+    const ws = makeFakeElement("zen-workspace");
+    const sep = makeFakeElement("vbox");
+    sep.className = "pinned-tabs-container-separator";
+    sep.setAttribute("data-zao-progress-style", "shimmer");
+    sep.setAttribute("data-zao-progress-state", "determinate");
+    sep.style.setProperty("--zao-progress-pct", "60%");
+    sep.style.setProperty("--zao-progress-ratio", "0.6");
+    sep.style.setProperty("--zao-progress-color", "#7aa2f7");
+    ws.appendChild(sep);
+
+    setWandProgressState(ws, null);
+    assert.equal(sep.getAttribute("data-zao-progress-style"), null);
+    assert.equal(sep.getAttribute("data-zao-progress-state"), null);
+    assert.equal(sep.style.getPropertyValue("--zao-progress-pct"), "");
+    assert.equal(sep.style.getPropertyValue("--zao-progress-ratio"), "");
+    assert.equal(sep.style.getPropertyValue("--zao-progress-color"), "");
+  });
+
+  it("does not apply progress to an unrelated separator when #tab-wand-button lives outside a separator", (t) => {
+    const { restore } = installMockServices({});
+    t.after(restore);
+
+    const ws = makeFakeElement("zen-workspace");
+    const unrelatedSep = makeFakeElement("vbox");
+    unrelatedSep.className = "pinned-tabs-container-separator";
+    const peripheryBtn = makeFakeElement("toolbarbutton");
+    peripheryBtn.id = CONFIG.BUTTON_ID;
+    peripheryBtn.closest = () => null;
+    ws.appendChild(unrelatedSep);
+    ws.appendChild(peripheryBtn);
+
+    setWandProgressState(ws, { active: true, style: "solid", ratio: 0.5 });
+    assert.equal(peripheryBtn.getAttribute("data-zao-progress-style"), "solid");
+    assert.equal(unrelatedSep.getAttribute("data-zao-progress-style"), null);
+
+    unrelatedSep.setAttribute("data-zao-progress-style", "shimmer");
+    setWandProgressState(ws, null);
+    assert.equal(peripheryBtn.getAttribute("data-zao-progress-style"), null);
+    assert.equal(unrelatedSep.getAttribute("data-zao-progress-style"), "shimmer");
+  });
+});
+
+describe("mountAnchoredPopover", () => {
+  it("positions, clamps, dismisses on Escape and outside mousedown, and cleans up replaced listeners", async (t) => {
+    const doc = installFakeDocument(t);
+    const dialog = makeFakeElement("dialog");
+    dialog.className = "sineItemPreferenceDialog";
+    doc.body.appendChild(dialog);
+
+    const anchor = makeFakeElement("button");
+    anchor.closest = (sel) => (sel === DIALOG_SELECTOR ? dialog : null);
+    anchor.getBoundingClientRect = () => ({
+      x: 1250,
+      y: 20,
+      left: 1250,
+      top: 20,
+      right: 1270,
+      bottom: 40,
+      width: 20,
+      height: 20,
+    });
+    dialog.appendChild(anchor);
+
+    const pop1 = makeFakeElement("div");
+    pop1.className = "zao-test-popover";
+    pop1.getBoundingClientRect = () => ({ width: 200, height: 100 });
+    const search1 = makeFakeElement("input");
+    let selectCalls = 0;
+    search1.select = () => {
+      selectCalls += 1;
+    };
+    pop1.appendChild(search1);
+
+    let dismiss1 = 0;
+    mountAnchoredPopover(pop1, anchor, {
+      replaceSelector: ".zao-test-popover",
+      focusEl: search1,
+      selectFocus: true,
+      focusAsync: true,
+      onDismiss: () => {
+        dismiss1 += 1;
+      },
+    });
+
+    // Mounted inside dialog, clamped horizontally, and flipped below because top=20 cannot fit above.
+    assert.equal(pop1.parentElement, dialog);
+    assert.equal(pop1.style.left, `${1280 - 200 - CONFIG.POPOVER_GAP_PX}px`);
+    assert.equal(pop1.style.top, `${40 + CONFIG.POPOVER_GAP_PX}px`);
+    assert.equal(search1.focusCalls, 0);
+
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.equal(search1.focusCalls, 1);
+    assert.equal(selectCalls, 1);
+    assert.equal(doc.listenerCount("mousedown", true), 1);
+    assert.equal(doc.listenerCount("keydown", true), 1);
+
+    // Replacing with a second popover cleans up the first without leaking listeners.
+    const pop2 = makeFakeElement("div");
+    pop2.className = "zao-test-popover";
+    pop2.getBoundingClientRect = () => ({ width: 100, height: 50 });
+    let dismiss2 = 0;
+    mountAnchoredPopover(pop2, anchor, {
+      replaceSelector: ".zao-test-popover",
+      onDismiss: () => {
+        dismiss2 += 1;
+      },
+    });
+    assert.equal(dismiss1, 1);
+    assert.equal(pop1.parentElement, null);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.equal(doc.listenerCount("mousedown", true), 1);
+    assert.equal(doc.listenerCount("keydown", true), 1);
+
+    // Escape stops immediate propagation, prevents default, calls onDismiss, and restores focus to anchor.
+    const escEvt = doc.dispatch("keydown", { key: "Escape" }, true);
+    assert.equal(escEvt.defaultPrevented, true);
+    assert.equal(escEvt.immediatePropagationStopped, true);
+    assert.equal(dismiss2, 1);
+    assert.equal(anchor.focusCalls, 1);
+    assert.equal(doc.listenerCount("mousedown", true), 0);
+    assert.equal(doc.listenerCount("keydown", true), 0);
+
+    // Clicking a child inside anchor does not dismiss; outside mousedown does and cleans up listeners.
+    const anchorIcon = makeFakeElement("svg");
+    anchor.appendChild(anchorIcon);
+    const pop3 = makeFakeElement("div");
+    pop3.className = "zao-test-popover";
+    pop3.getBoundingClientRect = () => ({ width: 100, height: 50 });
+    let dismiss3 = 0;
+    mountAnchoredPopover(pop3, anchor, {
+      replaceSelector: ".zao-test-popover",
+      onDismiss: () => {
+        dismiss3 += 1;
+      },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    doc.dispatch("mousedown", { target: anchorIcon }, true);
+    assert.equal(dismiss3, 0);
+    assert.equal(pop3.parentElement, dialog);
+    doc.dispatch("mousedown", { target: doc.body }, true);
+    assert.equal(dismiss3, 1);
+    assert.equal(pop3.parentElement, null);
+    assert.equal(doc.listenerCount("mousedown", true), 0);
+    assert.equal(doc.listenerCount("keydown", true), 0);
+
+    // A throwing onDismiss still detaches DOM and listeners cleanly.
+    const pop4 = makeFakeElement("div");
+    pop4.className = "zao-test-popover";
+    pop4.getBoundingClientRect = () => ({ width: 100, height: 50 });
+    mountAnchoredPopover(pop4, anchor, {
+      replaceSelector: ".zao-test-popover",
+      onDismiss: () => {
+        throw new Error("boom");
+      },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.throws(() => doc.dispatch("mousedown", { target: doc.body }, true), /boom/);
+    assert.equal(pop4.parentElement, null);
+    assert.equal(doc.listenerCount("mousedown", true), 0);
+    assert.equal(doc.listenerCount("keydown", true), 0);
+  });
 });
 
 describe("openSingleColorPopover", () => {
@@ -522,11 +753,11 @@ describe("openSingleColorPopover", () => {
       assert.equal(doc.listenerCount("mousedown", true), expected);
     };
 
-    // Escape stops propagation, prevents default, removes listeners, and restores focus to swatch.
+    // Escape stops immediate propagation, prevents default, removes listeners, and restores focus to swatch.
     await assertDocListeners(1);
     const escEvt = doc.dispatch("keydown", { key: "Escape" }, true);
     assert.equal(escEvt.defaultPrevented, true);
-    assert.equal(escEvt.propagationStopped, true);
+    assert.equal(escEvt.immediatePropagationStopped, true);
     assert.equal(swatch1.focusCalls, 1);
     assert.equal(doc.listenerCount("keydown", true), 0);
     assert.equal(doc.listenerCount("mousedown", true), 0);

@@ -26,6 +26,7 @@ export const PROGRESS_STYLES = {
 };
 export const ARIA_INVALID_ATTR = "aria-invalid";
 export const ARIA_LABEL_ATTR = "aria-label";
+export const DIALOG_SELECTOR = ".sineItemPreferenceDialog";
 export const isValidProgressStyle = (style) =>
   typeof style === "string" && Object.prototype.hasOwnProperty.call(PROGRESS_STYLES, style);
 

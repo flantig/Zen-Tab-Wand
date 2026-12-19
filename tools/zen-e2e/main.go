@@ -36,6 +36,7 @@ type cliConfig struct {
 	sourceProfile string
 	keepProfile   bool
 	headless      bool
+	dark          bool
 	prefs         PrefMapFlag
 }
 
@@ -81,6 +82,7 @@ func parseCLI(args []string) (cliConfig, error) {
 	fs.StringVar(&cfg.sourceProfile, "source-profile", "", "source Zen profile containing chrome/utils and chrome/JS")
 	fs.BoolVar(&cfg.keepProfile, "keep-profile", false, "keep the temporary Zen profile directory after exit")
 	fs.BoolVar(&cfg.headless, "headless", true, "run Zen in headless mode")
+	fs.BoolVar(&cfg.dark, "dark", false, "apply dark theme prefs before --pref overrides")
 	fs.Var(&cfg.prefs, "pref", "override a user.js pref as key=value (repeatable)")
 	if err := fs.Parse(args); err != nil {
 		return cfg, err
@@ -140,6 +142,7 @@ func run(args []string) int {
 		SourceProfile: sourceProfile,
 		Port:          port,
 		Keep:          cfg.keepProfile,
+		Dark:          cfg.dark,
 		PrefOverrides: cfg.prefs,
 	})
 	if err != nil {

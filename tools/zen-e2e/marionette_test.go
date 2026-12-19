@@ -622,7 +622,7 @@ func TestBuildModsJSON(t *testing.T) {
 }
 
 func TestBuildUserJSDefaultsAndOverrides(t *testing.T) {
-	content, err := BuildUserJS(44556, map[string]any{
+	content, err := BuildUserJS(44556, false, map[string]any{
 		"zen.view.show-clear-tabs-button":        false,
 		"extensions.zen-auto-organize.ai-engine": "ollama",
 		"custom.int":                             42,

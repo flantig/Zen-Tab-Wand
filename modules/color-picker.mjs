@@ -7,6 +7,7 @@ import {
   ARIA_LABEL_ATTR,
   CONFIG,
   DEFAULT_PROGRESS_COLOR,
+  DIALOG_SELECTOR,
   LOG,
   PRESET_COLORS,
   HEX_BY_NAME,
@@ -16,7 +17,8 @@ import {
   isValidHex,
 } from "./config.mjs";
 
-let activePopoverCleanup = null;
+const MOUSEDOWN_EVENT = "mousedown";
+const activePopoverCleanups = new Map();
 let hexHintSeq = 0;
 
 // Zen's --tab-group-color-* CSS vars are defined in tabs.css which only loads in
@@ -71,46 +73,100 @@ export const updateSwatchAppearance = (swatch, color, color2) => {
 };
 
 /**
+ * Mount `pop` anchored to `anchor` inside the nearest `.sineItemPreferenceDialog`
+ * (for modal top-layer stacking) or `document.body`. Cleans up any prior popover
+ * registered for `replaceSelector`, clamps fixed coordinates to the viewport,
+ * registers deferred capture-phase outside-click and Escape dismissal, and returns
+ * `{ close }`.
+ */
+export const mountAnchoredPopover = (
+  pop,
+  anchor,
+  { onDismiss, focusEl, selectFocus = false, focusAsync = false, replaceSelector } = {},
+) => {
+  if (replaceSelector) {
+    activePopoverCleanups.get(replaceSelector)?.();
+    document.querySelectorAll(replaceSelector).forEach((p) => p.remove());
+  }
+
+  let closed = false;
+  const closeIfOutside = (e) => {
+    if (!pop.contains(e.target) && !anchor?.contains?.(e.target) && e.target !== anchor) close();
+  };
+  const onKey = (e) => {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      close({ restoreFocus: true });
+    }
+  };
+  const cleanup = () => {
+    if (closed) return;
+    closed = true;
+    pop.remove();
+    document.removeEventListener(MOUSEDOWN_EVENT, closeIfOutside, true);
+    document.removeEventListener("keydown", onKey, true);
+    if (replaceSelector && activePopoverCleanups.get(replaceSelector) === cleanup) {
+      activePopoverCleanups.delete(replaceSelector);
+    }
+    onDismiss?.();
+  };
+  const close = ({ restoreFocus = false } = {}) => {
+    if (closed) return;
+    cleanup();
+    if (restoreFocus) anchor?.focus?.();
+  };
+  if (replaceSelector) {
+    activePopoverCleanups.set(replaceSelector, cleanup);
+  }
+
+  // Append INSIDE the dialog (not document.body) so the popover shares the
+  // top-layer that .showModal() creates. Anything outside the dialog gets hidden
+  // by the modal backdrop.
+  const dialog = anchor.closest?.(DIALOG_SELECTOR) || document.body;
+  dialog.appendChild(pop);
+
+  // Position above the anchor (fixed coords, relative to viewport), clamped so
+  // the popover never clips off the right or bottom edge on narrow viewports.
+  const r = anchor.getBoundingClientRect();
+  const popRect = pop.getBoundingClientRect();
+  const gap = CONFIG.POPOVER_GAP_PX;
+  const viewW = document.documentElement?.clientWidth || window.innerWidth || 0;
+  const maxLeft = viewW > 0 ? Math.max(gap, viewW - popRect.width - gap) : r.left;
+  pop.style.left = `${Math.min(Math.max(gap, r.left), maxLeft)}px`;
+  const aboveTop = r.top - popRect.height - gap;
+  pop.style.top = `${aboveTop >= gap ? aboveTop : r.bottom + gap}px`;
+
+  const applyFocus = () => {
+    focusEl?.focus?.({ preventScroll: true });
+    if (selectFocus) focusEl?.select?.();
+  };
+  if (focusEl && !focusAsync) applyFocus();
+
+  setTimeout(() => {
+    if (closed) return;
+    document.addEventListener(MOUSEDOWN_EVENT, closeIfOutside, true);
+    document.addEventListener("keydown", onKey, true);
+    if (focusEl && focusAsync) applyFocus();
+  }, 0);
+
+  return { close };
+};
+
+/**
  * Open a shared color popover shell anchored to `swatch`.
- * Removes any existing popover, renders keyboard-accessible preset dots from
- * `PRESET_COLORS`, appends inside `.sineItemPreferenceDialog` (for top-layer
- * modal stacking), clamps fixed coordinates to the viewport, and wires
- * outside-click and Escape dismissal.
+ * Builds keyboard-accessible preset dots from `PRESET_COLORS` and mounts the
+ * popover via `mountAnchoredPopover`.
  */
 const openPopoverShell = (swatch, { getPresetValue, getPresetBackground, isPresetActive, onSelectPreset, buildFields }) => {
-  if (activePopoverCleanup) activePopoverCleanup();
-  document.querySelectorAll(".zao-color-popover").forEach((p) => p.remove());
-
   const pop = h("div");
   pop.className = "zao-color-popover";
 
   const presets = h("div");
   presets.className = "zao-presets";
 
-  let closed = false;
-  const closeIfOutside = (e) => {
-    if (!pop.contains(e.target) && e.target !== swatch) close();
-  };
-  const onKey = (e) => {
-    if (e.key === "Escape") {
-      e.preventDefault();
-      e.stopPropagation();
-      close({ restoreFocus: true });
-    }
-  };
-  const cleanup = () => {
-    closed = true;
-    pop.remove();
-    document.removeEventListener("mousedown", closeIfOutside, true);
-    document.removeEventListener("keydown", onKey, true);
-    if (activePopoverCleanup === cleanup) activePopoverCleanup = null;
-  };
-  activePopoverCleanup = cleanup;
-  const close = ({ restoreFocus = false } = {}) => {
-    if (closed) return;
-    cleanup();
-    if (restoreFocus) swatch?.focus?.();
-  };
+  let closePopover = () => {};
+  const close = (opts) => closePopover(opts);
 
   const syncActiveDots = (selectedValue) => {
     presets.querySelectorAll(".zao-preset").forEach((p) => {
@@ -151,35 +207,14 @@ const openPopoverShell = (swatch, { getPresetValue, getPresetBackground, isPrese
   const fields = buildFields({ close, syncActiveDots });
   if (fields) pop.appendChild(fields);
 
-  // Append INSIDE the dialog (not document.body) so the popover shares the
-  // top-layer that .showModal() creates. Anything outside the dialog gets hidden
-  // by the modal backdrop.
-  const dialog = swatch.closest(".sineItemPreferenceDialog") || document.body;
-  dialog.appendChild(pop);
-
-  // Position above the swatch (fixed coords, relative to viewport), clamped so
-  // the popover never clips off the right or bottom edge on narrow viewports.
-  const r = swatch.getBoundingClientRect();
-  const popRect = pop.getBoundingClientRect();
-  const gap = CONFIG.POPOVER_GAP_PX;
-  const viewW = document.documentElement?.clientWidth || window.innerWidth || 0;
-  const maxLeft = viewW > 0 ? Math.max(gap, viewW - popRect.width - gap) : r.left;
-  pop.style.left = `${Math.min(Math.max(gap, r.left), maxLeft)}px`;
-  const aboveTop = r.top - popRect.height - gap;
-  pop.style.top = `${aboveTop >= gap ? aboveTop : r.bottom + gap}px`;
-
   const focusTarget =
     pop.querySelector?.("input") ||
     presets.querySelector?.(".zao-preset-active") ||
     presets.querySelector?.(".zao-preset");
-  focusTarget?.focus?.({ preventScroll: true });
-
-  setTimeout(() => {
-    if (!closed) {
-      document.addEventListener("mousedown", closeIfOutside, true);
-      document.addEventListener("keydown", onKey, true);
-    }
-  }, 0);
+  ({ close: closePopover } = mountAnchoredPopover(pop, swatch, {
+    replaceSelector: ".zao-color-popover",
+    focusEl: focusTarget,
+  }));
 
   return { pop, presets, close, syncActiveDots };
 };

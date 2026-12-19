@@ -75,6 +75,7 @@ type ProfileConfig struct {
 	SourceProfile string
 	Port          int
 	Keep          bool
+	Dark          bool
 	PrefOverrides map[string]any
 }
 
@@ -132,7 +133,7 @@ func BuildProfile(cfg ProfileConfig) (*Profile, error) {
 		return nil, fmt.Errorf("symlink mod dir %s -> %s: %w", modLink, cfg.RepoRoot, err)
 	}
 
-	userJS, err := BuildUserJS(cfg.Port, cfg.PrefOverrides)
+	userJS, err := BuildUserJS(cfg.Port, cfg.Dark, cfg.PrefOverrides)
 	if err != nil {
 		return nil, err
 	}
@@ -205,8 +206,8 @@ func BuildModsJSON(themeBytes []byte) ([]byte, string, error) {
 }
 
 // BuildUserJS renders deterministic user.js preferences for isolated Marionette runs.
-// Overrides from --pref replace defaults before output is sorted for stable diffs and tests.
-func BuildUserJS(port int, overrides map[string]any) (string, error) {
+// When dark is true, dark-theme defaults are applied before overrides so --pref still wins.
+func BuildUserJS(port int, dark bool, overrides map[string]any) (string, error) {
 	prefs := map[string]any{
 		"sine.allow-unsafe-js":                                true,
 		"sine.auto-updates":                                   false,
@@ -229,6 +230,11 @@ func BuildUserJS(port int, overrides map[string]any) (string, error) {
 		"toolkit.telemetry.enabled":                           false,
 		"toolkit.telemetry.unified":                           false,
 		"app.update.auto":                                     false,
+	}
+	if dark {
+		prefs["ui.systemUsesDarkTheme"] = 1
+		prefs["layout.css.prefers-color-scheme.content-override"] = 0
+		prefs["extensions.activeThemeID"] = "firefox-compact-dark@mozilla.org"
 	}
 	for k, v := range overrides {
 		prefs[k] = v

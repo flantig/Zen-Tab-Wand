@@ -11,6 +11,7 @@ import {
   DEFAULT_RULES,
   DEFAULT_PROGRESS_COLOR,
   DEFAULT_PROGRESS_STYLE,
+  DIALOG_SELECTOR,
   PROGRESS_STYLES,
   BUILD_VERSION,
   h,
@@ -897,7 +898,7 @@ const setupEnginePrefObserver = () => {
   enginePrefObserver = {
     observe(_subject, topic, data) {
       if (topic !== PREF_CHANGED_TOPIC || !OBSERVED_PREFS.includes(data)) return;
-      for (const d of document.querySelectorAll(".sineItemPreferenceDialog")) {
+      for (const d of document.querySelectorAll(DIALOG_SELECTOR)) {
         if (isOurDialog(d)) {
           updateConditionalFields(d);
           if (data === CONFIG.AI_ENGINE_PREF) {
@@ -1099,8 +1100,8 @@ export const setupSettingsObserver = () => {
   const scanForOurDialog = (root) => {
     if (!root || root.nodeType !== 1) return;
     const dialogs = [];
-    if (root.matches?.(".sineItemPreferenceDialog")) dialogs.push(root);
-    root.querySelectorAll?.(".sineItemPreferenceDialog").forEach((d) => dialogs.push(d));
+    if (root.matches?.(DIALOG_SELECTOR)) dialogs.push(root);
+    root.querySelectorAll?.(DIALOG_SELECTOR).forEach((d) => dialogs.push(d));
     for (const d of dialogs) {
       if (isOurDialog(d)) onOurDialogFound(d);
     }
@@ -1114,7 +1115,7 @@ export const setupSettingsObserver = () => {
       // Also: a child separator-label may be added LATER to an existing dialog
       // (Sine's loadPrefs is async). Re-check the dialog the mutation happened in.
       if (m.target?.closest) {
-        const dialog = m.target.closest(".sineItemPreferenceDialog");
+        const dialog = m.target.closest(DIALOG_SELECTOR);
         if (dialog && isOurDialog(dialog)) onOurDialogFound(dialog);
       }
     }
@@ -1122,7 +1123,7 @@ export const setupSettingsObserver = () => {
   settingsObserver.observe(document.body, { childList: true, subtree: true });
 
   // Catch any dialog already in the DOM at init time.
-  document.querySelectorAll(".sineItemPreferenceDialog").forEach((d) => {
+  document.querySelectorAll(DIALOG_SELECTOR).forEach((d) => {
     if (isOurDialog(d)) onOurDialogFound(d);
   });
   console.log(`${LOG} settings observer installed`);

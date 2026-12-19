@@ -34,7 +34,7 @@ return (async () => {
   const sep = document.querySelector(".pinned-tabs-container-separator");
   const btn = sep ? sep.querySelector("#tab-wand-button") : null;
   if (!btn) return { ok: false, error: "missing #tab-wand-button" };
-  const ws = btn.closest("[zen-workspace-id], .zen-workspace") || sep.parentElement || document;
+  const ws = btn.closest("zen-workspace, [zen-workspace-id], .zen-workspace") || document;
   const url = "chrome://sine/content/" + modID + "/modules/browser-ui.mjs";
   const mod = await import(url);
   if (typeof mod.setWandProgressState !== "function") {
@@ -86,10 +86,14 @@ func parsePxWidth(val string) (float64, bool) {
 
 func isSeparatorProgressWidth(s wandState, wantRatio, tolRatio float64) bool {
 	w, ok := parsePxWidth(s.SeparatorAfterWidth)
-	if !ok || s.SeparatorRect.Width <= 0 {
+	refWidth := s.SeparatorLineRect.Width
+	if refWidth <= 0 {
+		refWidth = s.SeparatorRect.Width
+	}
+	if !ok || refWidth <= 0 {
 		return false
 	}
-	gotRatio := w / s.SeparatorRect.Width
+	gotRatio := w / refWidth
 	return math.Abs(gotRatio-wantRatio) <= tolRatio
 }
 
