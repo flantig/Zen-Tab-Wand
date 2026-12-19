@@ -1,14 +1,15 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 
-import { ARIA_LABEL_ATTR, CONFIG } from "../modules/config.mjs";
-import { TAB_GROUP_TAG, COLLAPSED_ATTR } from "../modules/tabs.mjs";
+import { ARIA_LABEL_ATTR, CONFIG, ZEN_UNSET_LABEL } from "../modules/config.mjs";
+import { ARIA_HIDDEN_ATTR, TAB_GROUP_TAG, COLLAPSED_ATTR } from "../modules/tabs.mjs";
 import {
   GROUP_STYLE_CLASSES,
   GROUP_STYLE_PROPS,
   NATIVE_TAB_GROUP_COLOR_PROPS,
   applyGroupAppearance,
   applyGroupColor,
+  clearGroupColor,
   findGroupByLabel,
   getWorkspaceFolderGroups,
 } from "../modules/groups.mjs";
@@ -45,6 +46,13 @@ const createDeferred = () => {
   let resolve;
   const promise = new Promise((res) => { resolve = res; });
   return { promise, resolve };
+};
+
+const createMenuPopup = (env, id) => {
+  const menu = env.document.createXULElement("menupopup");
+  menu.id = id;
+  env.document.documentElement.appendChild(menu);
+  return menu;
 };
 
 const POPUP_SHOWING_EVENT = "popupshowing"; // dupe:allow DOM event name under test
@@ -120,6 +128,28 @@ const assertNoInvalidColorVars = (groupEl) => {
   }
 };
 
+const assertUncoloredGroup = (groupEl) => {
+  assert.equal(groupEl.getAttribute("color"), null);
+  for (const prop of NATIVE_TAB_GROUP_COLOR_PROPS) {
+    assert.equal(groupEl.style.getPropertyValue(prop), "", `${prop} must be cleared`);
+  }
+  assert.equal(groupEl.style.getPropertyValue("--tab-group-line-color"), "");
+};
+
+const spyOnSetter = (obj, prop) => {
+  const desc = Object.getOwnPropertyDescriptor(obj, prop);
+  const calls = [];
+  Object.defineProperty(obj, prop, {
+    configurable: true,
+    get: desc.get,
+    set(val) {
+      calls.push(val);
+      desc.set.call(this, val);
+    },
+  });
+  return { calls, restore: () => Object.defineProperty(obj, prop, desc) };
+};
+
 const assertDevUndone = (env, wsId, tab) => {
   assert.equal(undoLastOrganize(wsId).undone, true);
   assert.equal(findGroupByLabel("Dev", wsId), null);
@@ -180,10 +210,11 @@ describe("transactional layout-only undo", () => {
     assert.deepEqual(devGroup.groupContainer.children.map((el) => el.getAttribute("label")), preDevOrder);
     assert.equal(tabsContainer.firstChild, emptyTab);
     assert.equal(docsGroup.style.getPropertyValue("--tab-group-color"), "#ff00aa");
-    assert.equal(docsGroup.color, "");
+    assert.equal(docsGroup.getAttribute("color"), null);
     assertNoInvalidColorVars(docsGroup);
     assert.equal(docsGroup.hasAttribute(COLLAPSED_ATTR), true);
     assert.equal(devGroup.color, "green");
+    assert.equal(devGroup.style.getPropertyValue(GROUP_STYLE_PROPS.color), "var(--tab-group-green)");
     assertNoInvalidColorVars(devGroup);
     assert.equal(devGroup.hasAttribute(COLLAPSED_ATTR), false);
     assert.equal(docsGroup.contains(docsTab1), true);
@@ -274,6 +305,7 @@ describe("transactional layout-only undo", () => {
     const recreated = findGroupByLabel("Stale", "ws-a");
     assert.ok(recreated);
     assert.equal(recreated.color, "orange");
+    assert.equal(recreated.style.getPropertyValue(GROUP_STYLE_PROPS.color), "var(--tab-group-orange)");
     assertNoInvalidColorVars(recreated);
     assert.equal(recreated.hasAttribute(COLLAPSED_ATTR), true);
     assert.deepEqual(JSON.parse(prefs.getStringPref(CONFIG.COLLAPSED_GROUPS_PREF)), ["Stale"]);
@@ -355,6 +387,7 @@ describe("transactional layout-only undo", () => {
     const recreated = findGroupByLabel("SplitOnly", "ws-a");
     assert.ok(recreated);
     assert.equal(recreated.color, "cyan");
+    assert.equal(recreated.style.getPropertyValue(GROUP_STYLE_PROPS.color), "var(--tab-group-cyan)");
     assertNoInvalidColorVars(recreated);
     assert.equal(split.parentNode, recreated.groupContainer);
     assert.equal(st1.parentNode, split.groupContainer);
@@ -445,29 +478,23 @@ describe("transactional layout-only undo", () => {
     assert.equal(devGroup.classList.contains(GROUP_STYLE_CLASSES.hasCustomIcon), true);
     assert.equal(docsGroup.classList.contains(GROUP_STYLE_CLASSES.minimal), false);
     assert.equal(docsGroup.style.getPropertyValue(GROUP_STYLE_PROPS.color), "#2288cc");
-    assert.equal(plainGroup.color, "");
+    assertUncoloredGroup(plainGroup);
 
     // Mutate label via setter to verify Undo restores via groupEl.label setter.
-    const origLabelDesc = Object.getOwnPropertyDescriptor(plainGroup, "label");
-    let labelSetterCalls = 0;
     plainGroup.label = "Renamed";
-    Object.defineProperty(plainGroup, "label", {
-      get: origLabelDesc.get,
-      set(val) {
-        labelSetterCalls++;
-        origLabelDesc.set.call(this, val);
-      },
-    });
+    const labelSpy = spyOnSetter(plainGroup, "label");
 
     assert.equal(undoLastOrganize("ws-a").undone, true);
-    assert.ok(labelSetterCalls >= 1, "expected Undo to restore label via groupEl.label setter");
+    assert.ok(labelSpy.calls.length >= 1, "expected Undo to restore label via groupEl.label setter");
     assert.equal(plainGroup.label, "Plain");
     assert.equal(plainGroup.querySelector(".tab-group-label").getAttribute(ARIA_LABEL_ATTR), "Plain");
     assert.equal(plainGroup.color, "red");
+    assert.equal(plainGroup.style.getPropertyValue(GROUP_STYLE_PROPS.color), "var(--tab-group-red)");
     assertNoInvalidColorVars(plainGroup);
 
     // Dev had named green with no gradient or icon.
     assert.equal(devGroup.color, "green");
+    assert.equal(devGroup.style.getPropertyValue(GROUP_STYLE_PROPS.color), "var(--tab-group-green)");
     assert.equal(devGroup.classList.contains(GROUP_STYLE_CLASSES.hasGradient), false);
     assert.equal(devGroup.style.getPropertyValue(GROUP_STYLE_PROPS.gradient), "");
     assert.equal(devGroup.classList.contains(GROUP_STYLE_CLASSES.hasIcon), false);
@@ -478,8 +505,7 @@ describe("transactional layout-only undo", () => {
 
     // Docs had minimal mode, no color, and emoji icon.
     assert.equal(docsGroup.classList.contains(GROUP_STYLE_CLASSES.minimal), true);
-    assert.equal(docsGroup.color, "");
-    assert.equal(docsGroup.style.getPropertyValue(GROUP_STYLE_PROPS.color), "");
+    assertUncoloredGroup(docsGroup);
     assert.equal(docsGroup.classList.contains(GROUP_STYLE_CLASSES.hasIcon), true);
     assert.equal(docsGroup.classList.contains(GROUP_STYLE_CLASSES.hasCustomIcon), false);
     assert.equal(docsGroup.style.getPropertyValue(GROUP_STYLE_PROPS.icon), JSON.stringify("📝"));
@@ -494,6 +520,7 @@ describe("transactional layout-only undo", () => {
     assert.equal(undoLastOrganize("ws-a").undone, true);
     assert.equal(devGroup.classList.contains(GROUP_STYLE_CLASSES.minimal), false);
     assert.equal(devGroup.color, "green");
+    assert.equal(devGroup.style.getPropertyValue(GROUP_STYLE_PROPS.color), "var(--tab-group-green)");
     assertNoInvalidColorVars(devGroup);
   });
 
@@ -589,6 +616,144 @@ describe("transactional layout-only undo", () => {
     tab.close();
     assert.equal(hasUndoSnapshot("ws-a"), false);
     assert.deepEqual(undoLastOrganize("ws-a"), { undone: false, reason: "empty" });
+  });
+
+  it("keeps uncolored groups uncolored after organize and Undo despite private native colorCode", async (t) => {
+    const { env, prefs } = setupUndoEnv(t, {
+      [CONFIG.AI_ENGINE_PREF]: "off",
+      [CONFIG.RULES_PREF]: JSON.stringify([
+        { name: "Uncolored", domains: ["plain.test"] },
+      ]),
+    });
+
+    const seed = env.addTab("ws-a", { url: "https://plain.test/1", title: "P1" });
+    const extra = env.addTab("ws-a", { url: "https://plain.test/2", title: "P2" });
+    const group = env.gBrowser.addTabGroup([seed], { insertBefore: seed, label: "Uncolored" });
+    // addTabGroup assigned a default private native color (like Zen 1.27b).
+    assert.ok(group.color);
+    clearGroupColor(group);
+    // Hidden native #colorCode survives clearGroupColor, while inline vars are gone.
+    assert.ok(group.color);
+    assertUncoloredGroup(group);
+
+    await handleOrganizeClick({ now: () => 1000 });
+    assert.equal(group.contains(extra), true);
+    assertUncoloredGroup(group);
+
+    const colorSpy = spyOnSetter(group, "color");
+    assert.equal(undoLastOrganize("ws-a").undone, true);
+    assert.deepEqual(colorSpy.calls, [], "Undo must not invoke group.color setter on an uncolored group");
+    colorSpy.restore();
+    assertUncoloredGroup(group);
+
+    // Also verify when organize recolors an uncolored group (rule gains color),
+    // Undo strips inline vars back to uncolored without touching group.color.
+    prefs.setStringPref(
+      CONFIG.RULES_PREF,
+      JSON.stringify([{ name: "Uncolored", domains: ["plain.test"], color: "blue" }]),
+    );
+    await handleOrganizeClick({ now: () => 2000 });
+    assert.equal(group.style.getPropertyValue(GROUP_STYLE_PROPS.color), "var(--tab-group-blue)");
+
+    const colorSpy2 = spyOnSetter(group, "color");
+    assert.equal(undoLastOrganize("ws-a").undone, true);
+    assert.deepEqual(colorSpy2.calls, []);
+    colorSpy2.restore();
+    assertUncoloredGroup(group);
+  });
+
+  it("recreates a fresh group instead of reusing an emptied-but-still-connected doomed group", async (t) => {
+    const { env } = setupUndoEnv(t, {
+      [CONFIG.AI_ENGINE_PREF]: "off",
+      [CONFIG.RULES_PREF]: JSON.stringify([
+        { name: "Dev", domains: ["github.com"], color: "blue" },
+      ]),
+    });
+
+    const doomed = env.addGroup("ws-a", { label: "Stale", color: "orange" });
+    const t1 = env.addTab("ws-a", { url: "https://github.com/1", title: "GH1", group: doomed });
+    const t2 = env.addTab("ws-a", { url: "https://other.test/2", title: "Other", group: doomed });
+
+    // Simulate Zen 1.27b's 200ms close animation where remove() is deferred.
+    const origRemove = doomed.remove.bind(doomed);
+    doomed.remove = () => {};
+
+    await handleOrganizeClick({ now: () => 1000 });
+    assert.equal(doomed.isConnected, true);
+    assert.equal(doomed.querySelector("tab"), null);
+    doomed.remove = origRemove;
+
+    const res = undoLastOrganize("ws-a");
+    assert.equal(res.undone, true);
+
+    const restored = findGroupByLabel("Stale", "ws-a");
+    assert.ok(restored);
+    assert.notEqual(restored, doomed);
+    assert.equal(doomed.isConnected, false);
+    assert.equal(restored.style.getPropertyValue(GROUP_STYLE_PROPS.color), "var(--tab-group-orange)");
+    assert.deepEqual(restored.groupContainer.children, [t1, t2]);
+  });
+
+  it("does not capture or write back ZEN_UNSET_LABEL placeholder for unnamed groups", async (t) => {
+    const { env } = setupUndoEnv(t, { [CONFIG.AI_ENGINE_PREF]: "off" });
+    const unnamed = env.addGroup("ws-a", { label: ZEN_UNSET_LABEL, color: "green" });
+    const t1 = env.addTab("ws-a", { url: "https://unnamed.test/", title: "U" });
+    unnamed.groupContainer.appendChild(t1);
+    env.addTab("ws-a", { url: "https://github.com/u", title: "GH" });
+
+    const pre = captureWorkspaceSnapshot("ws-a");
+    const groupEntry = pre.items.find((item) => item.kind === "group");
+    assert.equal(groupEntry.label, "");
+
+    await handleOrganizeClick({ now: () => 1000 });
+    const labelSpy = spyOnSetter(unnamed, "label");
+    assert.equal(undoLastOrganize("ws-a").undone, true);
+    assert.deepEqual(labelSpy.calls, []);
+    labelSpy.restore();
+
+    // If an unnamed group was renamed after organize, Undo clears it to "" rather than \u200B.
+    env.addTab("ws-a", { url: "https://github.com/u2", title: "GH2" });
+    await handleOrganizeClick({ now: () => 2000 });
+    unnamed.label = "TempName";
+    const clearSpy = spyOnSetter(unnamed, "label");
+    assert.equal(undoLastOrganize("ws-a").undone, true);
+    assert.deepEqual(clearSpy.calls, [""]);
+    assert.equal(unnamed.getAttribute("label"), null);
+    clearSpy.restore();
+  });
+
+  it("preserves the undo snapshot when tabsContainer is temporarily unavailable", async (t) => {
+    const { env } = setupUndoEnv(t, { [CONFIG.AI_ENGINE_PREF]: "off" });
+    const devTab = env.addTab("ws-a", { url: "https://github.com/nc", title: "NC" });
+
+    await handleOrganizeClick({ now: () => 1000 });
+    const wsEl = env.getWorkspace("ws-a");
+    const origContainer = wsEl.tabsContainer;
+    wsEl.tabsContainer = null;
+
+    assert.deepEqual(undoLastOrganize("ws-a"), { undone: false, reason: "no-container" });
+
+    wsEl.tabsContainer = origContainer;
+    assert.equal(hasUndoSnapshot("ws-a"), true);
+    assertDevUndone(env, "ws-a", devTab);
+  });
+
+  it("re-collapses and persists a collapsed group even when a new tab was opened inside it after organize", async (t) => {
+    const { env, prefs } = setupUndoEnv(t, {
+      [CONFIG.AI_ENGINE_PREF]: "off",
+      [CONFIG.COLLAPSED_GROUPS_PREF]: JSON.stringify([]),
+    });
+    const docsGroup = env.addGroup("ws-a", { label: "Docs", color: "purple", collapsed: true });
+    env.addTab("ws-a", { url: "https://developer.mozilla.org/a", title: "MDN", group: docsGroup });
+    env.addTab("ws-a", { url: "https://github.com/a", title: "GH" });
+
+    await handleOrganizeClick({ now: () => 1000 });
+    const openedAfter = env.addTab("ws-a", { url: "https://new.test/", title: "NewInDocs", group: docsGroup });
+
+    assert.equal(undoLastOrganize("ws-a").undone, true);
+    assert.equal(docsGroup.hasAttribute(COLLAPSED_ATTR), true);
+    assert.equal(openedAfter.getAttribute(ARIA_HIDDEN_ATTR), "true");
+    assert.deepEqual(JSON.parse(prefs.getStringPref(CONFIG.COLLAPSED_GROUPS_PREF)), ["Docs"]);
   });
 });
 
@@ -715,6 +880,59 @@ describe("undo shortcut and context menus", () => {
     });
     assert.equal(nestedPrevented, false);
 
+    // Ignore remote/local <browser> web content focus across all focus sources.
+    const browserEl = env.document.createElement("browser");
+    assertShortcutIgnored(browserEl, "event.target=<browser>");
+
+    env.document.activeElement = browserEl;
+    let browserActivePrevented = false;
+    dispatchKey({
+      ctrlKey: true,
+      altKey: true,
+      metaKey: false,
+      shiftKey: false,
+      key: "z",
+      code: "KeyZ",
+      target: env.document.documentElement,
+      preventDefault: () => { browserActivePrevented = true; },
+    });
+    assert.equal(browserActivePrevented, false);
+    env.document.activeElement = prevActive;
+
+    globalThis.Services.focus = { focusedElement: browserEl };
+    let browserSvcPrevented = false;
+    dispatchKey({
+      ctrlKey: true,
+      altKey: true,
+      metaKey: false,
+      shiftKey: false,
+      key: "z",
+      code: "KeyZ",
+      target: env.document.documentElement,
+      preventDefault: () => { browserSvcPrevented = true; },
+    });
+    assert.equal(browserSvcPrevented, false);
+    delete globalThis.Services.focus;
+
+    const browserChild = env.document.createElement("div");
+    browserChild.setAttribute("contenteditable", "false");
+    browserEl.appendChild(browserChild);
+    assertShortcutIgnored(browserChild, "descendant inside <browser>");
+
+    let browserPathPrevented = false;
+    dispatchKey({
+      ctrlKey: true,
+      altKey: true,
+      metaKey: false,
+      shiftKey: false,
+      key: "z",
+      code: "KeyZ",
+      target: env.document.documentElement,
+      composedPath: () => [env.document.createElement("span"), browserEl, env.document.documentElement],
+      preventDefault: () => { browserPathPrevented = true; },
+    });
+    assert.equal(browserPathPrevented, false);
+
     // Cycle guard in shadowRoot chain must terminate and still detect Services.focus.focusedElement.
     const cyclic = env.document.createElement("div");
     cyclic.shadowRoot = { activeElement: cyclic };
@@ -784,13 +1002,8 @@ describe("undo shortcut and context menus", () => {
   it("wires toolbar and tab context menus cleanly without putting Undo in the separator", async (t) => {
     const { env } = setupUndoEnv(t, { [CONFIG.AI_ENGINE_PREF]: "off" });
 
-    const toolbarMenu = env.document.createXULElement("menupopup");
-    toolbarMenu.id = "toolbar-context-menu";
-    env.document.documentElement.appendChild(toolbarMenu);
-
-    const tabMenu = env.document.createXULElement("menupopup");
-    tabMenu.id = "tabContextMenu";
-    env.document.documentElement.appendChild(tabMenu);
+    const toolbarMenu = createMenuPopup(env, "toolbar-context-menu");
+    const tabMenu = createMenuPopup(env, "tabContextMenu");
 
     setupTabGroupContextMenu();
     setupTabContextMenu();
@@ -856,5 +1069,26 @@ describe("undo shortcut and context menus", () => {
     teardownTabContextMenu();
     assert.equal(toolbarMenu.querySelector("#zao-undo-organize-menuitem"), null);
     assert.equal(tabMenu.querySelector("#zao-undo-organize-tab-menuitem"), null);
+  });
+
+  it("dissolveTabGroup keeps groups holding non-eligible tabs and removes truly empty groups", (t) => {
+    const { env } = setupUndoEnv(t, { [CONFIG.AI_ENGINE_PREF]: "off" });
+    const toolbarMenu = createMenuPopup(env, "toolbar-context-menu");
+    setupTabGroupContextMenu();
+
+    const dissolveItem = toolbarMenu.querySelector("#zen-tab-wand-dissolve-group");
+    const pinnedGroup = env.addGroup("ws-a", { label: "PinnedOnly" });
+    env.addTab("ws-a", { url: "https://pinned.test/", title: "Pin", pinned: true, group: pinnedGroup });
+
+    env.document.dispatchEvent({ type: "contextmenu", target: pinnedGroup });
+    toolbarMenu.dispatchEvent({ type: POPUP_SHOWING_EVENT, target: toolbarMenu });
+    dissolveItem.dispatchEvent({ type: "command", target: dissolveItem });
+    assert.equal(pinnedGroup.isConnected, true);
+
+    const emptyGroup = env.addGroup("ws-a", { label: "TrulyEmpty" });
+    env.document.dispatchEvent({ type: "contextmenu", target: emptyGroup });
+    toolbarMenu.dispatchEvent({ type: POPUP_SHOWING_EVENT, target: toolbarMenu });
+    dissolveItem.dispatchEvent({ type: "command", target: dissolveItem });
+    assert.equal(emptyGroup.isConnected, false);
   });
 });

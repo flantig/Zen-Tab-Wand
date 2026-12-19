@@ -62,18 +62,24 @@ const UNDO_SHORTCUT_LISTENER_OPTS = Object.freeze({
   mozSystemGroup: true,
 });
 
-// Walk nested shadow roots and subdocument frames with a cycle guard so inputs
-// inside about:preferences, about:addons, iframes, and moz-input-text resolve.
-const drillFocusedElement = (el) => {
+const isBrowserElement = (el) =>
+  el?.localName?.toLowerCase() === "browser" ||
+  el?.tagName?.toLowerCase() === "browser";
+
+const nextAncestorElement = (cur) => {
+  const next = cur.parentNode;
+  return next && next.nodeType === 1 ? next : next?.host || cur.host || null;
+};
+
+const hasBrowserAncestor = (el) => {
   let cur = el;
   const seen = new Set();
-  while (cur && !seen.has(cur)) {
+  while (cur && cur.nodeType === 1 && !seen.has(cur)) {
     seen.add(cur);
-    const next = cur.shadowRoot?.activeElement || cur.contentDocument?.activeElement || null;
-    if (!next) break;
-    cur = next;
+    if (isBrowserElement(cur)) return true;
+    cur = nextAncestorElement(cur);
   }
-  return cur;
+  return false;
 };
 
 const isEditableElement = (el) => {
@@ -90,10 +96,26 @@ const isEditableElement = (el) => {
     if (role && EDITABLE_ROLES.has(role)) return true;
     if (cur.isContentEditable === true) return true;
     if (ce != null && ce.toLowerCase() !== "false") return true;
-    const next = cur.parentNode;
-    cur = next && next.nodeType === 1 ? next : next?.host || cur.host || null;
+    cur = nextAncestorElement(cur);
   }
   return false;
+};
+
+// Walk nested shadow roots and subdocument frames with a cycle guard so inputs
+// inside about:preferences, about:addons, iframes, and moz-input-text resolve,
+// while also bailing out whenever focus resides inside a <browser> web view.
+const isBlockedShortcutTarget = (el) => {
+  let cur = el;
+  const seen = new Set();
+  while (cur && !seen.has(cur)) {
+    seen.add(cur);
+    if (isBrowserElement(cur)) return true;
+    const next = cur.shadowRoot?.activeElement || cur.contentDocument?.activeElement || null;
+    if (!next) break;
+    cur = next;
+  }
+  if (hasBrowserAncestor(cur) || hasBrowserAncestor(el)) return true;
+  return isEditableElement(cur);
 };
 
 const resolveUndoWorkspaceId = (targetEl) =>
@@ -371,8 +393,10 @@ const dissolveTabGroup = (group) => {
   }
   const units = collectGroupMoveUnits(group, workspaceId);
   if (units.length === 0) {
-    // Empty group - just remove the element.
-    try { group.remove(); } catch {}
+    // Only remove when no tabs remain (preserve pinned/glance/essential/other-ws tabs).
+    if (!group.querySelector("tab")) {
+      try { group.remove(); } catch {}
+    }
     return;
   }
   const groupName = group.getAttribute?.("label") || "(unnamed)";
@@ -530,15 +554,16 @@ export const setupUndoShortcut = () => {
     try {
       serviceFocused = globalThis.Services?.focus?.focusedElement || null;
     } catch {}
+    const path = event.composedPath?.();
     const candidates = [
-      event.composedPath?.()[0],
+      ...(Array.isArray(path) ? path : []),
       event.target,
       globalThis.document?.activeElement,
       serviceFocused,
     ];
     for (const candidate of candidates) {
       if (!candidate) continue;
-      if (isEditableElement(drillFocusedElement(candidate))) return;
+      if (isBlockedShortcutTarget(candidate)) return;
     }
     const workspaceId = globalThis.window?.gZenWorkspaces?.activeWorkspace || null;
     if (!canUndoWorkspace(workspaceId)) return;
