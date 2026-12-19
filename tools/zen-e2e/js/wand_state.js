@@ -4,8 +4,10 @@ const sep = document.querySelector(".pinned-tabs-container-separator");
 const sepLine = sep ? sep.querySelector("toolbarseparator") : null;
 const sepAfterTarget = sepLine || sep;
 const btn = sep ? sep.querySelector("#tab-wand-button") : null;
+const box = btn ? btn.querySelector(".toolbarbutton-box") : null;
 const svg = btn ? (btn.querySelector("svg.zao-wand-icon") || btn.querySelector("svg")) : null;
 const stopIcon = btn ? btn.querySelector(".zao-stop-icon") : null;
+const stopRectEl = btn ? (btn.querySelector(".zao-stop-icon rect") || stopIcon) : null;
 const ring = btn ? btn.querySelector(".zao-progress-ring") : null;
 const ringArc = btn ? btn.querySelector(".zao-progress-ring-arc") : null;
 const toolbox = document.querySelector("#navigator-toolbox");
@@ -64,6 +66,10 @@ return {
   animations: runningAnims(svg),
   toolboxRect: rectOf(toolbox),
   buttonRect: rectOf(btn),
+  boxRect: rectOf(box),
+  wandIconRect: rectOf(svg),
+  stopRect: rectOf(stopRectEl),
+  ringRect: rectOf(ring),
   separatorRect: rectOf(sep),
   separatorLineRect: rectOf(sepLine),
   readyState: document.readyState,

@@ -166,6 +166,24 @@ tab-group.zao-has-custom-icon .tab-group-label::before {
   position: relative !important;
   overflow: hidden !important;
 }
+/* Extend the active expanded-sidebar track into the wand button's leading padding
+   so shimmer/solid stop 2px before the wand icon without shifting button layout. */
+:root[zen-sidebar-expanded="true"] .pinned-tabs-container-separator[data-zao-progress-style="shimmer"] toolbarseparator,
+:root[zen-sidebar-expanded="true"] .pinned-tabs-container-separator[data-zao-progress-style="solid"] toolbarseparator {
+  margin-inline-end: -6px !important;
+  z-index: 1 !important;
+}
+:root[zen-sidebar-expanded="true"] #tab-wand-button.zao-thinking[data-zao-progress-style="shimmer"],
+:root[zen-sidebar-expanded="true"] #tab-wand-button.zao-thinking[data-zao-progress-style="solid"] {
+  background-position: 6px 50% !important;
+  background-size: calc(100% - 6px) 1px !important;
+}
+@media -moz-pref("zen.view.show-clear-tabs-button", false) {
+  :root[zen-sidebar-expanded="true"] #tab-wand-button.zao-thinking[data-zao-progress-style="shimmer"],
+  :root[zen-sidebar-expanded="true"] #tab-wand-button.zao-thinking[data-zao-progress-style="solid"] {
+    background-size: calc(100% - 10px) 1px !important;
+  }
+}
 .pinned-tabs-container-separator[data-zao-progress-style="shimmer"] toolbarseparator::after,
 .pinned-tabs-container-separator[data-zao-progress-style="solid"] toolbarseparator::after,
 :root:not([zen-sidebar-expanded="true"]) .pinned-tabs-container-separator[data-zao-progress-style="ring"] toolbarseparator::after {
@@ -273,11 +291,20 @@ tab-group.zao-has-custom-icon .tab-group-label::before {
 #tab-wand-button.zao-thinking[data-zao-progress-style="ring"] svg.zao-wand-icon {
   display: none !important;
 }
+#tab-wand-button.zao-thinking[data-zao-progress-style="ring"] .zao-stop-icon,
+#tab-wand-button.zao-thinking[data-zao-progress-style="ring"] .zao-progress-ring {
+  position: absolute !important;
+  left: 50% !important;
+  top: 50% !important;
+  right: auto !important;
+  bottom: auto !important;
+}
 #tab-wand-button.zao-thinking[data-zao-progress-style="ring"] .zao-stop-icon {
   display: block !important;
   opacity: 1 !important;
   width: 10px !important;
   height: 10px !important;
+  margin: -5px 0 0 -5px !important;
   color: var(--zao-ring-color) !important;
   transition: color 150ms ease !important;
 }
@@ -287,9 +314,9 @@ tab-group.zao-has-custom-icon .tab-group-label::before {
 #tab-wand-button.zao-thinking[data-zao-progress-style="ring"] .zao-progress-ring {
   display: block !important;
   opacity: 1 !important;
-  position: absolute !important;
-  inset: 0 !important;
-  margin: auto !important;
+  width: 22px !important;
+  height: 22px !important;
+  margin: -11px 0 0 -11px !important;
   pointer-events: none !important;
   overflow: visible !important;
   transform-origin: center !important;

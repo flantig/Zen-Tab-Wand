@@ -131,6 +131,10 @@ type wandState struct {
 	Animations            []string `json:"animations"`
 	ToolboxRect           domRect  `json:"toolboxRect"`
 	ButtonRect            domRect  `json:"buttonRect"`
+	BoxRect               domRect  `json:"boxRect"`
+	WandIconRect          domRect  `json:"wandIconRect"`
+	StopRect              domRect  `json:"stopRect"`
+	RingRect              domRect  `json:"ringRect"`
 	SeparatorRect         domRect  `json:"separatorRect"`
 	SeparatorLineRect     domRect  `json:"separatorLineRect"`
 	ReadyState            string   `json:"readyState"`
