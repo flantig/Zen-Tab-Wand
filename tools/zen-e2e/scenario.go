@@ -149,6 +149,7 @@ type wandState struct {
 	ProgressRatio         string   `json:"progressRatio"`
 	ProgressColor         string   `json:"progressColor"`
 	Hovered               bool     `json:"hovered"`
+	ButtonColor           string   `json:"buttonColor"`
 	ButtonBackgroundColor string   `json:"buttonBackgroundColor"`
 	WandDisplay           string   `json:"wandDisplay"`
 	StopDisplay           string   `json:"stopDisplay"`
@@ -156,6 +157,7 @@ type wandState struct {
 	StopColor             string   `json:"stopColor"`
 	RingDisplay           string   `json:"ringDisplay"`
 	RingOpacity           *float64 `json:"ringOpacity"`
+	RingArcStroke         string   `json:"ringArcStroke"`
 	RingArcOffset         *float64 `json:"ringArcOffset"`
 	RingAnimations        []string `json:"ringAnimations"`
 	SeparatorAnimations   []string `json:"separatorAnimations"`

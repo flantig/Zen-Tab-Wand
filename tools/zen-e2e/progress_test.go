@@ -123,21 +123,32 @@ func TestProgressAssertionHelpers(t *testing.T) {
 		t.Fatal("expected wrong animation name to fail shimmer indeterminate")
 	}
 
-	if !matchesIndeterminateStyle(wandState{
+	ringIndet := wandState{
 		ProgressState:         progressStateIndeterminate,
 		ProgressColor:         progressDefaultColor,
 		WandDisplay:           "none",
 		StopDisplay:           "block",
 		StopOpacity:           &one,
+		StopColor:             "rgba(220, 224, 230, 0.9)",
 		RingDisplay:           "block",
 		RingOpacity:           &one,
 		RingRect:              centeredRing,
 		StopRect:              centeredStop,
 		RingAnimations:        []string{"zao-spin"},
+		RingArcStroke:         "rgba(220, 224, 230, 0.9)",
 		RingArcOffset:         &offset72,
+		ButtonColor:           "rgba(220, 224, 230, 0.9)",
 		ButtonBackgroundColor: "rgba(0, 0, 0, 0)",
-	}, "ring") {
+	}
+	if !matchesIndeterminateStyle(ringIndet, "ring") {
 		t.Fatal("expected valid ring indeterminate state to match")
+	}
+	ringMismatch := ringIndet
+	ringMismatch.ButtonColor = "rgba(34, 34, 35, 0.9)"
+	ringMismatch.StopColor = "rgb(255, 255, 255)"
+	ringMismatch.RingArcStroke = "rgb(255, 255, 255)"
+	if matchesIndeterminateStyle(ringMismatch, "ring") {
+		t.Fatal("expected hardcoded white ring/stop on dark-text button to fail")
 	}
 
 	baseDet := wandState{

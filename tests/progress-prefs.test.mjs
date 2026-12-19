@@ -1,5 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 
 import {
   ARIA_INVALID_ATTR,
@@ -881,5 +882,21 @@ describe("installProgressColorControl", () => {
     assert.equal(swatch.style.background, "#ff00aa");
     assert.equal(swatch.title, "Color: #ff00aa");
     assert.equal(doc.querySelector(".zao-color-popover"), null);
+  });
+});
+
+describe("ring theme foreground CSS contract", () => {
+  it("uses currentColor for ring tokens and avoids dark prefers-color-scheme overrides", () => {
+    const css = readFileSync(new URL("../userChrome.css", import.meta.url), "utf8");
+    assert.match(css, /--zao-ring-color:\s*currentColor;/);
+    assert.match(css, /--zao-ring-track-color:\s*color-mix\(in srgb,\s*currentColor 25%,\s*transparent\);/);
+    assert.match(
+      css,
+      /:root:not\(\[zen-sidebar-expanded="true"\]\)\s+\.pinned-tabs-container-separator\[data-zao-progress-style="ring"\]\s+toolbarseparator::after\s*\{[^}]*--zao-ring-color:\s*var\(--toolbar-color,\s*var\(--toolbox-textcolor,\s*currentColor\)\);/s,
+    );
+    assert.doesNotMatch(
+      css,
+      /@media\s*\(prefers-color-scheme:\s*dark\)\s*\{[^}]*--zao-ring-/s,
+    );
   });
 });

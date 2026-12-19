@@ -205,12 +205,6 @@ tab-group.zao-has-custom-icon .tab-group-label::before {
   --zao-ring-track-color: color-mix(in srgb, currentColor 25%, transparent);
   --zao-stop-hover-color: #e06c75;
 }
-@media (prefers-color-scheme: dark) {
-  :root {
-    --zao-ring-color: #ffffff;
-    --zao-ring-track-color: rgba(255, 255, 255, 0.25);
-  }
-}
 
 /* Shimmer style: indeterminate sweep and determinate fill with sheen. */
 .pinned-tabs-container-separator[data-zao-progress-style="shimmer"][data-zao-progress-state="indeterminate"] toolbarseparator::after {
@@ -248,8 +242,11 @@ tab-group.zao-has-custom-icon .tab-group-label::before {
   background: var(--zao-progress-color, var(--zao-progress-default-color)) !important;
 }
 
-/* Ring fallback hairline when the sidebar is collapsed and buttons are hidden. */
+/* Ring fallback hairline when the sidebar is collapsed and buttons are hidden.
+   toolbarseparator dims currentColor via --toolbarseparator-color (69%), so read
+   Zen's toolbar foreground directly on ::after without altering ::before dividers. */
 :root:not([zen-sidebar-expanded="true"]) .pinned-tabs-container-separator[data-zao-progress-style="ring"] toolbarseparator::after {
+  --zao-ring-color: var(--toolbar-color, var(--toolbox-textcolor, currentColor));
   background: var(--zao-ring-color) !important;
   opacity: 0.7 !important;
 }
