@@ -350,7 +350,8 @@ tab-group.zao-has-custom-icon .tab-group-label::before {
   #tab-wand-button.zao-thinking .zao-stop-icon,
   #tab-wand-button.zao-thinking .zao-progress-ring,
   #tab-wand-button.zao-thinking .zao-progress-ring-arc,
-  .pinned-tabs-container-separator[data-zao-progress-style] toolbarseparator::after {
+  .pinned-tabs-container-separator[data-zao-progress-style] toolbarseparator::after,
+  .zao-progress-color-swatch {
     animation: none !important;
     transition: none !important;
   }
@@ -1100,13 +1101,33 @@ tab-group.zao-has-custom-icon .tab-group-label::before {
 .zao-color-hex[aria-invalid="true"] {
   border-color: var(--zao-stop-hover-color);
 }
-.zao-progress-color-control {
+.zao-progress-style-control {
   display: inline-flex;
   align-items: center;
   gap: 8px;
+  justify-self: start;
 }
-.zao-progress-color-input {
-  width: 78px;
+.zao-progress-color-swatch {
+  width: 26px !important;
+  height: 26px !important;
+  min-width: 26px !important;
+  min-height: 26px !important;
+  max-width: 26px !important;
+  max-height: 26px !important;
+  border-radius: 6px !important;
+  border: 1px solid color-mix(in srgb, currentColor 24%, transparent);
+  flex: 0 0 auto;
+  transition: border-color 140ms ease;
+}
+.zao-progress-color-swatch:hover {
+  border-color: color-mix(in srgb, currentColor 42%, transparent);
+}
+.zao-progress-color-swatch:focus-visible {
+  outline: 2px solid AccentColor;
+  outline-offset: 2px;
+}
+.zao-progress-color-swatch.zao-pref-hidden {
+  display: none !important;
 }
 .zao-sr-only {
   position: absolute;

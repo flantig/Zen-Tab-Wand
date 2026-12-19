@@ -111,15 +111,27 @@ const makeFakeElement = (tag = "div") => {
       return evt;
     },
     appendChild(child) {
+      child.remove?.();
       child.parentElement = el;
       child.parentNode = el;
       children.push(child);
       return child;
     },
+    insertBefore(newChild, refChild) {
+      newChild.remove?.();
+      newChild.parentElement = el;
+      newChild.parentNode = el;
+      const idx = refChild ? children.indexOf(refChild) : -1;
+      if (idx >= 0) children.splice(idx, 0, newChild);
+      else children.push(newChild);
+      return newChild;
+    },
     remove() {
       if (!el.parentNode) return;
-      const idx = el.parentNode.children.indexOf(el);
-      if (idx >= 0) el.parentNode.children.splice(idx, 1);
+      if (Array.isArray(el.parentNode.children)) {
+        const idx = el.parentNode.children.indexOf(el);
+        if (idx >= 0) el.parentNode.children.splice(idx, 1);
+      }
       el.parentNode = null;
       el.parentElement = null;
     },
@@ -254,8 +266,8 @@ describe("progress pref getters and visibility", () => {
   });
 });
 
-describe("updateConditionalFields progress color row", () => {
-  it("toggles .zao-pref-hidden and keeps swatch and input synced", (t) => {
+describe("updateConditionalFields inline progress color swatch", () => {
+  it("keeps separate color row hidden, toggles inline swatch, and syncs color", (t) => {
     installStubCSS(t);
     const { prefs, restore } = installMockServices({
       [CONFIG.AI_ENGINE_PREF]: "off",
@@ -264,45 +276,41 @@ describe("updateConditionalFields progress color row", () => {
     });
     t.after(restore);
 
-    const swatch = makeFakeElement();
-    const input = makeFakeElement();
-    const controlWrap = {
-      querySelector(selector) {
-        if (selector === ".zao-swatch") return swatch;
-        if (selector === ".zao-progress-color-input") return input;
-        return null;
-      },
-    };
-    const colorRow = {
-      classList: makeClassList(),
-      querySelector(selector) {
-        if (selector === ".zao-progress-color-control") return controlWrap;
-        return null;
-      },
-      querySelectorAll: () => [],
-    };
+    const swatch = makeFakeElement("button");
+    swatch.className = "zao-swatch zao-progress-color-swatch";
+    const styleRow = makeFakeElement("div");
+    styleRow.id = PROGRESS_STYLE_PREF.replace(/\./g, "-");
+    styleRow.appendChild(swatch);
+
+    const colorRow = makeFakeElement("div");
+    colorRow.id = PROGRESS_COLOR_PREF.replace(/\./g, "-");
+
     const dialog = {
       querySelector(selector) {
-        if (selector === `#${PROGRESS_COLOR_PREF.replace(/\./g, "-")}`) return colorRow;
+        if (selector === `#${styleRow.id}`) return styleRow;
+        if (selector === `#${colorRow.id}`) return colorRow;
         return null;
       },
     };
 
     updateConditionalFields(dialog);
-    assert.equal(colorRow.classList.contains("zao-pref-hidden"), false);
-    assert.equal(input.value, "#33cc99");
+    assert.equal(colorRow.classList.contains("zao-pref-hidden"), true);
+    assert.equal(swatch.classList.contains("zao-pref-hidden"), false);
     assert.equal(swatch.style.background, "#33cc99");
+    assert.equal(swatch.title, "Color: #33cc99");
 
     prefs.setStringPref(PROGRESS_STYLE_PREF, "ring");
     updateConditionalFields(dialog);
     assert.equal(colorRow.classList.contains("zao-pref-hidden"), true);
+    assert.equal(swatch.classList.contains("zao-pref-hidden"), true);
 
     prefs.setStringPref(PROGRESS_STYLE_PREF, "solid");
     prefs.setStringPref(PROGRESS_COLOR_PREF, "#f7768e");
     updateConditionalFields(dialog);
-    assert.equal(colorRow.classList.contains("zao-pref-hidden"), false);
-    assert.equal(input.value, "#f7768e");
+    assert.equal(colorRow.classList.contains("zao-pref-hidden"), true);
+    assert.equal(swatch.classList.contains("zao-pref-hidden"), false);
     assert.equal(swatch.style.background, "#f7768e");
+    assert.equal(swatch.title, "Color: #f7768e");
   });
 });
 
@@ -777,50 +785,101 @@ describe("openSingleColorPopover", () => {
 });
 
 describe("installProgressColorControl", () => {
-  it("commits trimmed valid hex on Enter, reverts invalid on blur, and sets aria-describedby", (t) => {
+  it("mounts swatch inline beside dropdown, hides separate row, stays idempotent, and saves picked colors", (t) => {
     installStubCSS(t);
     const doc = installFakeDocument(t);
     const { prefs, restore } = installMockServices({
+      [PROGRESS_STYLE_PREF]: "ring",
       [PROGRESS_COLOR_PREF]: "#7aa2f7",
     });
     t.after(restore);
 
-    const row = makeFakeElement("div");
-    row.id = PROGRESS_COLOR_PREF.replace(/\./g, "-");
-    doc.body.appendChild(row);
+    const styleRow = makeFakeElement("div");
+    styleRow.id = PROGRESS_STYLE_PREF.replace(/\./g, "-");
+    const label = makeFakeElement("label");
+    label.className = "sineItemPreferenceLabel";
+    const dropdown = makeFakeElement("div");
+    dropdown.className = "zao-custom-dropdown zao-open";
+    const dropdownBtn = makeFakeElement("button");
+    dropdownBtn.className = "zao-custom-dropdown-button";
+    dropdownBtn.setAttribute("aria-expanded", "true");
+    dropdown.appendChild(dropdownBtn);
+    styleRow.appendChild(label);
+    styleRow.appendChild(dropdown);
+
+    const colorRow = makeFakeElement("div");
+    colorRow.id = PROGRESS_COLOR_PREF.replace(/\./g, "-");
+
+    doc.body.appendChild(styleRow);
+    doc.body.appendChild(colorRow);
+
     const dialog = {
-      querySelector: (selector) => (selector === `#${row.id}` ? row : null),
+      querySelector(selector) {
+        if (selector === `#${styleRow.id}`) return styleRow;
+        if (selector === `#${colorRow.id}`) return colorRow;
+        return null;
+      },
+      querySelectorAll(selector) {
+        if (selector === ".zao-custom-dropdown.zao-open") {
+          return dropdown.classList.contains("zao-open") ? [dropdown] : [];
+        }
+        return [];
+      },
     };
 
     installProgressColorControl(dialog);
-    const input = row.querySelector(".zao-progress-color-input");
-    const swatch = row.querySelector(".zao-swatch");
-    assert.ok(input);
-    assert.ok(swatch);
-    assert.equal(input.maxLength, 20);
-    const descId = input.getAttribute("aria-describedby");
-    assert.ok(descId);
-    assert.ok(row.querySelector(`#${descId}`));
+    assert.equal(colorRow.classList.contains("zao-pref-hidden"), true);
 
-    // Pasted whitespace trims cleanly and commits on Enter.
-    input.focus();
-    input.value = "  #ff00aa  ";
-    input.dispatch("input");
-    assert.equal(input.getAttribute(ARIA_INVALID_ATTR), null);
+    const controlWraps = styleRow.querySelectorAll(".zao-progress-style-control");
+    assert.equal(controlWraps.length, 1);
+    const controlWrap = controlWraps[0];
+    assert.equal(styleRow.children[0], label);
+    assert.equal(styleRow.children[1], controlWrap);
+    assert.equal(controlWrap.children[0], dropdown);
+
+    const swatch = controlWrap.children[1];
+    assert.equal(swatch.classList.contains("zao-swatch"), true);
+    assert.equal(swatch.classList.contains("zao-progress-color-swatch"), true);
+    assert.equal(swatch.classList.contains("zao-pref-hidden"), true);
+    assert.equal(swatch.type, "button");
+    assert.equal(swatch.getAttribute(ARIA_LABEL_ATTR), "Progress indicator color");
+    assert.equal(swatch.style.background, "#7aa2f7");
+    assert.equal(swatch.title, "Color: #7aa2f7");
+
+    // Re-running after switching style must not duplicate controls or listeners.
+    prefs.setStringPref(PROGRESS_STYLE_PREF, "solid");
+    prefs.setStringPref(PROGRESS_COLOR_PREF, "#11aa44");
+    installProgressColorControl(dialog);
+    assert.equal(styleRow.querySelectorAll(".zao-progress-style-control").length, 1);
+    assert.equal(styleRow.querySelectorAll(".zao-custom-dropdown").length, 1);
+    assert.equal(styleRow.querySelectorAll(".zao-progress-color-swatch").length, 1);
+    assert.equal(swatch.listenerCount("click"), 1);
+    assert.equal(swatch.classList.contains("zao-pref-hidden"), false);
+    assert.equal(swatch.style.background, "#11aa44");
+    assert.equal(swatch.title, "Color: #11aa44");
+
+    // Clicking the swatch closes open dropdowns, opens the popover, and saves preset selection.
+    swatch.dispatch("click");
+    assert.equal(dropdown.classList.contains("zao-open"), false);
+    assert.equal(dropdownBtn.getAttribute("aria-expanded"), "false");
+
+    const pop = doc.querySelector(".zao-color-popover");
+    assert.ok(pop);
+    const bluePreset = PRESET_COLORS.find((p) => p.name === "blue");
+    const blueDot = pop.querySelectorAll(".zao-preset").find((d) => d.title === "blue");
+    blueDot.dispatch("click");
+
+    assert.equal(prefs.getStringPref(PROGRESS_COLOR_PREF, ""), bluePreset.hex);
+    assert.equal(swatch.style.background, bluePreset.hex);
+    assert.equal(swatch.title, `Color: ${bluePreset.hex}`);
+
+    // Typing a valid hex and pressing Enter persists, updates the swatch, and closes popover.
+    const hexInput = pop.querySelector("input");
+    hexInput.value = "  #ff00aa  ";
+    hexInput.dispatch("keydown", { key: "Enter" });
     assert.equal(prefs.getStringPref(PROGRESS_COLOR_PREF, ""), "#ff00aa");
-    const enterEvt = input.dispatch("keydown", { key: "Enter" });
-    assert.equal(enterEvt.defaultPrevented, true);
-    assert.equal(input.value, "#ff00aa");
     assert.equal(swatch.style.background, "#ff00aa");
-
-    // Invalid input sets aria-invalid and reverts to stored hex on blur.
-    input.focus();
-    input.value = "bad-color";
-    input.dispatch("input");
-    assert.equal(input.getAttribute(ARIA_INVALID_ATTR), "true");
-    input.dispatch("blur");
-    assert.equal(input.value, "#ff00aa");
-    assert.equal(input.getAttribute(ARIA_INVALID_ATTR), null);
-    assert.equal(prefs.getStringPref(PROGRESS_COLOR_PREF, ""), "#ff00aa");
+    assert.equal(swatch.title, "Color: #ff00aa");
+    assert.equal(doc.querySelector(".zao-color-popover"), null);
   });
 });
