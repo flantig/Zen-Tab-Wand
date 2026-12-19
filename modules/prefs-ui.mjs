@@ -6,6 +6,12 @@
 import { CONFIG, LOG, DEFAULT_RULES, BUILD_VERSION, h } from "./config.mjs";
 import { readRulesPref, writeRulesPref, getAIEngine } from "./rules.mjs";
 import {
+  applyAIEngineFieldVisibility,
+  DEFAULT_AI_NEW_GROUP_BEHAVIOR,
+  getAllowedNewGroupOptions,
+  getEffectiveNewGroupBehavior,
+} from "./ai-engine-fields.mjs";
+import {
   buildRulesEditor,
   buildSkipDomainsEditor,
   buildCustomIconsEditor,
@@ -199,7 +205,7 @@ const DROPDOWN_CONFIGS = {
     ],
   },
   [CONFIG.AI_NEW_GROUP_BEHAVIOR_PREF]: {
-    defaultValue: "auto-add",
+    defaultValue: DEFAULT_AI_NEW_GROUP_BEHAVIOR,
     options: [
       ["auto-add", "Preview + Save Rule — Review first; kept groups become saved rules"],
       ["transient", "Group Once — Create groups now; do not save rules"],
@@ -243,20 +249,6 @@ const alignSettingRows = (dialog) => {
       }
     }
   }
-};
-
-const setupAIEngineChangeFallback = (dialog) => {
-  const row = findPrefRow(dialog, CONFIG.AI_ENGINE_PREF);
-  if (!row || row._zaoAIEngineFallback) return;
-  row._zaoAIEngineFallback = true;
-  const refresh = () => {
-    setTimeout(() => updateConditionalFields(dialog), 0);
-    setTimeout(() => updateConditionalFields(dialog), 100);
-  };
-  row.addEventListener("change", refresh);
-  row.addEventListener("input", refresh);
-  row.addEventListener("command", refresh);
-  row.addEventListener("click", refresh);
 };
 
 const shortOptionLabel = (label) =>
@@ -382,13 +374,22 @@ const updateCustomDropdownMenuWidth = (wrap) => {
   wrap.style.setProperty("--zao-dropdown-menu-ch", String(Math.min(longest, 92)));
 };
 
-const syncCustomDropdown = (dialog, prefName) => {
+/**
+ * Sync the custom dropdown button and option states from `Services.prefs`.
+ * When syncing `AI_NEW_GROUP_BEHAVIOR_PREF`, coerces the displayed choice via
+ * `getEffectiveNewGroupBehavior` using `engine` (or `getAIEngine()`) without
+ * mutating the stored pref value.
+ */
+const syncCustomDropdown = (dialog, prefName, engine) => {
   const row = findPrefRow(dialog, prefName);
   const wrap = row?.querySelector(".zao-custom-dropdown");
   const config = dropdownConfig(prefName);
   if (!row || !wrap || !config) return;
 
-  const value = readStringPref(prefName, config.defaultValue);
+  const rawValue = readStringPref(prefName, config.defaultValue);
+  const value = prefName === CONFIG.AI_NEW_GROUP_BEHAVIOR_PREF
+    ? getEffectiveNewGroupBehavior(engine ?? getAIEngine(), rawValue)
+    : rawValue;
   const selected = selectedDropdownOption(config, value);
   const button = wrap.querySelector(".zao-custom-dropdown-button");
   const label = selected?.[1] || "";
@@ -432,15 +433,10 @@ const installCustomDropdown = (dialog, prefName) => {
     item.setAttribute("role", "option");
     item.addEventListener("click", (e) => {
       e.stopPropagation();
-      const prevValue = readStringPref(prefName, config.defaultValue);
       writeStringPref(prefName, value);
       closeCustomDropdowns(dialog);
       syncCustomDropdown(dialog, prefName);
-      // Changing AI_ENGINE_PREF synchronously triggers enginePrefObserver ->
-      // updateConditionalFields(dialog); avoid a redundant second pass.
-      if (prefName !== CONFIG.AI_ENGINE_PREF || prevValue === value) {
-        updateConditionalFields(dialog);
-      }
+      updateConditionalFields(dialog);
       if (prefName === CONFIG.AI_ENGINE_PREF && (value === "local" || value === "ollama")) {
         scrollRevealedAIFieldsIntoView(dialog);
       }
@@ -503,81 +499,37 @@ const installCustomDropdowns = (dialog) => {
   for (const prefName of DROPDOWN_PREFS) installCustomDropdown(dialog, prefName);
 };
 
-const normalizeAIEngineValue = (value) => {
-  const v = String(value || "").toLocaleLowerCase();
-  if (v === "") return "";
-  if (v === "off") return "off";
-  if (v === "local") return "local";
-  if (v === "ollama") return "ollama";
-  const hasLocal = v.includes("local");
-  const hasOllama = v.includes("ollama");
-  if (hasLocal && !hasOllama) return "local";
-  if (hasOllama && !hasLocal) return "ollama";
-  if (v === "none") return "off";
-  return "";
-};
-
-const readSelectedAIEngineFromDialog = (dialog) => {
-  const row = findPrefRow(dialog, CONFIG.AI_ENGINE_PREF);
-  if (!row) return "";
-
-  const customValue = normalizeAIEngineValue(row.querySelector(".zao-custom-dropdown-button")?.dataset.value);
-  if (customValue) return customValue;
-
-  for (const control of row.querySelectorAll("select, menulist, button, input")) {
-    const value = normalizeAIEngineValue(control.value || control.getAttribute?.("value"));
-    if (value) return value;
-    const label = normalizeAIEngineValue(control.label || control.getAttribute?.("label"));
-    if (label) return label;
-    const text = normalizeAIEngineValue(control.textContent);
-    if (text) return text;
-  }
-
-  const selected = row.querySelector(
-    "option:checked, [selected], [aria-selected='true'], [data-selected='true']"
-  );
-  const selectedValue = normalizeAIEngineValue(
-    selected?.getAttribute?.("value") ||
-    selected?.getAttribute?.("data-value") ||
-    selected?.textContent
-  );
-  if (selectedValue) return selectedValue;
-
-  return "";
-};
-
-const AI_NEW_GROUP_OPTIONS = {
-  local: new Set(["auto-add", "transient", "fresh-categories"]),
-  ollama: new Set(["auto-add", "transient", "prompt", "fresh-categories", "identify-only"]),
-};
-
 const optionValue = (option) =>
   option?.value || option?.getAttribute?.("value") || option?.getAttribute?.("data-value") || "";
 
+/**
+ * Hide and disable disallowed native and custom new-group options for `engine`,
+ * and sync native `<select>`/`<menulist>` DOM values to the effective behavior.
+ * Non-destructive: never mutates `Services.prefs`; custom dropdown syncing is
+ * handled separately by `updateConditionalFields`.
+ */
 const setNewGroupOptionsForEngine = (dialog, engine) => {
   const row = findPrefRow(dialog, CONFIG.AI_NEW_GROUP_BEHAVIOR_PREF);
   if (!row) return;
-  const allowed = AI_NEW_GROUP_OPTIONS[engine];
+  const allowed = getAllowedNewGroupOptions(engine);
   if (!allowed) return;
 
-  try {
-    const stored = Services.prefs.getStringPref(CONFIG.AI_NEW_GROUP_BEHAVIOR_PREF, "auto-add");
-    if (!allowed.has(stored)) Services.prefs.setStringPref(CONFIG.AI_NEW_GROUP_BEHAVIOR_PREF, "auto-add");
-  } catch {}
+  const effective = getEffectiveNewGroupBehavior(
+    engine,
+    readStringPref(CONFIG.AI_NEW_GROUP_BEHAVIOR_PREF, DEFAULT_AI_NEW_GROUP_BEHAVIOR),
+  );
 
   for (const option of row.querySelectorAll("option, menuitem")) {
     const value = optionValue(option);
-    const hidden = value && !allowed.has(value);
+    const hidden = Boolean(value && !allowed.has(value));
     option.hidden = hidden;
     option.disabled = hidden;
     option.setAttribute("aria-hidden", hidden ? "true" : "false");
   }
 
   for (const control of row.querySelectorAll("select, menulist")) {
-    const value = optionValue(control);
-    if (value && !allowed.has(value)) {
-      control.value = "auto-add";
-      try { Services.prefs.setStringPref(CONFIG.AI_NEW_GROUP_BEHAVIOR_PREF, "auto-add"); } catch {}
+    if (control.value !== effective) {
+      control.value = effective;
     }
   }
 
@@ -589,32 +541,22 @@ const setNewGroupOptionsForEngine = (dialog, engine) => {
       item.disabled = hidden;
       item.setAttribute("aria-hidden", hidden ? "true" : "false");
     }
-    updateCustomDropdownMenuWidth(custom);
-    syncCustomDropdown(dialog, CONFIG.AI_NEW_GROUP_BEHAVIOR_PREF);
   }
 };
 
-const updateConditionalFields = (dialog) => {
-  // Prefer the visible control because Sine may update the UI before the pref
-  // observer sees the committed value. Fall back to the stored pref on reopen.
-  const uiEngine = readSelectedAIEngineFromDialog(dialog);
-  const prefEngine = getAIEngine();
-  const engine = uiEngine || prefEngine;
-  const isLocalOrOllama = engine === "local" || engine === "ollama";
+/**
+ * Recompute conditional AI row visibility, allowed new-group options, custom
+ * dropdown labels/selections, and row alignment using `getAIEngine()` as the
+ * single source of truth. Never mutates stored user prefs.
+ */
+export const updateConditionalFields = (dialog) => {
+  const engine = getAIEngine();
 
-  const setHidden = (row, hidden) => {
-    if (!row) return;
-    row.classList.toggle("zao-pref-hidden", hidden);
-  };
-
-  // Ollama: shows BOTH the existing-behavior and new-group-behavior rows
-  //   (they govern different parts of the unified classifier).
-  // Local: ONE row only — new-group-behavior.
-  //   Existing-behavior is hidden because Local unifies both decisions into
-  //   the single dropdown (auto-add = grow rules; transient = don't; fresh =
-  //   re-cluster ignoring rules entirely).
+  // Ollama shows both existing-behavior and new-group-behavior rows.
+  // Local hides existing-behavior because it unifies both decisions into the
+  // single new-group-behavior dropdown, and is the only engine that reads
+  // localBatchSize.
   const rows = {
-    engine: findPrefRow(dialog, CONFIG.AI_ENGINE_PREF),
     titleLearning: findPrefRow(dialog, CONFIG.AI_TITLE_LEARNING_PREF),
     existingBehavior: findPrefRow(dialog, CONFIG.AI_EXISTING_BEHAVIOR_PREF),
     newGroupBehavior: findPrefRow(dialog, CONFIG.AI_NEW_GROUP_BEHAVIOR_PREF),
@@ -624,15 +566,11 @@ const updateConditionalFields = (dialog) => {
     localBatchSize: findPrefRow(dialog, CONFIG.AI_LOCAL_BATCH_SIZE_PREF),
   };
 
-  setHidden(rows.existingBehavior, engine !== "ollama");
-  setHidden(rows.titleLearning, engine !== "ollama");
-  setHidden(rows.newGroupBehavior, !isLocalOrOllama);
-  setHidden(rows.ollamaHost,        engine !== "ollama");
-  setHidden(rows.ollamaModel,       engine !== "ollama");
-  setHidden(rows.ollamaWarmup,      engine !== "ollama");
-  setHidden(rows.localBatchSize,    !isLocalOrOllama);
+  applyAIEngineFieldVisibility(rows, engine);
   setNewGroupOptionsForEngine(dialog, engine);
-  for (const prefName of DROPDOWN_PREFS) syncCustomDropdown(dialog, prefName);
+  for (const prefName of DROPDOWN_PREFS) {
+    syncCustomDropdown(dialog, prefName, engine);
+  }
   alignSettingRows(dialog);
 };
 
@@ -915,7 +853,6 @@ const performInject = (dialog) => {
   installCustomDropdowns(dialog);
   setupEnginePrefObserver();
   updateConditionalFields(dialog);
-  setupAIEngineChangeFallback(dialog);
   console.log(`${LOG} injected rules + skip + backup sections into Sine settings dialog`);
 };
 
