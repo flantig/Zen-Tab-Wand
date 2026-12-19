@@ -129,6 +129,12 @@ const normalizeProgressState = (state) => {
 };
 
 /**
+ * Look up the wand toolbar button inside a workspace element, or null if absent.
+ */
+export const getWorkspaceWandButton = (workspaceEl) =>
+  workspaceEl?.querySelector?.(BUTTON_SELECTOR) || null;
+
+/**
  * Update the wand button and its separator with active or idle progress state
  * scoped to `workspaceEl`. Normalizes `workspaceEl` to its enclosing
  * `zen-workspace` element so parent and inner-section callers share one WeakMap
@@ -138,7 +144,7 @@ export const setWandProgressState = (workspaceEl, state) => {
   if (!workspaceEl) return;
 
   const ownerEl = workspaceEl.closest?.("zen-workspace") || workspaceEl;
-  const btn = workspaceEl.querySelector?.(BUTTON_SELECTOR) || null;
+  const btn = getWorkspaceWandButton(workspaceEl);
   const sep = btn
     ? btn.closest?.(SEPARATOR_SELECTOR) || null
     : workspaceEl.querySelector?.(SEPARATOR_SELECTOR) || null;

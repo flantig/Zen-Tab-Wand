@@ -38,7 +38,7 @@ If I have no groups and a lot of tabs, I'll run the ai model to create a good ap
 
 In Zen → Sine → Marketplace, search for "Zen Tab Wand" and install. Or sideload by dropping the source into your Sine mods folder.
 
-After install, a wand icon appears in your toolbar's workspace separator. Left-click the icon to sort.
+After install, a wand icon appears in your toolbar's workspace separator. Left-click the icon to sort; click it again during an active AI run to cancel.
 
 ![Wand button in the toolbar](docs/images/wand-button.png)
 
@@ -175,6 +175,8 @@ In Ollama **Preview + Save Rule** (new group) and **Move + Save Domain** (existi
 - **Strict rule enforcement** — when on, tabs sitting inside a group without any currently matching rule get ejected to the top on every wand click. It uses the active Rule matching priority, so title-only mode enforces title matches instead of domain matches. Off by default.
 - **Follow Group Rules order** — when on (default), clicking the wand arranges rule-matched groups top-to-bottom beneath ungrouped tabs to match your Group Rules table, and arranges tabs inside each group to match that rule's chips (ties keep relative order; unmatched tabs sit at the bottom). Turn off to keep manual group and tab positions while still grouping tabs.
 - **Gradient style** — choose how two-color group gradients are drawn. Left to right is the default.
+- **Progress indicator style:** choose how active AI runs animate on the workspace separator: **Accent Shimmer fill**, **Solid separator line fill**, or **White stop square with progress ring**. Accent Shimmer and Solid fill include an inline color picker swatch beside the dropdown; the ring style follows each workspace's foreground color automatically. Clicking the wand again while a run is active cancels it (after a brief 400ms double-click guard).
+- **Undo last organize:** layout-only per-workspace undo restores tab order, groups, collapsed state, and group styling from before the last wand click without reverting saved rules or skip-domain edits. Trigger it via **Undo last organize** in the tab or wand right-click menu, or press `Ctrl+Alt+Z` (`Cmd+Option+Z` on macOS) when focus is outside web content and text fields.
 - **Minimal style** — strips the colored backgrounds and gradients from groups for a flatter look. Rule icons stay visible.
 - **Keep Ollama model warm** — preloads the model at browser startup and keeps it in VRAM between clicks. Faster, but uses VRAM continuously.
 - **AI title learning:** Ollama-only. Simple proposes chips from tab titles; Complex also proposes chips from local page metadata. Reviewed title chips can be added to existing or new title-only rules during modal-confirmed rule growth.
@@ -186,6 +188,7 @@ In Ollama **Preview + Save Rule** (new group) and **Move + Save Domain** (existi
 
 - **On a tab** — `Add "host" to Rule…` opens a submenu listing every current rule plus a **Skip** entry. Rules already containing the hostname show a checkmark and are disabled.
 - **On a tab-group header** — `Dissolve group` removes the group container and leaves its tabs in place at the top of the workspace. Useful when an AI-invented group missed the mark.
+- **On a tab or the wand button:** `Undo last organize` reverts the active workspace's tab and group layout from the most recent wand run (also available via `Ctrl+Alt+Z` / `Cmd+Option+Z`).
 
 ## Backup & Restore
 

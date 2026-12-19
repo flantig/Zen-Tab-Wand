@@ -24,7 +24,11 @@ export { settleTabList };
 import { runPass1, applyPass1, matchesDomain } from "./pass1.mjs";
 import { runPass2, runPass2Fresh, applyPass2, PROGRESS_PHASE } from "./ai.mjs";
 import { checkOllamaReady, reportOllamaError, normalizeOllamaHost, runPass2Ollama, runPass2OllamaFresh, classifyExistingGroupsBatch, proposeTitleTermPatches } from "./ollama.mjs";
-import { setWandProgressState } from "./browser-ui.mjs";
+import { getWorkspaceWandButton, setWandProgressState } from "./browser-ui.mjs";
+import {
+  DEFAULT_AI_EXISTING_BEHAVIOR,
+  DEFAULT_AI_NEW_GROUP_BEHAVIOR,
+} from "./ai-engine-fields.mjs";
 import { showPreviewModal } from "./preview-modal.mjs";
 import { showToast } from "./ui-toast.mjs";
 
@@ -58,8 +62,7 @@ export const resetActiveRunForTests = () => {
 console.log(`${LOG} click-handler.mjs loaded — v${BUILD_VERSION}`);
 
 const getTidyButton = (workspaceId) =>
-  // dupe:allow selector referencing CONFIG.BUTTON_ID (browser-ui.mjs owned by parallel PR)
-  getWorkspaceElement(workspaceId)?.querySelector?.(`#${CONFIG.BUTTON_ID}`) || null;
+  getWorkspaceWandButton(getWorkspaceElement(workspaceId));
 
 const filterPlanForLiveTabs = (plan, workspaceId) => ({
   ...plan,
@@ -474,7 +477,7 @@ export const handleOrganizeClick = async (options = {}) => {
         !isIdentifyOnly &&
         !isFreshMode &&
         newGroupBehavior !== "prompt" &&
-        (existingBehaviorForTitle === "always-add" || newGroupBehavior === "auto-add");
+        (existingBehaviorForTitle === DEFAULT_AI_EXISTING_BEHAVIOR || newGroupBehavior === DEFAULT_AI_NEW_GROUP_BEHAVIOR);
       const titleAuditGroups = titleLearningWanted ? buildTitleAuditGroups(tabs, rules) : [];
 
       // 7. Pass 2 (AI). Fresh-like modes run even when unmatched is empty — they
@@ -628,11 +631,10 @@ export const handleOrganizeClick = async (options = {}) => {
             } else if (!isFreshMode && newGroupBehavior !== "prompt") {
               const existingBehavior = getAIExistingBehavior();
               const flags = [];
-              // dupe:allow shared existing-behavior pref value (rules.mjs owned by parallel PR)
-              if (aiEngine === "ollama" && existingBehavior === "always-add") {
+              if (aiEngine === "ollama" && existingBehavior === DEFAULT_AI_EXISTING_BEHAVIOR) {
                 flags.push("Move + Save Domain");
               }
-              if (newGroupBehavior === "auto-add" && (aiEngine === "ollama" || pass2.newGroups.length > 0)) {
+              if (newGroupBehavior === DEFAULT_AI_NEW_GROUP_BEHAVIOR && (aiEngine === "ollama" || pass2.newGroups.length > 0)) {
                 flags.push("Preview + Save Rule");
               }
               if (flags.length > 0) {

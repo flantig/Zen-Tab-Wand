@@ -17,7 +17,9 @@ import {
   isValidProgressStyle,
 } from "./config.mjs";
 import {
+  DEFAULT_AI_EXISTING_BEHAVIOR,
   DEFAULT_AI_NEW_GROUP_BEHAVIOR,
+  TRANSIENT_AI_BEHAVIOR,
   getEffectiveNewGroupBehavior,
 } from "./ai-engine-fields.mjs";
 
@@ -389,11 +391,13 @@ export const getLocalAIBatchSize = () => {
 export const getAIExistingBehavior = () => {
   try {
     if (getAIEngine() === "local") {
-      return getAINewGroupBehavior() === "auto-add" ? "always-add" : "transient";
+      return getAINewGroupBehavior() === DEFAULT_AI_NEW_GROUP_BEHAVIOR
+        ? DEFAULT_AI_EXISTING_BEHAVIOR
+        : TRANSIENT_AI_BEHAVIOR;
     }
-    return Services.prefs.getStringPref(CONFIG.AI_EXISTING_BEHAVIOR_PREF, "always-add");
+    return Services.prefs.getStringPref(CONFIG.AI_EXISTING_BEHAVIOR_PREF, DEFAULT_AI_EXISTING_BEHAVIOR);
   } catch {
-    return "always-add";
+    return DEFAULT_AI_EXISTING_BEHAVIOR;
   }
 };
 

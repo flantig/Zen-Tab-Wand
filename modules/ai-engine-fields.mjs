@@ -2,14 +2,15 @@
 // Zero imports and zero DOM/Firefox globals so both runtime modules and Node
 // tests share a single source of truth for engine-conditional UI state.
 
-// dupe:allow canonical default constant; ai.mjs and click-handler.mjs stay untouched in this PR
+export const DEFAULT_AI_EXISTING_BEHAVIOR = "always-add";
 export const DEFAULT_AI_NEW_GROUP_BEHAVIOR = "auto-add";
+export const TRANSIENT_AI_BEHAVIOR = "transient";
 
 export const AI_NEW_GROUP_OPTIONS = {
-  local: new Set([DEFAULT_AI_NEW_GROUP_BEHAVIOR, "transient", "fresh-categories"]),
+  local: new Set([DEFAULT_AI_NEW_GROUP_BEHAVIOR, TRANSIENT_AI_BEHAVIOR, "fresh-categories"]),
   ollama: new Set([
     DEFAULT_AI_NEW_GROUP_BEHAVIOR,
-    "transient",
+    TRANSIENT_AI_BEHAVIOR,
     "prompt",
     "fresh-categories",
     "identify-only",

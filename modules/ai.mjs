@@ -15,6 +15,10 @@ import {
   getAINewGroupBehavior,
   getLocalAIBatchSize,
 } from "./rules.mjs";
+import {
+  DEFAULT_AI_EXISTING_BEHAVIOR,
+  DEFAULT_AI_NEW_GROUP_BEHAVIOR,
+} from "./ai-engine-fields.mjs";
 import { getTabTitle, isEligibleTabElement, isTabStillEligible } from "./tabs.mjs";
 import { extractTabSnippets, selectHostnameRepresentatives } from "./page-meta.mjs";
 import {
@@ -1067,8 +1071,7 @@ export const applyPass2 = (pass2Result, workspaceId, rules) => {
   let newGroupsCreated = 0;
   let newRulesCreated = 0;
   const rulePatches = Array.isArray(pass2Result.rulePatches) ? pass2Result.rulePatches : [];
-  // dupe:allow shared new-group-behavior pref value (rules.mjs owned by parallel PR)
-  const isAutoAdd = newGroupBehavior === "auto-add";
+  const isAutoAdd = newGroupBehavior === DEFAULT_AI_NEW_GROUP_BEHAVIOR;
   const domainAdditions = [];
   const newRuleAdditions = [];
 
@@ -1097,8 +1100,7 @@ export const applyPass2 = (pass2Result, workspaceId, rules) => {
         gBrowser.moveTabToExistingGroup(tab, groupEl);
         movedToExisting++;
       }
-      // dupe:allow shared existing-behavior pref value (rules.mjs owned by parallel PR)
-      if (existingBehavior === "always-add" && a.tabInfo?.hostname) {
+      if (existingBehavior === DEFAULT_AI_EXISTING_BEHAVIOR && a.tabInfo?.hostname) {
         domainAdditions.push({ groupName: a.groupName, hostname: a.tabInfo.hostname });
       }
     } catch (e) {

@@ -26,6 +26,7 @@ import {
 } from "./rules.mjs";
 import {
   applyAIEngineFieldVisibility,
+  DEFAULT_AI_EXISTING_BEHAVIOR,
   DEFAULT_AI_NEW_GROUP_BEHAVIOR,
   getAllowedNewGroupOptions,
   getEffectiveNewGroupBehavior,
@@ -231,7 +232,7 @@ const DROPDOWN_CONFIGS = {
     ],
   },
   [CONFIG.AI_EXISTING_BEHAVIOR_PREF]: {
-    defaultValue: "always-add",
+    defaultValue: DEFAULT_AI_EXISTING_BEHAVIOR,
     options: [
       ["always-add", "Move + Save Domain — Move the tab and add its domain to the matched rule"],
       ["transient", "Move Once — Move the tab now; do not update saved rules"],
