@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { CONFIG, PROGRESS_COLOR_PREF, PROGRESS_STYLE_PREF } from "../modules/config.mjs";
 import { findGroupByLabel } from "../modules/groups.mjs";
 import { handleOrganizeClick, getActiveRun, resetActiveRunForTests } from "../modules/click-handler.mjs";
+import { setProgressTimingsForTests, resetProgressTimingsForTests } from "../modules/progress-tracker.mjs";
 import { checkOllamaReady, ollamaGenerateJson, reportOllamaError } from "../modules/ollama-transport.mjs";
 import { runPass2Ollama, runPass2OllamaFresh } from "../modules/ollama.mjs";
 import { embedBatch, runPass2, runPass2Fresh, PROGRESS_PHASE, resetEnginesForTests } from "../modules/ai.mjs";
@@ -101,6 +102,7 @@ const SKIP_ONLY_PREFS = Object.freeze({
 });
 
 const setupClickEnv = (t, extraPrefs = {}) => {
+  setProgressTimingsForTests({ pass1RapidFillMs: 0, completionDwellMs: 0 });
   const env = createFakeZenEnv({ workspaces: ["ws-a", "ws-b"], activeWorkspace: "ws-a" });
   const restoreEnv = env.install();
   const { prefs, restore: restoreServices } = installMockServices({
@@ -112,6 +114,7 @@ const setupClickEnv = (t, extraPrefs = {}) => {
   const prevFetch = globalThis.fetch;
   t.after(() => {
     resetActiveRunForTests();
+    resetProgressTimingsForTests();
     globalThis.fetch = prevFetch;
     restoreServices();
     restoreEnv();
@@ -344,12 +347,11 @@ describe("single-flight guard, double-click grace, and live progress wiring", ()
     const runPromise = handleOrganizeClick({ now: () => 1000 });
     await genStarted.promise;
 
-    // Progress state is active on Workspace A only with indeterminate Ollama tooltip.
+    // Progress state is active on Workspace A only with determinate monotonic fill.
     assert.equal(btnA.getAttribute("data-zao-progress-style"), "solid");
-    assert.equal(btnA.getAttribute("data-zao-progress-state"), "indeterminate");
+    assert.equal(btnA.getAttribute("data-zao-progress-state"), "determinate");
     assert.equal(sepA.getAttribute("data-zao-progress-style"), "solid");
-    assert.equal(btnA.style.getPropertyValue("--zao-progress-pct"), "0%");
-    assert.equal(btnA.style.getPropertyValue("--zao-progress-ratio"), "0");
+    assert.ok(Number(btnA.style.getPropertyValue("--zao-progress-ratio")) > 0.33);
     assert.match(btnA.getAttribute("tooltiptext"), /Ollama.*click to cancel/i);
     assertIdleWand(btnB, null, { initialized: false });
 
@@ -569,7 +571,7 @@ describe("single-flight guard, double-click grace, and live progress wiring", ()
     const btnA = env.getWandButton("ws-a");
 
     const tooltips = [];
-    observeWandTooltips(btnA, "indeterminate", (tip) => tooltips.push(tip));
+    observeWandTooltips(btnA, "determinate", (tip) => tooltips.push(tip));
 
     globalThis.fetch = makeTwoStepOllamaFetch(
       { 0: "Cooking", 1: "Recipes" },
@@ -577,7 +579,7 @@ describe("single-flight guard, double-click grace, and live progress wiring", ()
     );
 
     await handleOrganizeClick({ now: () => 2000 });
-    assert.ok(tooltips.some((tip) => tip === "Merging similar categories with Ollama... click to cancel"));
+    assert.ok(tooltips.some((tip) => tip === "Merging similar categories with Ollama... - click to cancel"));
     assertIdleWand(btnA);
   });
 });
@@ -706,10 +708,14 @@ describe("local AI cancellation and determinate progress", () => {
       });
     });
     await handleOrganizeClick({ now: () => 5000 });
-    assert.ok(observedRatios.length > 0);
-    assert.equal(observedRatios[0].pct, "100%");
-    assert.equal(observedRatios[0].ratio, "1");
+    assert.ok(observedRatios.length >= 2);
+    assert.equal(observedRatios[0].pct, "0%");
     assert.match(observedRatios[0].tooltip, /click to cancel/i);
+    assert.equal(observedRatios[observedRatios.length - 1].pct, "100%");
+    assert.equal(observedRatios[observedRatios.length - 1].ratio, "1");
+    for (let i = 1; i < observedRatios.length; i++) {
+      assert.ok(Number(observedRatios[i].ratio) >= Number(observedRatios[i - 1].ratio));
+    }
     assertIdleWand(btnA, sepA);
     assert.deepEqual(toasts, []);
   });
@@ -746,15 +752,22 @@ describe("local AI cancellation and determinate progress", () => {
       indeterminate: false,
       completed: 2,
       total: 4,
+      stage: "unmatched",
+      tabsCompleted: 2,
+      tabsTotal: 2,
     });
     assert.deepEqual(embeddingEvents[1], {
       phase: PROGRESS_PHASE.EMBEDDING,
       indeterminate: false,
       completed: 4,
       total: 4,
+      stage: "existing-groups",
+      tabsCompleted: 2,
+      tabsTotal: 2,
     });
 
-    // Verify ratios never decrease across the full handleOrganizeClick run too.
+    // Verify ratios never decrease across the full handleOrganizeClick run and
+    // existing-group reference embeddings never inflate the displayed tab count.
     const btnA = env.getWandButton("ws-a");
     const observed = [];
     observeWandTooltips(btnA, "determinate", (tooltip) => {
@@ -765,12 +778,16 @@ describe("local AI cancellation and determinate progress", () => {
     });
 
     await handleOrganizeClick({ now: () => 6000 });
-    assert.ok(observed.length >= 2);
+    assert.ok(observed.length >= 3);
     for (let i = 1; i < observed.length; i++) {
       assert.ok(observed[i].ratio >= observed[i - 1].ratio);
     }
-    assert.match(observed[0].tooltip, /Classifying 4 tabs \(50%\) - click to cancel/);
-    assert.match(observed[1].tooltip, /Classifying 4 tabs \(100%\) - click to cancel/);
+    assert.ok(observed.some((entry) => entry.tooltip === "Sorting 2 / 4 tabs - click to cancel"));
+    assert.ok(observed.some((entry) => entry.tooltip === "Sorting 4 / 4 tabs - click to cancel"));
+    assert.equal(observed.some((entry) => /\b6 tabs\b/.test(entry.tooltip)), false);
+    assert.equal(observed.some((entry) => /\(\d+%\)/.test(entry.tooltip)), false);
+    assert.equal(observed[observed.length - 1].ratio, 1);
+    assert.equal(observed[observed.length - 1].tooltip, "Sorted 4 / 4 tabs");
     assertIdleWand(btnA);
     assert.deepEqual(toasts, []);
   });

@@ -30,6 +30,7 @@ import {
   findSafeInsertAnchor,
 } from "./groups.mjs";
 import { showToast } from "./ui-toast.mjs";
+import { PROGRESS_PHASE, PROGRESS_STAGE, emitProgress } from "./progress-tracker.mjs";
 // Math/naming primitives live in dedupe.mjs — a standalone leaf both this file
 // and ollama.mjs depend on, avoiding a circular import. See docs/module-dedupe.md.
 import {
@@ -41,6 +42,8 @@ import {
   resolveNameCollisions,
   mergeSimilarClusters,
 } from "./dedupe.mjs";
+
+export { PROGRESS_PHASE, emitProgress };
 
 // ─── Engine loaders (lazy + cached for the lifetime of the window) ───────────
 //
@@ -145,24 +148,36 @@ const embed = async (input) => {
   }
 };
 
-export const PROGRESS_PHASE = {
-  METADATA: "metadata",
-  OLLAMA: "ollama",
-  MODEL_LOAD: "model-load",
-  EMBEDDING: "embedding",
-  NAMING: "naming",
+// Map completed hostname-representative counts to cumulative real tab counts
+// so chunked and fresh Local AI embedding progress reflects real tab weights.
+const buildHostnameProgressMapper = (reps, allTabs) => {
+  const countByHost = new Map();
+  for (const tab of allTabs) {
+    if (!tab?.hostname) continue;
+    countByHost.set(tab.hostname, (countByHost.get(tab.hostname) || 0) + 1);
+  }
+  const prefix = [0];
+  for (const rep of reps) {
+    const prev = prefix[prefix.length - 1];
+    prefix.push(prev + (countByHost.get(rep?.hostname) || 0));
+  }
+  return (completedReps) => {
+    const idx = Math.max(0, Math.min(reps.length, Math.floor(Number(completedReps) || 0)));
+    return idx >= reps.length ? allTabs.length : prefix[idx];
+  };
 };
 
-/**
- * Safely invoke an optional progress callback so listener errors never abort
- * tab classification or hide real pipeline failures.
- */
-export const emitProgress = (onProgress, payload) => {
-  try {
-    onProgress?.(payload);
-  } catch {
-    // Ignore progress callback failures so sorting continues cleanly.
-  }
+// Wrap an onProgress callback so EMBEDDING events carry additive real-tab
+// counts and stage metadata without altering raw embedBatch payloads.
+const wrapEmbeddingProgress = (onProgress, enrich) => {
+  if (!onProgress) return undefined;
+  return (ev) => {
+    if (ev?.phase === PROGRESS_PHASE.EMBEDDING) {
+      emitProgress(onProgress, { ...ev, ...enrich(ev) });
+      return;
+    }
+    emitProgress(onProgress, ev);
+  };
 };
 
 // Embed an array of {title, hostname} inputs in chunks. `opts.yieldBetween` inserts
@@ -375,7 +390,7 @@ const nameClusterWithTopic = async (members, opts = {}) => {
       emitProgress(onProgress, {
         phase: PROGRESS_PHASE.MODEL_LOAD,
         indeterminate: true,
-        message: "Loading local AI model...",
+        message: "Loading topic naming model...",
       });
     }
     const engine = await loadTopicEngine();
@@ -469,9 +484,22 @@ export const runPass2 = async (unmatched, rules, workspaceId, runContext = {}) =
       progressTotal = unmatchedInputCount + existingWork.totalInputs;
       console.log(`${LOG} AI: large workspace (${unmatched.length} > ${CONFIG.AI_LOCAL_CHUNK_THRESHOLD}) - chunking on, deduped to ${reps.length} unique hostname(s), batchSize=${batchSize}`);
 
+      const mapRepToTabs = buildHostnameProgressMapper(reps, unmatched);
+      const unmatchedProgress = wrapEmbeddingProgress(onProgress, (ev) => ({
+        stage: PROGRESS_STAGE.UNMATCHED,
+        tabsCompleted: mapRepToTabs(ev.completed),
+        tabsTotal: unmatched.length,
+      }));
       const repEmbeddings = await embedBatch(
         reps.map((t) => ({ title: t.title, hostname: t.hostname })),
-        { batchSize, yieldBetween: true, signal, onProgress, progressOffset: 0, progressTotal },
+        {
+          batchSize,
+          yieldBetween: true,
+          signal,
+          onProgress: unmatchedProgress,
+          progressOffset: 0,
+          progressTotal,
+        },
       );
       if (signal?.aborted) return { ...empty, aborted: true };
       const hostToEmb = new Map();
@@ -482,9 +510,20 @@ export const runPass2 = async (unmatched, rules, workspaceId, runContext = {}) =
     } else {
       unmatchedInputCount = unmatched.length;
       progressTotal = unmatchedInputCount + existingWork.totalInputs;
+      const unmatchedProgress = wrapEmbeddingProgress(onProgress, (ev) => ({
+        stage: PROGRESS_STAGE.UNMATCHED,
+        tabsCompleted: Math.min(unmatched.length, Math.max(0, Math.floor(Number(ev.completed) || 0))),
+        tabsTotal: unmatched.length,
+      }));
       const tabEmbeddings = await embedBatch(
         unmatched.map((t) => ({ title: t.title, hostname: t.hostname })),
-        { batchSize, signal, onProgress, progressOffset: 0, progressTotal },
+        {
+          batchSize,
+          signal,
+          onProgress: unmatchedProgress,
+          progressOffset: 0,
+          progressTotal,
+        },
       );
       if (signal?.aborted) return { ...empty, aborted: true };
       getEmbeddingForTab = (_tabInfo, idx) => tabEmbeddings[idx];
@@ -498,11 +537,16 @@ export const runPass2 = async (unmatched, rules, workspaceId, runContext = {}) =
 
   // 2. Collect per-tab embeddings for existing rule-matched groups (excludes the
   //    unmatched tabs themselves - see computeExistingGroupTabEmbeddings).
+  const existingProgress = wrapEmbeddingProgress(onProgress, () => ({
+    stage: PROGRESS_STAGE.EXISTING_GROUPS,
+    tabsCompleted: unmatched.length,
+    tabsTotal: unmatched.length,
+  }));
   const groupTabEmbeddings = await computeExistingGroupTabEmbeddings(workspaceId, rules, excludeSet, {
     batchSize: useChunking ? batchSize : undefined,
     yieldBetween: useChunking,
     signal,
-    onProgress,
+    onProgress: existingProgress,
     precollectedWork: existingWork,
     progressOffset: unmatchedInputCount,
     progressTotal,
@@ -853,11 +897,17 @@ export const runPass2Fresh = async (tabs, runContext = {}) => {
       if (snippets[i]) parts.push(snippets[i]);
       return parts.join(" ").trim() || t.hostname || t.title || "";
     });
+    const mapRepToTabs = buildHostnameProgressMapper(reps, tabs);
+    const freshProgress = wrapEmbeddingProgress(runContext?.onProgress, (ev) => ({
+      stage: PROGRESS_STAGE.UNMATCHED,
+      tabsCompleted: mapRepToTabs(ev.completed),
+      tabsTotal: tabs.length,
+    }));
     const repEmbeddings = await embedBatch(repInputs, {
       batchSize,
       yieldBetween: useChunking,
       signal: runContext?.signal,
-      onProgress: runContext?.onProgress,
+      onProgress: freshProgress,
     });
     if (runContext?.signal?.aborted) return { ...empty, aborted: true };
     hostToEmb = new Map();

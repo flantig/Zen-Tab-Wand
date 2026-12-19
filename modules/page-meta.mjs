@@ -7,6 +7,8 @@
 //   Last resort (only if loaded tab's PageInfo failed and Places missed): tab.description
 //   Tier 3 (uncached fallback): ""
 
+import { PROGRESS_PHASE } from "./progress-tracker.mjs";
+
 export const SNIPPET_MAX_CHARS = 400;
 
 const DEFAULT_CONCURRENCY = 6;
@@ -331,7 +333,7 @@ export const extractTabSnippets = async (tabInfos, options = {}) => {
       }
       completed++;
       try {
-        onProgress?.({ phase: "metadata", completed, total });
+        onProgress?.({ phase: PROGRESS_PHASE.METADATA, completed, total });
       } catch {
         // Ignore progress callback failures so metadata extraction completes cleanly.
       }

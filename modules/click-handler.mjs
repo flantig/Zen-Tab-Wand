@@ -22,7 +22,8 @@ import { captureWorkspaceSnapshot, commitUndoSnapshotIfChanged } from "./undo.mj
 
 export { settleTabList };
 import { runPass1, applyPass1, matchesDomain } from "./pass1.mjs";
-import { runPass2, runPass2Fresh, applyPass2, PROGRESS_PHASE } from "./ai.mjs";
+import { runPass2, runPass2Fresh, applyPass2 } from "./ai.mjs";
+import { createProgressTracker } from "./progress-tracker.mjs";
 import { checkOllamaReady, reportOllamaError, normalizeOllamaHost, runPass2Ollama, runPass2OllamaFresh, classifyExistingGroupsBatch, proposeTitleTermPatches } from "./ollama.mjs";
 import { getWorkspaceWandButton, setWandProgressState } from "./browser-ui.mjs";
 import {
@@ -112,95 +113,22 @@ const wiggleButton = (workspaceId) => {
   }
 };
 
-/**
- * Map a pipeline progress event to a `setWandProgressState` descriptor with a
- * phase-aware tooltip that reminds the user clicking again cancels the run.
- * Ollama inference and model loads remain indeterminate; metadata, embedding,
- * and naming switch to determinate ratios when valid counts are provided.
- */
-const formatProgressUpdate = (event, tabCount = 0) => {
-  const phase = event?.phase || "";
-  const completed = Number(event?.completed);
-  const total = Number(event?.total);
-  const hasRatio =
-    !event?.indeterminate &&
-    Number.isFinite(completed) &&
-    Number.isFinite(total) &&
-    total > 0;
-  const ratio = hasRatio ? Math.min(1, Math.max(0, completed / total)) : 0;
-  const pct = Math.round(ratio * 100);
-  const displayCount = hasRatio ? total : tabCount;
-  const tabLabel = `${displayCount} ${displayCount === 1 ? "tab" : "tabs"}`;
-
-  switch (phase) {
-    case PROGRESS_PHASE.METADATA:
-      return hasRatio
-        ? {
-            active: true,
-            indeterminate: false,
-            ratio,
-            tooltip: `Reading tab metadata (${completed}/${total}) - click to cancel`,
-          }
-        : {
-            active: true,
-            indeterminate: true,
-            tooltip: "Reading tab metadata... click to cancel",
-          };
-    case PROGRESS_PHASE.OLLAMA: {
-      const rawMsg = typeof event?.message === "string" ? event.message.trim() : "";
-      let tooltip = "Classifying tabs with Ollama... click to cancel";
-      if (rawMsg) {
-        if (/click to cancel/i.test(rawMsg)) {
-          tooltip = rawMsg;
-        } else {
-          tooltip = rawMsg.endsWith("...") ? `${rawMsg} click to cancel` : `${rawMsg} - click to cancel`;
-        }
-      }
-      return {
-        active: true,
-        indeterminate: true,
-        tooltip,
-      };
-    }
-    case PROGRESS_PHASE.MODEL_LOAD:
-      return {
-        active: true,
-        indeterminate: true,
-        tooltip: "Loading local AI model... click to cancel",
-      };
-    case PROGRESS_PHASE.NAMING:
-      return hasRatio
-        ? {
-            active: true,
-            indeterminate: false,
-            ratio,
-            tooltip: `Naming groups (${pct}%) - click to cancel`,
-          }
-        : {
-            active: true,
-            indeterminate: true,
-            tooltip: "Naming groups... click to cancel",
-          };
-    case PROGRESS_PHASE.EMBEDDING:
-      return hasRatio
-        ? {
-            active: true,
-            indeterminate: false,
-            ratio,
-            tooltip: `Classifying ${tabLabel} (${pct}%) - click to cancel`,
-          }
-        : {
-            active: true,
-            indeterminate: true,
-            tooltip: `Classifying ${tabLabel}... click to cancel`,
-          };
-    default:
-      return {
-        active: true,
-        indeterminate: true,
-        tooltip: "Organizing tabs... click to cancel",
-      };
-  }
+// Predict whether the current run configuration will pause at the Preview Modal
+// so tooltips use "Classifying" / "Classified" instead of "Sorting" / "Sorted".
+const willRunUsePreviewModal = ({
+  aiEngine,
+  isFreshMode,
+  isIdentifyOnly,
+  newGroupBehavior,
+  titleAuditGroups,
+}) => {
+  if (isIdentifyOnly) return true;
+  if (aiEngine !== "ollama" || isFreshMode || newGroupBehavior === "prompt") return false;
+  if (titleAuditGroups.length > 0) return true;
+  return (
+    getAIExistingBehavior() === DEFAULT_AI_EXISTING_BEHAVIOR ||
+    newGroupBehavior === DEFAULT_AI_NEW_GROUP_BEHAVIOR
+  );
 };
 
 // Map pending tabs into target rule buckets using Ollama batch classification.
@@ -276,6 +204,9 @@ export const handleOrganizeClick = async (options = {}) => {
   const workspaceId = window.gZenWorkspaces?.activeWorkspace;
 
   if (activeRun) {
+    if (activeRun.completing) {
+      return;
+    }
     if (activeRun.cancelling) {
       console.debug(`${LOG} run in workspace ${activeRun.workspaceId} is still cancelling`);
       showToast("Still cancelling...");
@@ -305,12 +236,52 @@ export const handleOrganizeClick = async (options = {}) => {
 
   const controller = new AbortController();
   const { signal } = controller;
-  const currentRun = { workspaceId, controller, startedAt: clickTime, cancelling: false };
+  const currentRun = {
+    workspaceId,
+    controller,
+    startedAt: clickTime,
+    cancelling: false,
+    completing: false,
+  };
   activeRun = currentRun;
 
   let didMutateDom = false;
+  let didCompleteWork = false;
+  let activeTracker = null;
   let settled = false;
   const preSnapshot = captureWorkspaceSnapshot(workspaceId);
+
+  const emitWandProgress = (state) => {
+    if (signal.aborted || activeRun !== currentRun) return;
+    setWandProgressState(getWorkspaceElement(workspaceId), state);
+  };
+
+  // Scope each Preview Modal Re-assign action to its own fresh progress tracker
+  // over `pendingTabs` and clear the wand indicator again once the call settles.
+  const withReassignProgress = async (pendingTabs, fn) => {
+    const reassignTracker = createProgressTracker({
+      totalTabs: pendingTabs.length,
+      pass1Sorted: 0,
+      isPreview: true,
+      emit: emitWandProgress,
+    });
+    reassignTracker.start();
+    const reassignContext = {
+      workspaceId,
+      signal,
+      onProgress: (event) => {
+        if (signal.aborted || activeRun !== currentRun) return;
+        reassignTracker.update(event);
+      },
+    };
+    try {
+      return await fn(reassignContext);
+    } finally {
+      if (activeRun === currentRun) {
+        setWandProgressState(getWorkspaceElement(workspaceId), null);
+      }
+    }
+  };
 
   try {
     console.log(`${LOG} click START - v${BUILD_VERSION}`);
@@ -481,12 +452,47 @@ export const handleOrganizeClick = async (options = {}) => {
         (existingBehaviorForTitle === DEFAULT_AI_EXISTING_BEHAVIOR || newGroupBehavior === DEFAULT_AI_NEW_GROUP_BEHAVIOR);
       const titleAuditGroups = titleLearningWanted ? buildTitleAuditGroups(tabs, rules) : [];
 
-      // 7. Pass 2 (AI). Fresh-like modes run even when unmatched is empty — they
+      // 7. Pass 2 (AI). Fresh-like modes run even when unmatched is empty - they
       // see ALL tabs and may re-cluster rule-matched ones. Other modes only fire
       // when there's something Pass 1 couldn't place. Ollama title learning can
       // also run as a rule-audit pass over tabs already inside rule groups.
       const shouldRunPass2 = aiEngine !== "off" &&
         (isFreshLike ? tabs.length > 0 : unmatched.length > 0 || titleAuditGroups.length > 0);
+      const isTitleAuditOnly = !isFreshLike && unmatched.length === 0 && titleAuditGroups.length > 0;
+      const pass1Sorted = (isFreshLike || isTitleAuditOnly) ? 0 : (tabs.length - unmatched.length);
+      const isPreviewRun = willRunUsePreviewModal({
+        aiEngine,
+        isFreshMode,
+        isIdentifyOnly,
+        newGroupBehavior,
+        titleAuditGroups,
+      });
+
+      if (shouldRunPass2) {
+        activeTracker = createProgressTracker({
+          totalTabs: tabs.length,
+          pass1Sorted,
+          isPreview: isPreviewRun,
+          emit: emitWandProgress,
+        });
+        if (pass1Sorted > 0) {
+          await activeTracker.animatePass1Fill(signal);
+          if (signal.aborted) return;
+        } else {
+          activeTracker.start();
+        }
+      } else if (didMutateDom && pass1Sorted > 0) {
+        activeTracker = createProgressTracker({
+          totalTabs: pass1Sorted,
+          pass1Sorted,
+          isPreview: false,
+          emit: emitWandProgress,
+        });
+        await activeTracker.animatePass1Fill(signal);
+        if (signal.aborted) return;
+        didCompleteWork = true;
+      }
+
       if (shouldRunPass2) {
         const inputCount = isFreshLike ? tabs.length : unmatched.length;
         const inputLabel = isFreshLike ? "ALL eligible tab(s)" : "unmatched tab(s)";
@@ -495,20 +501,9 @@ export const handleOrganizeClick = async (options = {}) => {
 
         const onProgress = (event) => {
           if (signal.aborted || activeRun !== currentRun) return;
-          setWandProgressState(
-            getWorkspaceElement(workspaceId),
-            formatProgressUpdate(event, inputCount),
-          );
+          activeTracker.update(event);
         };
         const runContext = { workspaceId, signal, onProgress };
-
-        setWandProgressState(
-          getWorkspaceElement(workspaceId),
-          formatProgressUpdate(
-            { phase: aiEngine === "ollama" ? PROGRESS_PHASE.OLLAMA : PROGRESS_PHASE.EMBEDDING },
-            inputCount,
-          ),
-        );
 
         try {
           let pass2;
@@ -672,54 +667,44 @@ export const handleOrganizeClick = async (options = {}) => {
             }
 
             if (showModal) {
-              console.debug(`${LOG} preview modal opening (${modalReason}) — user must confirm before applying`);
+              console.debug(`${LOG} preview modal opening (${modalReason}) - user must confirm before applying`);
+              setWandProgressState(getWorkspaceElement(workspaceId), null);
               planToApply = await showPreviewModal({
                 plan: pass2,
                 signal,
-                // "Re-assign to new" — open-ended clustering for pending tabs.
+                // "Re-assign to new" - open-ended clustering for pending tabs.
                 // Always uses a fresh classifier so the model isn't biased by
                 // existing-rule context (the user explicitly wants NEW). Routes
                 // to whichever engine the user picked.
-                onReassignToNew: async (pendingTabs) => {
+                onReassignToNew: (pendingTabs) => withReassignProgress(pendingTabs, async (reassignContext) => {
                   const r = aiEngine === "local"
-                    ? await runPass2Fresh(pendingTabs, runContext)
-                    : await runPass2OllamaFresh(pendingTabs, runContext);
+                    ? await runPass2Fresh(pendingTabs, reassignContext)
+                    : await runPass2OllamaFresh(pendingTabs, reassignContext);
                   return { newGroups: r.newGroups, skipped: r.skipped };
-                },
-                // "Re-assign to planned" — constrained-vocabulary classification.
+                }),
+                // "Re-assign to planned" - constrained-vocabulary classification.
                 // Treats each kept bucket (new group or existing-target) as a
                 // fake rule whose domains are its tabs' hostnames, then runs
                 // Phase-3-style classification into one of those names.
                 // Ollama-only: classifyExistingGroupsBatch always talks to the
                 // Ollama daemon, regardless of which engine produced the plan
-                // being previewed. Before TIDY_FUSION, Local could never reach
-                // this modal outside identify-only (which Local's settings UI
-                // doesn't even offer — see AI_NEW_GROUP_OPTIONS in prefs-ui.mjs),
-                // so this being unconditional was harmless dead code for Local.
-                // Now that Local's default "auto-add" can open this same modal
-                // for a genuine new-group preview, leaving it unconditional
-                // would silently try to reach Ollama for a Local-engine user —
-                // failing quietly (runWithSpinner swallows the rejection) if
-                // Ollama isn't installed/running, or using an engine the user
-                // never selected if it happens to be. Gate it like
-                // onAssignToExisting below: undefined disables the button.
-                onAssignToPlanned: aiEngine === "ollama" ? async (pendingTabs, keptBuckets) => {
-                  const fakeRules = keptBuckets.map((g) => ({
-                    name: g.name,
-                    domains: [...new Set(g.tabs.map((t) => t.hostname).filter((h) => h))],
-                  }));
-                  return classifyIntoRuleBuckets(pendingTabs, fakeRules, runContext);
-                } : undefined,
-                // "Re-assign to existing" — classifies pending tabs against the
+                // being previewed. Gate it like onAssignToExisting below:
+                // undefined disables the button.
+                onAssignToPlanned: aiEngine === "ollama" ? (pendingTabs, keptBuckets) =>
+                  withReassignProgress(pendingTabs, (reassignContext) => {
+                    const fakeRules = keptBuckets.map((g) => ({
+                      name: g.name,
+                      domains: [...new Set(g.tabs.map((t) => t.hostname).filter((h) => h))],
+                    }));
+                    return classifyIntoRuleBuckets(pendingTabs, fakeRules, reassignContext);
+                  }) : undefined,
+                // "Re-assign to existing" - classifies pending tabs against the
                 // user's full rules table, regardless of what's currently kept
-                // in the modal. Lets the user route a tab into any rule-named
-                // group (e.g., "Dev") that the AI didn't propose this run.
-                // Ollama-only for the same reason as onAssignToPlanned above —
-                // classifyExistingGroupsBatch is an Ollama call regardless of
-                // aiEngine. The callback is only provided when rules exist AND
-                // the engine is Ollama — modal disables the button when undefined.
+                // in the modal. Ollama-only; undefined disables the button.
                 onAssignToExisting: aiEngine === "ollama" && rules.length > 0
-                  ? (pendingTabs) => classifyIntoRuleBuckets(pendingTabs, rules, runContext)
+                  ? (pendingTabs) => withReassignProgress(pendingTabs, (reassignContext) =>
+                      classifyIntoRuleBuckets(pendingTabs, rules, reassignContext),
+                    )
                   : undefined,
               });
               if (signal.aborted) {
@@ -737,6 +722,9 @@ export const handleOrganizeClick = async (options = {}) => {
                 planToApply = filterPlanForLiveTabs(planToApply, workspaceId);
               }
               const ai = applyPass2(planToApply, workspaceId, rules);
+              if (!pass2?.failed) {
+                didCompleteWork = true;
+              }
               if (ai.movedToExisting > 0 || ai.newGroupsCreated > 0) {
                 didMutateDom = true;
               }
@@ -838,6 +826,12 @@ export const handleOrganizeClick = async (options = {}) => {
       settled = true;
     } finally {
       console.groupEnd();
+    }
+
+    if (didCompleteWork && activeTracker && !signal.aborted && activeRun === currentRun) {
+      currentRun.completing = true;
+      activeTracker.complete();
+      await activeTracker.dwellCompletion(signal);
     }
 
     console.log(`${LOG} click END`);
