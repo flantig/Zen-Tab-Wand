@@ -164,12 +164,20 @@ func formatGeomSummary(s wandState, style string) string {
 		gap, s.SeparatorLineRect.X, s.SeparatorLineRect.X+s.SeparatorLineRect.Width, s.WandIconRect.X, s.BoxRect.X)
 }
 
+func ringColorsMatchButton(s wandState) bool {
+	btn := normalizeCSSColor(s.ButtonColor)
+	return btn != "" &&
+		normalizeCSSColor(s.StopColor) == btn &&
+		normalizeCSSColor(s.RingArcStroke) == btn
+}
+
 func hasActiveRingChrome(s wandState) bool {
 	return s.WandDisplay == "none" &&
 		hasVisibleStop(s) &&
 		hasVisibleRing(s) &&
 		isRingStopCentered(s) &&
-		isTransparentColor(s.ButtonBackgroundColor)
+		isTransparentColor(s.ButtonBackgroundColor) &&
+		ringColorsMatchButton(s)
 }
 
 func matchesIndeterminateStyle(s wandState, style string) bool {
@@ -342,8 +350,8 @@ func buildProgressPhases(
 				return rectStable(*baselineRect, s.ButtonRect, progressRectTolPx) && matchesIndeterminateStyle(s, style)
 			},
 			detail: func(s wandState, _ string) string {
-				return fmt.Sprintf("state=%q color=%q wand=%s wandDisplay=%q %s sepAnims=%v ringAnims=%v wandAnims=%v arcOffset=%s stop=%q ring=%q bg=%q rect=%.1fx%.1f@(%.1f,%.1f)(base %.1fx%.1f@(%.1f,%.1f))",
-					s.ProgressState, s.ProgressColor, s.opacityString(), s.WandDisplay, formatGeomSummary(s, style), s.SeparatorAnimations, s.RingAnimations, s.Animations, formatRingOffset(s.RingArcOffset), s.StopDisplay, s.RingDisplay, s.ButtonBackgroundColor,
+				return fmt.Sprintf("state=%q color=%q wand=%s wandDisplay=%q %s sepAnims=%v ringAnims=%v wandAnims=%v arcOffset=%s stop=%q ring=%q btnColor=%q stopColor=%q arcStroke=%q bg=%q rect=%.1fx%.1f@(%.1f,%.1f)(base %.1fx%.1f@(%.1f,%.1f))",
+					s.ProgressState, s.ProgressColor, s.opacityString(), s.WandDisplay, formatGeomSummary(s, style), s.SeparatorAnimations, s.RingAnimations, s.Animations, formatRingOffset(s.RingArcOffset), s.StopDisplay, s.RingDisplay, s.ButtonColor, s.StopColor, s.RingArcStroke, s.ButtonBackgroundColor,
 					s.ButtonRect.Width, s.ButtonRect.Height, s.ButtonRect.X, s.ButtonRect.Y,
 					baselineRect.Width, baselineRect.Height, baselineRect.X, baselineRect.Y)
 			},
@@ -364,8 +372,8 @@ func buildProgressPhases(
 				return rectStable(*baselineRect, s.ButtonRect, progressRectTolPx) && matchesDeterminateStyle(s, style)
 			},
 			detail: func(s wandState, _ string) string {
-				return fmt.Sprintf("state=%q color=%q pct=%q afterW=%q sepW=%.1f %s sepAnims=%v arcOffset=%s bg=%q wand=%s wandDisplay=%q",
-					s.ProgressState, s.ProgressColor, s.ProgressPct, s.SeparatorAfterWidth, s.SeparatorRect.Width, formatGeomSummary(s, style), s.SeparatorAnimations, formatRingOffset(s.RingArcOffset), s.ButtonBackgroundColor, s.opacityString(), s.WandDisplay)
+				return fmt.Sprintf("state=%q color=%q pct=%q afterW=%q sepW=%.1f %s sepAnims=%v arcOffset=%s btnColor=%q stopColor=%q arcStroke=%q bg=%q wand=%s wandDisplay=%q",
+					s.ProgressState, s.ProgressColor, s.ProgressPct, s.SeparatorAfterWidth, s.SeparatorRect.Width, formatGeomSummary(s, style), s.SeparatorAnimations, formatRingOffset(s.RingArcOffset), s.ButtonColor, s.StopColor, s.RingArcStroke, s.ButtonBackgroundColor, s.opacityString(), s.WandDisplay)
 			},
 		},
 		{

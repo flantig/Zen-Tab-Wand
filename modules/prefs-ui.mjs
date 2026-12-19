@@ -4,7 +4,6 @@
 // pipeline doesn't reach about:preferences scope).
 
 import {
-  ARIA_INVALID_ATTR,
   ARIA_LABEL_ATTR,
   CONFIG,
   LOG,
@@ -579,92 +578,66 @@ const setNewGroupOptionsForEngine = (dialog, engine) => {
 };
 
 /**
- * Sync the progress color swatch and compact hex input from `Services.prefs`.
- * Leaves the input text untouched while focused so valid edits never jump the
- * caret; external pref changes and dialog reopens update both controls.
+ * Sync the inline progress color swatch appearance and tooltip from `Services.prefs`.
  */
 const syncProgressColorControl = (dialog) => {
-  const row = findPrefRow(dialog, CONFIG.PROGRESS_COLOR_PREF);
-  const wrap = row?.querySelector?.(".zao-progress-color-control");
-  if (!wrap) return;
-
-  const hex = getProgressColor();
-  const swatch = wrap.querySelector?.(".zao-swatch");
-  const input = wrap.querySelector?.(".zao-progress-color-input");
-  if (swatch) {
-    updateSwatchAppearance(swatch, hex, "");
-  }
-  const isFocused = typeof document !== "undefined" && document.activeElement === input;
-  if (input && !isFocused) {
-    input.value = hex;
-    input.removeAttribute?.(ARIA_INVALID_ATTR);
-  }
+  const styleRow = findPrefRow(dialog, CONFIG.PROGRESS_STYLE_PREF);
+  const swatch = styleRow?.querySelector?.(".zao-progress-color-swatch");
+  if (!swatch) return;
+  updateSwatchAppearance(swatch, getProgressColor(), "");
 };
 
 /**
- * Replace the native progress color string input with a compact swatch + hex
- * field inside the 2-column `.zao-control-row` grid. Guarded against double
- * installation and delegates swatch clicks to `openSingleColorPopover`.
+ * Mount a compact progress color swatch inline to the right of the
+ * `progress-style` custom dropdown inside a `.zao-progress-style-control` flex
+ * wrapper so the 2-column `.zao-control-row` grid stays aligned. Always hides
+ * the separate `progress-color` pref row and is idempotent on repeat calls.
  */
 export const installProgressColorControl = (dialog) => {
-  const row = findPrefRow(dialog, CONFIG.PROGRESS_COLOR_PREF);
-  if (!row || row._zaoProgressColorControl || row.querySelector?.(".zao-progress-color-control")) return;
-  row._zaoProgressColorControl = true;
+  const colorRow = findPrefRow(dialog, CONFIG.PROGRESS_COLOR_PREF);
+  colorRow?.classList?.add(PREF_HIDDEN_CLASS);
 
-  for (const nativeInput of row.querySelectorAll("input:not(.zao-progress-color-input)")) {
-    nativeInput.classList.add("zao-native-dropdown-hidden");
-    nativeInput.setAttribute("aria-hidden", "true");
-    nativeInput.tabIndex = -1;
+  const styleRow = findPrefRow(dialog, CONFIG.PROGRESS_STYLE_PREF);
+  if (!styleRow) return;
+
+  const existing = styleRow.querySelector?.(".zao-progress-color-swatch");
+  if (styleRow._zaoProgressColorControl || existing) {
+    existing?.classList?.toggle(PREF_HIDDEN_CLASS, !isProgressColorVisible(getProgressStyle()));
+    syncProgressColorControl(dialog);
+    return;
+  }
+  styleRow._zaoProgressColorControl = true;
+
+  const dropdown = styleRow.querySelector?.(".zao-custom-dropdown");
+  const controlWrap =
+    styleRow.querySelector?.(".zao-progress-style-control") ||
+    h("div", { class: "zao-progress-style-control" });
+
+  if (dropdown && dropdown.parentNode !== controlWrap) {
+    const parent = dropdown.parentNode;
+    if (parent?.insertBefore) {
+      parent.insertBefore(controlWrap, dropdown);
+    } else {
+      styleRow.appendChild(controlWrap);
+    }
+    controlWrap.appendChild(dropdown);
+  } else if (controlWrap.parentNode !== styleRow) {
+    styleRow.appendChild(controlWrap);
   }
 
-  const wrap = h("div", { class: "zao-progress-color-control" });
-  const swatch = h("button", { class: "zao-swatch" });
+  const swatch = h("button", { class: "zao-swatch zao-progress-color-swatch" });
   swatch.type = "button";
-  swatch.setAttribute(ARIA_LABEL_ATTR, "Choose progress indicator color");
-
-  const input = h("input", { class: "zao-color-hex zao-progress-color-input" });
-  input.type = "text";
-  input.placeholder = DEFAULT_PROGRESS_COLOR;
-  input.maxLength = 20;
-  input.spellcheck = false;
-  input.setAttribute(ARIA_LABEL_ATTR, "Progress indicator color hex value");
-
-  const hint = h("span", { class: "zao-sr-only", text: "Enter #rgb or #rrggbb" });
-  hint.id = "zao-progress-color-hint";
-  input.setAttribute("aria-describedby", hint.id);
-
-  const applyValidColor = (hex, _row, swatchEl, inputEl) => {
-    inputEl.removeAttribute(ARIA_INVALID_ATTR);
-    writeStringPref(CONFIG.PROGRESS_COLOR_PREF, hex);
-    updateSwatchAppearance(swatchEl, hex, "");
-  };
-
-  const commitValid = (raw) => {
-    const val = raw.trim();
-    if (!isValidHex(val)) {
-      input.setAttribute(ARIA_INVALID_ATTR, "true");
-      return false;
-    }
-    input.value = val;
-    applyValidColor(val, row, swatch, input);
-    return true;
-  };
-
-  const restoreStoredOnInvalid = () => {
-    if (commitValid(input.value)) return;
-    const stored = getProgressColor();
-    input.value = stored;
-    input.removeAttribute(ARIA_INVALID_ATTR);
-    updateSwatchAppearance(swatch, stored, "");
-  };
-
+  swatch.setAttribute(ARIA_LABEL_ATTR, "Progress indicator color");
   swatch.addEventListener("click", (e) => {
     e.stopPropagation();
+    closeCustomDropdowns(dialog);
     openSingleColorPopover(
       getProgressColor(),
       swatch,
       (hex) => {
-        commitValid(hex);
+        if (!isValidHex(hex)) return;
+        writeStringPref(CONFIG.PROGRESS_COLOR_PREF, hex);
+        updateSwatchAppearance(swatch, hex, "");
       },
       {
         placeholder: DEFAULT_PROGRESS_COLOR,
@@ -673,27 +646,8 @@ export const installProgressColorControl = (dialog) => {
     );
   });
 
-  input.addEventListener("input", () => {
-    const val = input.value.trim();
-    if (isValidHex(val)) {
-      applyValidColor(val, row, swatch, input);
-    } else {
-      input.setAttribute(ARIA_INVALID_ATTR, "true");
-    }
-  });
-  input.addEventListener("change", restoreStoredOnInvalid);
-  input.addEventListener("blur", restoreStoredOnInvalid);
-  input.addEventListener("keydown", (e) => {
-    if (e.key === "Enter") {
-      e.preventDefault();
-      if (commitValid(input.value)) input.blur();
-    }
-  });
-
-  wrap.appendChild(swatch);
-  wrap.appendChild(input);
-  wrap.appendChild(hint);
-  row.appendChild(wrap);
+  controlWrap.appendChild(swatch);
+  swatch.classList.toggle(PREF_HIDDEN_CLASS, !isProgressColorVisible(getProgressStyle()));
   syncProgressColorControl(dialog);
 };
 
@@ -723,9 +677,10 @@ export const updateConditionalFields = (dialog) => {
   setNewGroupOptionsForEngine(dialog, engine);
 
   const progressColorRow = findPrefRow(dialog, CONFIG.PROGRESS_COLOR_PREF);
-  if (progressColorRow) {
-    progressColorRow.classList.toggle(PREF_HIDDEN_CLASS, !isProgressColorVisible(getProgressStyle()));
-  }
+  progressColorRow?.classList?.add(PREF_HIDDEN_CLASS);
+  const progressStyleRow = findPrefRow(dialog, CONFIG.PROGRESS_STYLE_PREF);
+  const progressSwatch = progressStyleRow?.querySelector?.(".zao-progress-color-swatch");
+  progressSwatch?.classList?.toggle(PREF_HIDDEN_CLASS, !isProgressColorVisible(getProgressStyle()));
   syncProgressColorControl(dialog);
 
   for (const prefName of DROPDOWN_PREFS) {
