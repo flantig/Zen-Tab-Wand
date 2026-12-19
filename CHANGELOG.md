@@ -3,7 +3,7 @@
 ## 1.0.8 - 2026-12-19
 
 ### Added
-- **Progress indicator styles and inline color picker.** Added a Look & Feel Progress indicator dropdown (`Accent Shimmer fill`, `Solid separator line fill`, and `White stop square with progress ring`) with an inline color swatch for shimmer/solid modes and automatic per-workspace contrast for the ring indicator.
+- **Progress indicator styles and inline color picker.** Added a Look & Feel Progress indicator dropdown (`Accent Shimmer fill`, `Solid separator line fill`, and `Stop square with progress ring`) with an inline color swatch for shimmer/solid modes and automatic per-workspace contrast for the ring indicator.
 - **Single-flight click-to-cancel and live progress wiring.** Clicking the wand while a run is active cancels it cleanly (after a 400ms double-click guard, with a toast when cancelling a run from another workspace), and metadata, embedding, naming, and Ollama phases now drive live progress updates.
 - **Per-workspace transactional Undo.** Added layout-only undo via the tab and wand right-click menus (**Undo last organize**) and `Ctrl+Alt+Z` (`Cmd+Option+Z` on macOS) to restore tab order, groups, collapsed state, and group styling without reverting saved rule changes.
 - **Automated JS and Go test suites.** Added `node --test` unit and fake-`gBrowser` integration tests along with a zero-dependency Go Zen E2E animation recorder under `tools/zen-e2e/`.
