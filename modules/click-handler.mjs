@@ -15,8 +15,12 @@ import {
   getWorkspaceTabsContainer,
   moveTabsToTop,
   moveUngroupedToTop,
+  settleTabList,
   syncAllGroupColors,
 } from "./groups.mjs";
+import { captureWorkspaceSnapshot, commitUndoSnapshotIfChanged } from "./undo.mjs";
+
+export { settleTabList };
 import { runPass1, applyPass1, matchesDomain } from "./pass1.mjs";
 import { runPass2, runPass2Fresh, applyPass2, PROGRESS_PHASE } from "./ai.mjs";
 import { checkOllamaReady, reportOllamaError, normalizeOllamaHost, runPass2Ollama, runPass2OllamaFresh, classifyExistingGroupsBatch, proposeTitleTermPatches } from "./ollama.mjs";
@@ -253,21 +257,6 @@ const applyStickiness = (pass2) => {
   }
 };
 
-// Resync Zen's empty-tab sentinel and Firefox's cached tab indices after raw
-// `tabsContainer.insertBefore` moves (skip-domains / dissolve / moveUngroupedToTop)
-// so gBrowser.handleTabMove snapshots accurate previous indices and first-attempt
-// tab drags work reliably (avoids Windows "sticky-drag" symptom).
-const settleTabList = (stage = "tab-list settle") => {
-  try {
-    window.gZenWorkspaces?.makeSureEmptyTabIsFirst?.();
-    window.gBrowser?.tabContainer?._invalidateCachedTabs?.();
-    window.gZenWorkspaces?.updateTabsContainers?.();
-    void window.gBrowser?.tabs?.length;
-  } catch (e) {
-    console.warn(`${LOG} ${stage} failed (non-fatal):`, e);
-  }
-};
-
 const defaultNow = () => globalThis.performance?.now?.() ?? Date.now();
 
 /**
@@ -308,13 +297,16 @@ export const handleOrganizeClick = async (options = {}) => {
 
   let didMutateDom = false;
   let settled = false;
+  const preSnapshot = captureWorkspaceSnapshot(workspaceId);
 
   try {
     console.log(`${LOG} click START - v${BUILD_VERSION}`);
 
     // 1. Merge any duplicate-name groups before lookups assume uniqueness.
     const consolidation = consolidateDuplicateGroups(workspaceId);
-    didMutateDom = true;
+    if (consolidation.mergedLabels > 0 || consolidation.tabsMoved > 0) {
+      didMutateDom = true;
+    }
     if (consolidation.mergedLabels > 0) {
       console.log(`${LOG} pre-pass consolidation: merged ${consolidation.mergedLabels} duplicate label(s), moved ${consolidation.tabsMoved} tab(s)`);
     }
@@ -325,6 +317,9 @@ export const handleOrganizeClick = async (options = {}) => {
 
     // 3. Dissolve groups whose names don't match any current rule.
     const dissolution = dissolveStaleGroups(workspaceId, rules);
+    if (dissolution.dissolved > 0 || dissolution.ungrouped > 0) {
+      didMutateDom = true;
+    }
     if (dissolution.dissolved > 0) {
       console.log(`${LOG} dissolved ${dissolution.dissolved} stale group(s), ungrouped ${dissolution.ungrouped} tab(s)`);
     }
@@ -350,6 +345,7 @@ export const handleOrganizeClick = async (options = {}) => {
       );
       if (skipped.length > 0) {
         const moved = moveTabsToTop(skipped.map((s) => s._tab), workspaceId);
+        if (moved > 0) didMutateDom = true;
         console.log(`${LOG} skip-domains: parked ${moved} tab(s) at the top of the workspace`);
         const skippedSet = new Set(skipped);
         tabs = allTabs.filter((t) => !skippedSet.has(t));
@@ -427,6 +423,9 @@ export const handleOrganizeClick = async (options = {}) => {
       // is about to re-tidy everything (and identify-only may even cancel).
       if (!isFreshLike) {
         const result = applyPass1(byGroup, workspaceId, rules);
+        if (result.createdGroups > 0 || result.movedToNew > 0 || result.movedToExisting > 0) {
+          didMutateDom = true;
+        }
         console.log(`${LOG} Applied: created ${result.createdGroups} new group(s), moved ${result.movedToNew} tab(s) into new groups, ${result.movedToExisting} tab(s) into existing groups.`);
         if (result.errors.length > 0) {
           console.warn(`${LOG} ${result.errors.length} error(s) during apply:`, result.errors);
@@ -446,6 +445,7 @@ export const handleOrganizeClick = async (options = {}) => {
           if (candidates.length > 0) {
             const ejected = moveTabsToTop(candidates.map((t) => t._tab), workspaceId);
             if (ejected > 0) {
+              didMutateDom = true;
               console.log(`${LOG} Strict: ejected ${ejected} unmatched tab(s) from rule groups`);
               // Update planning shape so downstream Pass 2 / diagnostics see
               // the new ungrouped reality.
@@ -725,6 +725,9 @@ export const handleOrganizeClick = async (options = {}) => {
                 planToApply = filterPlanForLiveTabs(planToApply, workspaceId);
               }
               const ai = applyPass2(planToApply, workspaceId, rules);
+              if (ai.movedToExisting > 0 || ai.newGroupsCreated > 0) {
+                didMutateDom = true;
+              }
               if (ai.rulesGrown > 0 || ai.titleTermsGrown > 0 || ai.newRulesCreated > 0) {
                 rules = readRulesPref() || rules;
               }
@@ -748,10 +751,16 @@ export const handleOrganizeClick = async (options = {}) => {
                     .map((tabInfo) => tabInfo._tab)
                     .filter((tab) => closestFolderGroup(tab));
                   const movedSkipped = moveTabsToTop(groupedSkipped, workspaceId);
-                  if (movedSkipped > 0) console.log(`${LOG} ${newGroupBehavior} mode: ungrouped ${movedSkipped} AI-skipped tab(s) from their previous groups`);
+                  if (movedSkipped > 0) {
+                    didMutateDom = true;
+                    console.log(`${LOG} ${newGroupBehavior} mode: ungrouped ${movedSkipped} AI-skipped tab(s) from their previous groups`);
+                  }
                 }
                 const dropped = dissolveEmptyGroups(workspaceId);
-                if (dropped > 0) console.log(`${LOG} dissolved ${dropped} empty group(s) after re-tidy`);
+                if (dropped > 0) {
+                  didMutateDom = true;
+                  console.log(`${LOG} dissolved ${dropped} empty group(s) after re-tidy`);
+                }
               }
             }
           } else if (pass2.skipped.length > 0) {
@@ -767,7 +776,10 @@ export const handleOrganizeClick = async (options = {}) => {
 
       // 8. Push any remaining ungrouped tabs to the top of the list.
       const movedUp = moveUngroupedToTop(workspaceId);
-      if (movedUp > 0) console.log(`${LOG} moved ${movedUp} ungrouped tab(s) to the top of the list`);
+      if (movedUp > 0) {
+        didMutateDom = true;
+        console.log(`${LOG} moved ${movedUp} ungrouped tab(s) to the top of the list`);
+      }
 
       // 8b. Order rule-matched group folders by rule row order and tabs inside
       // each rule group by pill order (skipped in fresh-like modes, which ignore rules).
@@ -775,6 +787,7 @@ export const handleOrganizeClick = async (options = {}) => {
         settleTabList("pre-order tab-index settle");
         const ordered = applyRuleOrdering(workspaceId, rules);
         if (ordered.groupsMoved > 0 || ordered.tabsMoved > 0) {
+          didMutateDom = true;
           console.log(
             `${LOG} rule-order sort: moved ${ordered.groupsMoved} group(s), reordered ${ordered.tabsMoved} tab(s) across ${ordered.groupsSorted} group(s)`
           );
@@ -782,8 +795,15 @@ export const handleOrganizeClick = async (options = {}) => {
       }
 
       // 9. Sync per-rule styling on every rule-matched group (covers groups Pass 1 didn't touch).
+      const preColorSnap = !didMutateDom ? captureWorkspaceSnapshot(workspaceId) : null;
       const colored = syncAllGroupColors(workspaceId, rules);
       if (colored > 0) console.log(`${LOG} synced styling on ${colored} group(s) (minimal=${isMinimalStyle()})`);
+      if (preColorSnap && colored > 0) {
+        const postColorSnap = captureWorkspaceSnapshot(workspaceId);
+        if (postColorSnap && postColorSnap.signature !== preColorSnap.signature) {
+          didMutateDom = true;
+        }
+      }
 
       // DIAGNOSTIC: detect folder tab-group nesting (ignoring Zen's split-view-group
       // wrappers, which legitimately nest inside folder groups).
@@ -812,6 +832,9 @@ export const handleOrganizeClick = async (options = {}) => {
   } finally {
     if (signal.aborted && didMutateDom && !settled) {
       settleTabList("abort tab-list settle");
+    }
+    if (didMutateDom && preSnapshot) {
+      commitUndoSnapshotIfChanged(workspaceId, preSnapshot);
     }
     if (activeRun === currentRun) {
       activeRun = null;

@@ -35,6 +35,8 @@ export const getHostname = (url) => {
 export const WORKSPACE_ID_ATTR = "zen-workspace-id";
 export const TAB_GROUP_TAG = "tab-group";
 export const ARIA_HIDDEN_ATTR = "aria-hidden";
+export const EMPTY_TAB_ATTR = "zen-empty-tab";
+export const COLLAPSED_ATTR = "collapsed"; // dupe:allow Zen/XUL boolean attribute name
 export const SPLIT_VIEW_SELECTOR = "tab-split-view-wrapper, tab-group[split-view-group]";
 
 /**
@@ -62,7 +64,7 @@ export const isEligibleTabElement = (
       !el.closing &&
       el.getAttribute?.(WORKSPACE_ID_ATTR) === workspaceId &&
       !el.pinned &&
-      !el.hasAttribute?.("zen-empty-tab") &&
+      !el.hasAttribute?.(EMPTY_TAB_ATTR) &&
       !el.hasAttribute?.("zen-glance-tab") &&
       !el.hasAttribute?.("zen-essential") &&
       (allowSplitView || !isInsideSplitView(el)),
