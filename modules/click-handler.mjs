@@ -520,15 +520,15 @@ export const handleOrganizeClick = async (options = {}) => {
       // wand progress bar BEFORE Pass 2 starts so users see unsorted tabs at the
       // top and progress in view while Pass 2 runs. Skipped for fresh-like modes
       // so identify-only / fresh-categories never mutate DOM before Pass 2.
-      if (!isFreshLike && (didMutateDom || shouldRunPass2)) {
+      if (!isFreshLike) {
         didMutateDom = orderAndSyncWorkspace(workspaceId, rules, {
           isFreshLike: false,
           didMutateDom,
           settleStage: "pre-pass2 tab-index settle",
-          syncColors: isRuleOrderSortEnabled(),
+          syncColors: !shouldRunPass2 || isRuleOrderSortEnabled(),
         });
         if (didMutateDom) settleTabList("pre-pass2 tab-index settle");
-        scrollWorkspaceToTop(workspaceId);
+        if (didMutateDom || shouldRunPass2) scrollWorkspaceToTop(workspaceId);
       } else if (didMutateDom || shouldRunPass2) {
         scrollWorkspaceToTop(workspaceId);
       }
@@ -870,13 +870,17 @@ export const handleOrganizeClick = async (options = {}) => {
 
       if (signal.aborted) return;
 
-      // 8, 8b, 9. Final ungrouped-to-top, rule-order sort, and per-rule styling sync.
-      didMutateDom = orderAndSyncWorkspace(workspaceId, rules, {
-        isFreshLike,
-        didMutateDom,
-        settleStage: "pre-order tab-index settle",
-        syncColors: true,
-      });
+      // 8, 8b, 9. Final ungrouped-to-top, rule-order sort, and styling sync
+      // when Pass 2 ran or in fresh-like modes (non-fresh Pass-1-only runs
+      // already finished orderAndSyncWorkspace in step 6c above).
+      if (isFreshLike || shouldRunPass2) {
+        didMutateDom = orderAndSyncWorkspace(workspaceId, rules, {
+          isFreshLike,
+          didMutateDom,
+          settleStage: "pre-order tab-index settle",
+          syncColors: true,
+        });
+      }
 
       // DIAGNOSTIC: detect folder tab-group nesting (ignoring Zen's split-view-group
       // wrappers, which legitimately nest inside folder groups).

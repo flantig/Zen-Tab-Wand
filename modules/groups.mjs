@@ -350,28 +350,74 @@ const applyGroupIcon = (groupEl, icon, customIcons = readCustomIconsPref()) => {
   groupEl.classList.remove(GROUP_STYLE_CLASSES.hasCustomIcon);
 };
 
-export const applyGroupAppearance = (groupEl, rule) => {
-  if (!groupEl?.isConnected || !rule) return;
-  const customIcons = readCustomIconsPref();
-  const solidColor = rule.color || rule.color2;
-  if (solidColor) applyGroupColor(groupEl, solidColor);
-  else clearGroupColor(groupEl);
+/**
+ * Apply Look & Feel visual styling (minimal mode, rule solid/gradient color,
+ * or fallback color plus emoji/custom icon) to a single folder `<tab-group>`.
+ *
+ * When `minimal` is enabled, adds `.zao-minimal` and strips all native/custom
+ * colors and gradients while preserving any rule icon. When `minimal` is off
+ * and `syncMinimalClass` is true, removes `.zao-minimal` and restores a
+ * non-rule group's surviving native color (`fallbackColor` or `groupEl.color`).
+ * Returns true if the group's visual styling was applied or updated.
+ */
+export const applyGroupAppearance = (
+  groupEl,
+  rule = null,
+  {
+    minimal = isMinimalStyle(),
+    customIcons = readCustomIconsPref(),
+    fallbackColor = "",
+    syncMinimalClass = false,
+  } = {},
+) => {
+  if (!groupEl?.isConnected) return false;
 
-  try {
-    const color1 = cssColorFor(rule.color);
-    const color2 = cssColorFor(rule.color2);
-    if (color1 && color2) {
-      groupEl.style.setProperty(GROUP_STYLE_PROPS.gradient, gradientFor(color1, color2));
-      groupEl.classList.add(GROUP_STYLE_CLASSES.hasGradient);
-    } else {
-      groupEl.style.removeProperty(GROUP_STYLE_PROPS.gradient);
-      groupEl.classList.remove(GROUP_STYLE_CLASSES.hasGradient);
-    }
-
-    applyGroupIcon(groupEl, rule.icon, customIcons);
-  } catch (e) {
-    console.error(`${LOG} applyGroupAppearance failed:`, e);
+  if (minimal) {
+    groupEl.classList.add(GROUP_STYLE_CLASSES.minimal);
+    clearGroupColor(groupEl);
+    applyGroupIcon(groupEl, rule?.icon, customIcons);
+    return true;
   }
+
+  const wasMinimal = groupEl.classList.contains(GROUP_STYLE_CLASSES.minimal);
+  if (syncMinimalClass && wasMinimal) {
+    groupEl.classList.remove(GROUP_STYLE_CLASSES.minimal);
+  }
+
+  if (rule) {
+    const solidColor = rule.color || rule.color2;
+    if (solidColor) applyGroupColor(groupEl, solidColor);
+    else clearGroupColor(groupEl);
+
+    try {
+      const color1 = cssColorFor(rule.color);
+      const color2 = cssColorFor(rule.color2);
+      if (color1 && color2) {
+        groupEl.style.setProperty(GROUP_STYLE_PROPS.gradient, gradientFor(color1, color2));
+        groupEl.classList.add(GROUP_STYLE_CLASSES.hasGradient);
+      } else {
+        groupEl.style.removeProperty(GROUP_STYLE_PROPS.gradient);
+        groupEl.classList.remove(GROUP_STYLE_CLASSES.hasGradient);
+      }
+
+      applyGroupIcon(groupEl, rule.icon, customIcons);
+    } catch (e) {
+      console.error(`${LOG} applyGroupAppearance failed:`, e);
+    }
+    return true;
+  }
+
+  if (fallbackColor) {
+    applyGroupColor(groupEl, fallbackColor);
+    return true;
+  }
+
+  if (syncMinimalClass && wasMinimal) {
+    if (isZenColorName(groupEl.color)) applyGroupColor(groupEl, groupEl.color);
+    return true;
+  }
+
+  return false;
 };
 
 // Strip custom and native color overrides without assigning `groupEl.color = ""`
@@ -393,20 +439,20 @@ export const clearGroupColor = (groupEl) => {
 };
 
 /**
- * Walk every rule-named tab-group and either apply its rule.color or toggle the
- * `.zao-minimal` class (when minimal style pref is on). Catches groups that
- * Pass 1 didn't touch because their tabs were already correctly placed.
+ * Walk every folder tab-group and sync Look & Feel styling (`.zao-minimal` +
+ * cleared native colors when minimal mode is on, or rule colors/gradients/icons
+ * and restored colors for previously-minimal non-rule groups when off).
  *
- * @param workspaceId — scope to one workspace, or pass null/falsy to walk every
- *                      tab-group across all workspaces (rules are global, so
- *                      pref toggles like minimal-style should sync everywhere).
- * @returns number — count of groups visited (NOT count of mutated; some visits are no-ops).
+ * @param workspaceId - scope to one workspace, or pass null/falsy to walk every
+ *                      folder tab-group across all workspaces (minimal-style is
+ *                      a global pref, so toggles should sync everywhere).
+ * @returns number - count of groups whose appearance was synced.
  */
 export const syncAllGroupColors = (workspaceId, rules, root = document) => {
   const minimal = isMinimalStyle();
-  const ruleByName = new Map(rules.map((r) => [r.name, r]));
+  const safeRules = Array.isArray(rules) ? rules : [];
+  const ruleByName = new Map(safeRules.map((r) => [r.name, r]));
   const customIcons = readCustomIconsPref();
-  const ruleNames = new Set(rules.map((r) => r.name));
 
   let touched = 0;
   const groups = workspaceId
@@ -414,18 +460,16 @@ export const syncAllGroupColors = (workspaceId, rules, root = document) => {
     : root.querySelectorAll(FOLDER_GROUP_SELECTOR);
   for (const groupEl of groups) {
     const label = groupEl.getAttribute("label");
-    if (!label || !ruleNames.has(label)) continue;
-
-    if (minimal) {
-      groupEl.classList.add(GROUP_STYLE_CLASSES.minimal);
-      clearGroupColor(groupEl);
-      applyGroupIcon(groupEl, ruleByName.get(label)?.icon, customIcons);
-    } else {
-      groupEl.classList.remove(GROUP_STYLE_CLASSES.minimal);
-      if (ruleByName.has(label)) applyGroupAppearance(groupEl, ruleByName.get(label));
-      else clearGroupColor(groupEl);
+    const rule = !isUnsetLabel(label) ? ruleByName.get(label) || null : null;
+    if (
+      applyGroupAppearance(groupEl, rule, {
+        minimal,
+        customIcons,
+        syncMinimalClass: true,
+      })
+    ) {
+      touched++;
     }
-    touched++;
   }
   return touched;
 };

@@ -9,6 +9,8 @@
 
 ### Fixed
 - **Local AI tab counts and Preview Modal lifecycle.** Prevented existing-group reference embeddings from inflating displayed tab counts, updated topic model load tooltips, cleared the wand indicator while the Preview Modal is open, and scoped each modal Re-assign action to its own progress tracker.
+- **Sidebar progress visibility and unsorted-tab ordering.** Kept the sidebar scrolled to the top with unsorted tabs ordered above Pass 1 groups while AI Pass 2 runs, cancelling scroll guards immediately on manual wheel input.
+- **Fresh Rebuild and transient AI group Look & Feel styling.** Applied minimal style (`.zao-minimal` with cleared native `--tab-group-*` colors) and rule appearance syncing consistently across Fresh Rebuild, Preview Only, Group Once, Zen Edit Prompt, and restored groups.
 
 ## 1.0.8 - 2026-12-19
 

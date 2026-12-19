@@ -114,7 +114,9 @@ export const applyPass1 = (byGroup, workspaceId, rules) => {
           gBrowser.moveTabToExistingGroup(tab, existing);
           movedToExisting++;
         }
-        if (ruleByName.has(groupName)) applyGroupAppearance(existing, ruleByName.get(groupName));
+        if (ruleByName.has(groupName)) {
+          applyGroupAppearance(existing, ruleByName.get(groupName), { syncMinimalClass: true });
+        }
         if (wasCollapsed) {
           // Defer one tick so Firefox's tab-insertion bookkeeping completes
           // before we collapse — otherwise the new tab's aria-hidden may
@@ -144,7 +146,9 @@ export const applyPass1 = (byGroup, workspaceId, rules) => {
         if (newGroup) {
           createdGroups++;
           movedToNew += tabsForGroup.length;
-          if (ruleByName.has(groupName)) applyGroupAppearance(newGroup, ruleByName.get(groupName));
+          if (ruleByName.has(groupName)) {
+            applyGroupAppearance(newGroup, ruleByName.get(groupName), { syncMinimalClass: true });
+          }
         } else {
           console.warn(`${LOG} addTabGroup returned no element for "${groupName}"`);
           errors.push({ group: groupName, error: "addTabGroup returned null" });

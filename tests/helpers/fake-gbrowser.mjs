@@ -9,6 +9,19 @@ import { NATIVE_TAB_GROUP_COLOR_PROPS } from "../../modules/groups.mjs";
 export { ARIA_HIDDEN_ATTR };
 export const COLLAPSED_ATTR = "collapsed"; // dupe:allow Zen/XUL boolean attribute name
 
+/**
+ * Create a deferred promise with exposed `resolve` and `reject` handles for async tests.
+ */
+export const createDeferred = () => {
+  let resolve;
+  let reject;
+  const promise = new Promise((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+};
+
 const splitTopLevelCommas = (selector) => {
   const parts = [];
   let depth = 0;
@@ -328,21 +341,23 @@ class FakeElement {
     return collectDescendants(this, selector)[0] || null;
   }
 
-  addEventListener(type, fn) {
+  addEventListener(type, fn, opts) {
     if (!this._listeners.has(type)) this._listeners.set(type, []);
-    this._listeners.get(type).push(fn);
+    const capture = typeof opts === "boolean" ? opts : Boolean(opts?.capture);
+    this._listeners.get(type).push({ fn, capture, opts });
   }
-  removeEventListener(type, fn) {
+  removeEventListener(type, fn, opts) {
     const list = this._listeners.get(type);
     if (!list) return;
-    const idx = list.indexOf(fn);
+    const capture = typeof opts === "boolean" ? opts : Boolean(opts?.capture);
+    const idx = list.findIndex((entry) => entry.fn === fn && entry.capture === capture);
     if (idx >= 0) list.splice(idx, 1);
   }
   dispatchEvent(event) {
     const evt = event || {};
     if (!evt.target) evt.target = this;
     const list = [...(this._listeners.get(evt.type) || [])];
-    for (const fn of list) fn(evt);
+    for (const entry of list) entry.fn(evt);
     return true;
   }
 }

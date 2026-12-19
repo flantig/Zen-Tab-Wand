@@ -9,18 +9,8 @@ import { checkOllamaReady, ollamaGenerateJson, reportOllamaError } from "../modu
 import { runPass2Ollama, runPass2OllamaFresh } from "../modules/ollama.mjs";
 import { embedBatch, runPass2, runPass2Fresh, PROGRESS_PHASE, resetEnginesForTests } from "../modules/ai.mjs";
 import { showPreviewModal } from "../modules/preview-modal.mjs";
-import { createFakeZenEnv } from "./helpers/fake-gbrowser.mjs";
+import { createDeferred, createFakeZenEnv } from "./helpers/fake-gbrowser.mjs";
 import { installMockServices } from "./helpers/mock-prefs.mjs";
-
-const createDeferred = () => {
-  let resolve;
-  let reject;
-  const promise = new Promise((res, rej) => {
-    resolve = res;
-    reject = rej;
-  });
-  return { promise, resolve, reject };
-};
 
 const makeAbortError = (msg = "Aborted") => {
   const err = new Error(msg);

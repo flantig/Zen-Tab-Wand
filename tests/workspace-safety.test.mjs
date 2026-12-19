@@ -11,6 +11,9 @@ import {
   isTabStillEligible,
 } from "../modules/tabs.mjs";
 import {
+  GROUP_STYLE_CLASSES,
+  GROUP_STYLE_PROPS,
+  NATIVE_TAB_GROUP_COLOR_PROPS,
   consolidateDuplicateGroups,
   dissolveEmptyGroups,
   dissolveStaleGroups,
@@ -19,16 +22,22 @@ import {
   getWorkspaceElement,
   getWorkspaceTabsContainer,
   moveTabsToTop,
+  syncAllGroupColors,
 } from "../modules/groups.mjs";
 import { applyPass1, runPass1 } from "../modules/pass1.mjs";
 import { applyPass2 } from "../modules/ai.mjs";
 import { handleOrganizeClick } from "../modules/click-handler.mjs";
 import { scrollWorkspaceToTop } from "../modules/browser-ui.mjs";
-import { setupTabGroupContextMenu, teardownTabGroupContextMenu } from "../modules/browser-hooks.mjs";
+import {
+  setupTabGroupContextMenu,
+  setupTabGroupCreateHook,
+  teardownTabGroupContextMenu,
+} from "../modules/browser-hooks.mjs";
 import { installMockServices } from "./helpers/mock-prefs.mjs";
 import {
   ARIA_HIDDEN_ATTR,
   COLLAPSED_ATTR,
+  createDeferred,
   createFakeZenEnv,
 } from "./helpers/fake-gbrowser.mjs";
 
@@ -685,12 +694,16 @@ const attachScrollbox = (wsEl, { scrollTop = 0, clientHeight = 600, scrollHeight
   return { arrowScrollbox, scroller };
 };
 
-const createDeferred = () => {
-  let resolve;
-  const promise = new Promise((r) => {
-    resolve = r;
-  });
-  return { promise, resolve };
+const wsListenerCount = (el, type) => (el._listeners.get(type) || []).length;
+
+const assertClearedGroupColors = (groupEl) => {
+  assert.equal(groupEl.hasAttribute("color"), false);
+  for (const prop of NATIVE_TAB_GROUP_COLOR_PROPS) {
+    assert.equal(groupEl.style.getPropertyValue(prop), "", `expected ${prop} to be cleared`);
+  }
+  assert.equal(groupEl.style.getPropertyValue("--tab-group-line-color"), "");
+  assert.equal(groupEl.style.getPropertyValue(GROUP_STYLE_PROPS.gradient), "");
+  assert.equal(groupEl.classList.contains(GROUP_STYLE_CLASSES.hasGradient), false);
 };
 
 const installFakeRaf = (win) => {
@@ -842,7 +855,7 @@ describe("overflowing sidebar ordering mid-Pass-2 and scrollWorkspaceToTop", () 
   };
 
   it("scrollWorkspaceToTop neutralizes pending rAF, _backgroundTabScrollPromise, promiseDocumentFlushed, and rAF jumps", async (t) => {
-    const { env, arrowScrollbox, scroller, bgDeferred, flushDeferred, raf } =
+    const { env, wsEl, arrowScrollbox, scroller, bgDeferred, flushDeferred, raf } =
       setupScrollGuardEnv(t, { scrollTop: 600 });
     arrowScrollbox._ensureElementIsVisibleAnimationFrame = 42;
 
@@ -863,7 +876,10 @@ describe("overflowing sidebar ordering mid-Pass-2 and scrollWorkspaceToTop", () 
     assert.deepEqual(scroller.scrollToCalls[0], { top: 0, behavior: "instant" });
     assert.equal(arrowScrollbox._ensureElementIsVisibleAnimationFrame, 0);
     assert.deepEqual(raf.cancelledIds, [42]);
-    assert.equal(arrowScrollbox.listenerCount("wheel"), 1);
+    // Capture-phase listener attaches on ancestor workspaceEl to outrun Zen's arrowScrollbox wheel handler.
+    assert.equal(wsListenerCount(wsEl, "wheel"), 1);
+    assert.equal(wsEl._listeners.get("wheel")[0].capture, true);
+    assert.equal(wsEl._listeners.get("wheel")[0].opts?.passive, true);
 
     // Resolve _backgroundTabScrollPromise -> cancels its newly queued rAF 77 and snaps back to 0.
     bgDeferred.resolve();
@@ -884,9 +900,9 @@ describe("overflowing sidebar ordering mid-Pass-2 and scrollWorkspaceToTop", () 
     scroller.scrollTop = 600;
     raf.flush();
     assert.equal(scroller.scrollTop, 0);
-    assert.equal(arrowScrollbox.listenerCount("wheel"), 0);
-    assert.equal(arrowScrollbox.listenerCount("pointerdown"), 0);
-    assert.equal(arrowScrollbox.listenerCount("touchstart"), 0);
+    assert.equal(wsListenerCount(wsEl, "wheel"), 0);
+    assert.equal(wsListenerCount(wsEl, "pointerdown"), 0);
+    assert.equal(wsListenerCount(wsEl, "touchstart"), 0);
   });
 
   it("scrollWorkspaceToTop stops on user wheel, supersedes overlapping calls, and handles tall pinned sections", async (t) => {
@@ -900,14 +916,14 @@ describe("overflowing sidebar ordering mid-Pass-2 and scrollWorkspaceToTop", () 
     scrollWorkspaceToTop("ws-a");
     scrollWorkspaceToTop("ws-a");
     assert.equal(scroller.scrollTop, 0);
-    assert.equal(arrowScrollbox.listenerCount("wheel"), 1);
+    assert.equal(wsListenerCount(wsEl, "wheel"), 1);
 
     // User manually scrolls down with wheel -> must immediately abort guard and never fight user.
     scroller.scrollTop = 340;
-    arrowScrollbox.dispatchEvent({ type: "wheel" });
-    assert.equal(arrowScrollbox.listenerCount("wheel"), 0);
-    assert.equal(arrowScrollbox.listenerCount("pointerdown"), 0);
-    assert.equal(arrowScrollbox.listenerCount("touchstart"), 0);
+    wsEl.dispatchEvent({ type: "wheel" });
+    assert.equal(wsListenerCount(wsEl, "wheel"), 0);
+    assert.equal(wsListenerCount(wsEl, "pointerdown"), 0);
+    assert.equal(wsListenerCount(wsEl, "touchstart"), 0);
 
     bgDeferred.resolve();
     flushDeferred.resolve();
@@ -925,6 +941,249 @@ describe("overflowing sidebar ordering mid-Pass-2 and scrollWorkspaceToTop", () 
 
     scrollWorkspaceToTop("ws-a");
     assert.equal(scroller.scrollTop, 720);
+    assert.equal(wsListenerCount(wsEl, "wheel"), 0);
+
+    // Non-overflowing sidebar with subpixel sep bottom clamps cleanly to 0 (scrollHeight > 0).
+    scroller.clientHeight = 600;
+    scroller.scrollHeight = 600;
+    scroller.scrollTop = 0;
+    sep.getBoundingClientRect = () => ({ top: 580, bottom: 600.4, height: 20.4 });
+    scrollWorkspaceToTop("ws-a");
+    assert.equal(scroller.scrollTop, 0);
+
+    // Falls back to arrowScrollbox when workspaceEl lacks addEventListener.
+    wsEl.addEventListener = undefined;
+    env.window.requestAnimationFrame = (cb) => {
+      raf.callbacks.set(999, cb);
+      return 999;
+    };
+    scrollWorkspaceToTop("ws-a");
+    assert.equal(arrowScrollbox.listenerCount("wheel"), 1);
+    arrowScrollbox.dispatchEvent({ type: "wheel" });
     assert.equal(arrowScrollbox.listenerCount("wheel"), 0);
+  });
+
+  it("scrollWorkspaceToTop cleans up on rejected promises, zero-return rAF, and never-resolving deferreds", async (t) => {
+    const { env, wsEl, scroller, bgDeferred, flushDeferred, raf } =
+      setupScrollGuardEnv(t, { scrollTop: 400 });
+
+    // 1. Rejected flush promise still completes cleanup and snaps via rAF.
+    env.window.promiseDocumentFlushed = () => Promise.reject(new Error("flush aborted"));
+    scrollWorkspaceToTop("ws-a");
+    await new Promise((r) => setTimeout(r, 0));
+    raf.flush();
+    assert.equal(scroller.scrollTop, 0);
+    assert.equal(wsListenerCount(wsEl, "wheel"), 0);
+
+    // 2. Zero-return requestAnimationFrame cleans up immediately instead of leaking listeners.
+    env.window.promiseDocumentFlushed = undefined;
+    env.window.requestAnimationFrame = () => 0;
+    scrollWorkspaceToTop("ws-a");
+    await new Promise((r) => setTimeout(r, 0));
+    assert.equal(wsListenerCount(wsEl, "wheel"), 0);
+
+    // 3. Never-resolving deferreds clean up after the bounded timeout and late resolution does not snap.
+    env.window.requestAnimationFrame = (cb) => {
+      raf.callbacks.set(500, cb);
+      return 500;
+    };
+    env.gBrowser.tabContainer._backgroundTabScrollPromise = bgDeferred.promise;
+    env.window.promiseDocumentFlushed = () => flushDeferred.promise;
+
+    scrollWorkspaceToTop("ws-a", { guardTimeoutMs: 25 });
+    assert.equal(wsListenerCount(wsEl, "wheel"), 1);
+    await new Promise((r) => setTimeout(r, 60));
+    assert.equal(wsListenerCount(wsEl, "wheel"), 0);
+    assert.equal(wsListenerCount(wsEl, "pointerdown"), 0);
+    assert.equal(wsListenerCount(wsEl, "touchstart"), 0);
+
+    scroller.scrollTop = 275;
+    bgDeferred.resolve();
+    flushDeferred.resolve();
+    await new Promise((r) => setTimeout(r, 0));
+    assert.equal(scroller.scrollTop, 275);
+  });
+});
+
+describe("Fresh Rebuild and transient AI Look & Feel styling", () => {
+  const seedFreshRebuildRun = (t, { env, tabSpecs, responseMap }) => {
+    for (const spec of tabSpecs) {
+      env.addTab("ws-a", spec);
+    }
+    installOllamaMockFetch(t, () => responseMap);
+  };
+
+  it("applies minimal style and clears native rainbow colors for Fresh Rebuild even with TabGroupCreate active", async (t) => {
+    const savedRules = [
+      { name: "Dev", domains: ["github.com"], color: "blue", icon: "💻" },
+      { name: "Docs", domains: ["developer.mozilla.org"], color: "purple" },
+    ];
+    const { env } = setupPass2Env(t, {
+      workspaces: ["ws-a"],
+      extraPrefs: {
+        ...ollamaTransientPrefs(savedRules),
+        [CONFIG.AI_NEW_GROUP_BEHAVIOR_PREF]: "fresh-categories",
+        [CONFIG.MINIMAL_STYLE_PREF]: true,
+      },
+    });
+
+    // Wire TabGroupCreate on addTabGroup just like live Zen 1.27b.
+    const tabContainerListeners = new Map();
+    env.gBrowser.tabContainer.addEventListener = (type, fn) => {
+      if (!tabContainerListeners.has(type)) tabContainerListeners.set(type, []);
+      tabContainerListeners.get(type).push(fn);
+    };
+    const origAddTabGroup = env.gBrowser.addTabGroup.bind(env.gBrowser);
+    env.gBrowser.addTabGroup = (...args) => {
+      const group = origAddTabGroup(...args);
+      if (group) {
+        for (const fn of tabContainerListeners.get("TabGroupCreate") || []) {
+          fn({ type: "TabGroupCreate", target: group });
+        }
+      }
+      return group;
+    };
+    setupTabGroupCreateHook();
+
+    seedFreshRebuildRun(t, {
+      env,
+      tabSpecs: [
+        { url: "https://recipe1.test/pasta", title: "Pasta" },
+        { url: "https://recipe2.test/soup", title: "Soup" },
+        { url: "https://github.com/a", title: "Repo A" },
+        { url: "https://github.com/b", title: "Repo B" },
+      ],
+      responseMap: { 0: "Cooking", 1: "Cooking", 2: "Dev", 3: "Dev" },
+    });
+
+    await handleOrganizeClick({ now: () => 8000 });
+    // Flush deferred TabGroupCreate setTimeout(..., 0) hooks to ensure they do not re-paint colors.
+    await new Promise((r) => setTimeout(r, 10));
+
+    const cooking = findGroupByLabel("Cooking", "ws-a");
+    const dev = findGroupByLabel("Dev", "ws-a");
+    assert.ok(cooking, "expected Cooking Fresh Rebuild group");
+    assert.ok(dev, "expected Dev Fresh Rebuild group");
+
+    assert.equal(cooking.classList.contains(GROUP_STYLE_CLASSES.minimal), true);
+    assertClearedGroupColors(cooking);
+    assert.equal(cooking.classList.contains(GROUP_STYLE_CLASSES.hasIcon), false);
+
+    assert.equal(dev.classList.contains(GROUP_STYLE_CLASSES.minimal), true);
+    assertClearedGroupColors(dev);
+    assert.equal(dev.classList.contains(GROUP_STYLE_CLASSES.hasIcon), true);
+    assert.equal(dev.style.getPropertyValue(GROUP_STYLE_PROPS.icon), JSON.stringify("💻"));
+  });
+
+  it("applies minimal style to Group Once (transient) and Preview Only (identify-only) groups", async (t) => {
+    const { prefs, env } = setupPass2Env(t, {
+      workspaces: ["ws-a"],
+      extraPrefs: {
+        ...ollamaTransientPrefs([{ name: "Dev", domains: ["github.com"], color: "blue" }]),
+        [CONFIG.MINIMAL_STYLE_PREF]: true,
+      },
+    });
+
+    seedFreshRebuildRun(t, {
+      env,
+      tabSpecs: [
+        { url: "https://news1.test/", title: "News 1" },
+        { url: "https://news2.test/", title: "News 2" },
+      ],
+      responseMap: { 0: "News", 1: "News" },
+    });
+
+    await handleOrganizeClick({ now: () => 9000 });
+    const news = findGroupByLabel("News", "ws-a");
+    assert.ok(news);
+    assert.equal(news.classList.contains(GROUP_STYLE_CLASSES.minimal), true);
+    assertClearedGroupColors(news);
+
+    // Direct applyPass2 for identify-only mode also strips Zen default native colors under minimal style.
+    prefs.setStringPref(CONFIG.AI_NEW_GROUP_BEHAVIOR_PREF, "identify-only");
+    const t1 = env.addTab("ws-a", { url: "https://travel1.test/", title: "Flights" });
+    const t2 = env.addTab("ws-a", { url: "https://travel2.test/", title: "Hotels" });
+    applyPass2(
+      {
+        assignedToExisting: [],
+        newGroups: [{ name: "Travel", tabs: [makeTabInfo(t1, 0), makeTabInfo(t2, 1)] }],
+        skipped: [],
+      },
+      "ws-a",
+      [],
+    );
+    const travel = findGroupByLabel("Travel", "ws-a");
+    assert.ok(travel);
+    assert.equal(travel.classList.contains(GROUP_STYLE_CLASSES.minimal), true);
+    assertClearedGroupColors(travel);
+  });
+
+  it("preserves Fresh Rebuild colors when minimal style is off and toggles cleanly with rule-colored groups", async (t) => {
+    const customDataUrl = "data:image/png;base64,iVBORw0KGgo=";
+    const savedRules = [
+      { name: "Dev", domains: ["github.com"], color: "blue", color2: "purple", icon: "custom:star" },
+      { name: "Docs", domains: ["developer.mozilla.org"], color: "#2288cc" },
+    ];
+    const { prefs, env } = setupPass2Env(t, {
+      workspaces: ["ws-a"],
+      extraPrefs: {
+        ...ollamaTransientPrefs(savedRules),
+        [CONFIG.AI_NEW_GROUP_BEHAVIOR_PREF]: "fresh-categories",
+        [CONFIG.MINIMAL_STYLE_PREF]: false,
+        [CONFIG.CUSTOM_ICONS_PREF]: JSON.stringify([
+          { id: "custom:star", name: "Star", dataUrl: customDataUrl },
+        ]),
+      },
+    });
+
+    seedFreshRebuildRun(t, {
+      env,
+      tabSpecs: [
+        { url: "https://recipe1.test/pasta", title: "Pasta" },
+        { url: "https://recipe2.test/soup", title: "Soup" },
+        { url: "https://github.com/a", title: "Repo A" },
+        { url: "https://developer.mozilla.org/a", title: "MDN" },
+      ],
+      responseMap: { 0: "Cooking", 1: "Cooking", 2: "Dev", 3: "Docs" },
+    });
+
+    await handleOrganizeClick({ now: () => 10000 });
+
+    const cooking = findGroupByLabel("Cooking", "ws-a");
+    const dev = findGroupByLabel("Dev", "ws-a");
+    const docs = findGroupByLabel("Docs", "ws-a");
+    assert.ok(cooking && dev && docs);
+
+    // Non-minimal Fresh Rebuild keeps assigned color on new non-rule group and preserves rule styling.
+    assert.equal(cooking.classList.contains(GROUP_STYLE_CLASSES.minimal), false);
+    assert.ok(cooking.style.getPropertyValue(GROUP_STYLE_PROPS.color).startsWith("var(--tab-group-"));
+    assert.equal(dev.color, "blue");
+    assert.equal(dev.classList.contains(GROUP_STYLE_CLASSES.hasGradient), true);
+    assert.equal(dev.classList.contains(GROUP_STYLE_CLASSES.hasCustomIcon), true);
+    assert.equal(docs.style.getPropertyValue(GROUP_STYLE_PROPS.color), "#2288cc");
+
+    // Toggling minimal ON strips colors on ALL groups (rule + Fresh Rebuild) while keeping custom icons.
+    prefs.setBoolPref(CONFIG.MINIMAL_STYLE_PREF, true);
+    syncAllGroupColors("ws-a", savedRules);
+    for (const g of [cooking, dev, docs]) {
+      assert.equal(g.classList.contains(GROUP_STYLE_CLASSES.minimal), true);
+      assertClearedGroupColors(g);
+    }
+    assert.equal(dev.classList.contains(GROUP_STYLE_CLASSES.hasCustomIcon), true);
+
+    // Toggling minimal OFF removes .zao-minimal and restores both rule styling and Fresh Rebuild color.
+    prefs.setBoolPref(CONFIG.MINIMAL_STYLE_PREF, false);
+    syncAllGroupColors("ws-a", savedRules);
+    assert.equal(cooking.classList.contains(GROUP_STYLE_CLASSES.minimal), false);
+    assert.equal(
+      cooking.style.getPropertyValue(GROUP_STYLE_PROPS.color),
+      `var(--tab-group-${cooking.color})`,
+    );
+    assert.equal(dev.classList.contains(GROUP_STYLE_CLASSES.minimal), false);
+    assert.equal(dev.color, "blue");
+    assert.equal(dev.classList.contains(GROUP_STYLE_CLASSES.hasGradient), true);
+    assert.equal(dev.classList.contains(GROUP_STYLE_CLASSES.hasCustomIcon), true);
+    assert.equal(docs.classList.contains(GROUP_STYLE_CLASSES.minimal), false);
+    assert.equal(docs.style.getPropertyValue(GROUP_STYLE_PROPS.color), "#2288cc");
   });
 });

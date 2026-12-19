@@ -11,10 +11,12 @@ import { CONFIG, LOG, PRESET_COLORS, closestFolderGroup, isZenColorName } from "
 import {
   readRulesPref,
   writeRulesPref,
+  isMinimalStyle,
   getAIExistingBehavior,
   getAINewGroupBehavior,
   getLocalAIBatchSize,
 } from "./rules.mjs";
+import { readCustomIconsPref } from "./custom-icons.mjs";
 import {
   DEFAULT_AI_EXISTING_BEHAVIOR,
   DEFAULT_AI_NEW_GROUP_BEHAVIOR,
@@ -26,7 +28,7 @@ import {
   getWorkspaceFolderGroups,
   expandIfCollapsed,
   collapseGroup,
-  applyGroupColor,
+  applyGroupAppearance,
   findSafeInsertAnchor,
 } from "./groups.mjs";
 import { showToast } from "./ui-toast.mjs";
@@ -1127,8 +1129,12 @@ export const applyPass2 = (pass2Result, workspaceId, rules) => {
 
   // Seed the in-use color set from existing rules so new AI groups don't
   // duplicate them. Updated as each new group is created within this batch.
+  const safeRules = Array.isArray(rules) ? rules : [];
+  const ruleByName = new Map(safeRules.map((r) => [r.name, r]));
+  const minimal = isMinimalStyle();
+  const customIcons = readCustomIconsPref();
   const usedColors = new Set(
-    (Array.isArray(rules) ? rules : [])
+    safeRules
       .map((r) => r.color)
       .filter((c) => typeof c === "string" && c.length > 0)
   );
@@ -1186,6 +1192,11 @@ export const applyPass2 = (pass2Result, workspaceId, rules) => {
           const existingColor = isZenColorName(existingGroup.color) ? existingGroup.color : null;
           newRuleAdditions.push({ name: cluster.name, hostnames, color: existingColor });
         }
+        applyGroupAppearance(existingGroup, ruleByName.get(cluster.name) || null, {
+          minimal,
+          customIcons,
+          syncMinimalClass: true,
+        });
       } catch (e) {
         console.error(`${LOG} AI: failed to merge cluster into existing group "${cluster.name}":`, e);
       }
@@ -1212,8 +1223,15 @@ export const applyPass2 = (pass2Result, workspaceId, rules) => {
       if (!newGroup) continue;
       newGroupsCreated++;
 
-      // Defensive: Zen's addTabGroup may ignore the color option on older APIs.
-      applyGroupColor(newGroup, color);
+      // Respect Look & Feel visual settings (minimal mode clears Zen's native
+      // color vars and adds .zao-minimal; otherwise apply any matching rule
+      // appearance or the picked color defensively).
+      applyGroupAppearance(newGroup, ruleByName.get(cluster.name) || null, {
+        minimal,
+        customIcons,
+        fallbackColor: color,
+        syncMinimalClass: true,
+      });
 
       if (isAutoAdd && hostnames.length > 0) {
         // Include the chosen color so syncAllGroupColors keeps it on future tidy-clicks.
@@ -1222,7 +1240,8 @@ export const applyPass2 = (pass2Result, workspaceId, rules) => {
         openZenEditModalForGroup(newGroup);
         // Persisting the renamed group as a rule requires the tab's "Add to Rule…" submenu.
       }
-      // "transient" - group exists in sidebar (with color) but rules aren't touched.
+      // "transient" / "fresh-categories" / "identify-only" - group exists in sidebar
+      // styled per Look & Feel without mutating saved rules.
     } catch (e) {
       console.error(`${LOG} AI: failed to create new group "${cluster.name}":`, e);
     }

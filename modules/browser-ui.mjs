@@ -55,6 +55,8 @@ const SEPARATOR_SELECTOR = ".pinned-tabs-container-separator";
 const activeProgressByWorkspace = new WeakMap();
 
 const USER_SCROLL_EVENTS = ["wheel", "pointerdown", "touchstart"];
+const USER_SCROLL_LISTENER_OPTS = Object.freeze({ capture: true, passive: true });
+const SCROLL_GUARD_TIMEOUT_MS = 1000;
 const activeScrollGuardByBox = new WeakMap();
 
 const cancelAnimFrame = (id) => {
@@ -100,7 +102,7 @@ const computeTargetScrollTop = (workspaceEl, scroller) => {
 
   const rawTarget = Math.max(0, Math.floor(sepContentTop));
   const scrollHeight = Number(scroller.scrollHeight);
-  if (Number.isFinite(scrollHeight) && scrollHeight > clientHeight) {
+  if (Number.isFinite(scrollHeight) && scrollHeight > 0) {
     return Math.min(rawTarget, Math.max(0, scrollHeight - clientHeight));
   }
   return rawTarget;
@@ -111,9 +113,10 @@ const computeTargetScrollTop = (workspaceEl, scroller) => {
  * offset keeping `.pinned-tabs-container-separator` visible) and neutralize
  * Zen's async tab-move scroll jumps (`_backgroundTabScrollPromise`,
  * `promiseDocumentFlushed`, and `_ensureElementIsVisibleAnimationFrame`).
- * Cancels immediately if the user scrolls manually or a newer call supersedes it.
+ * Cancels immediately if the user scrolls manually, a newer call supersedes it,
+ * or the bounded safety timeout elapses.
  */
-export function scrollWorkspaceToTop(workspaceId) {
+export function scrollWorkspaceToTop(workspaceId, opts = {}) {
   const workspaceEl = getWorkspaceElement(workspaceId);
   const arrowScrollbox = workspaceEl?.scrollbox;
   const scroller = arrowScrollbox?.scrollbox;
@@ -121,10 +124,15 @@ export function scrollWorkspaceToTop(workspaceId) {
 
   activeScrollGuardByBox.get(arrowScrollbox)?.();
 
+  // Capture on the ancestor workspace element so manual wheel scrolling cancels
+  // before Zen 1.27b's capture-phase wheel handler on arrowScrollbox calls
+  // stopImmediatePropagation().
+  const eventTarget = workspaceEl?.addEventListener ? workspaceEl : arrowScrollbox;
   const targetTop = computeTargetScrollTop(workspaceEl, scroller);
   let userCancelled = false;
   let cleanedUp = false;
   let pendingRafId = 0;
+  let fallbackTimer = null;
 
   const snapTop = () => {
     if (arrowScrollbox._ensureElementIsVisibleAnimationFrame) {
@@ -146,12 +154,16 @@ export function scrollWorkspaceToTop(workspaceId) {
     if (activeScrollGuardByBox.get(arrowScrollbox) === cleanup) {
       activeScrollGuardByBox.delete(arrowScrollbox);
     }
+    if (fallbackTimer !== null) {
+      clearTimeout(fallbackTimer);
+      fallbackTimer = null;
+    }
     if (pendingRafId) {
       cancelAnimFrame(pendingRafId);
       pendingRafId = 0;
     }
     for (const evt of USER_SCROLL_EVENTS) {
-      arrowScrollbox.removeEventListener?.(evt, onUserScroll);
+      eventTarget.removeEventListener?.(evt, onUserScroll, USER_SCROLL_LISTENER_OPTS);
     }
   };
 
@@ -162,7 +174,7 @@ export function scrollWorkspaceToTop(workspaceId) {
 
   activeScrollGuardByBox.set(arrowScrollbox, cleanup);
   for (const evt of USER_SCROLL_EVENTS) {
-    arrowScrollbox.addEventListener?.(evt, onUserScroll, { passive: true });
+    eventTarget.addEventListener?.(evt, onUserScroll, USER_SCROLL_LISTENER_OPTS);
   }
 
   snapTop();
@@ -206,6 +218,11 @@ export function scrollWorkspaceToTop(workspaceId) {
     return;
   }
 
+  const guardTimeoutMs =
+    Number(opts?.guardTimeoutMs) > 0 ? Number(opts.guardTimeoutMs) : SCROLL_GUARD_TIMEOUT_MS;
+  fallbackTimer = setTimeout(cleanup, guardTimeoutMs);
+  fallbackTimer?.unref?.();
+
   Promise.all(pending).then(() => {
     if (userCancelled || cleanedUp) return;
     snapTop();
@@ -220,6 +237,7 @@ export function scrollWorkspaceToTop(workspaceId) {
         snapTop();
         cleanup();
       });
+      if (!pendingRafId) cleanup();
     } catch {
       cleanup();
     }

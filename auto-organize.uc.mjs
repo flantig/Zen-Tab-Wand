@@ -58,8 +58,8 @@ const tryInitializeBrowser = () => {
       // (the TabGroupCreate event already fired by the time the listener registered).
       const workspaceId = window.gZenWorkspaces?.activeWorkspace;
       if (workspaceId) {
-        const rules = readRulesPref();
-        if (rules) syncAllGroupColors(workspaceId, rules);
+        const rules = readRulesPref() || [];
+        syncAllGroupColors(workspaceId, rules);
       }
 
       // If the user has Ollama selected AND opted into warmup, preload the
