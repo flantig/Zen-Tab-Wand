@@ -89,12 +89,20 @@ func TestProgressAssertionHelpers(t *testing.T) {
 	}
 
 	one := 1.0
+	flushSepLine := domRect{X: 11, Y: 134.5, Width: 101.27, Height: 1}
+	wandIcon := domRect{X: 114.27, Y: 127, Width: 16, Height: 16}
+	boxRect := domRect{X: 114.27, Y: 127, Width: 16, Height: 16}
+	centeredRing := domRect{X: 111.27, Y: 124, Width: 22, Height: 22}
+	centeredStop := domRect{X: 119.77, Y: 132.5, Width: 5, Height: 5}
 	if !matchesIndeterminateStyle(wandState{
 		Ready:               true,
 		HasSVG:              true,
 		Opacity:             &one,
 		ProgressState:       progressStateIndeterminate,
 		ProgressColor:       progressDefaultColor,
+		SeparatorLineRect:   flushSepLine,
+		WandIconRect:        wandIcon,
+		BoxRect:             boxRect,
 		SeparatorAnimations: []string{"zao-progress-shimmer"},
 		Animations:          []string{"zao-thinking-pulse"},
 	}, "shimmer") {
@@ -106,6 +114,9 @@ func TestProgressAssertionHelpers(t *testing.T) {
 		Opacity:             &one,
 		ProgressState:       progressStateIndeterminate,
 		ProgressColor:       progressDefaultColor,
+		SeparatorLineRect:   flushSepLine,
+		WandIconRect:        wandIcon,
+		BoxRect:             boxRect,
 		SeparatorAnimations: []string{"zao-progress-solid-slide"},
 		Animations:          []string{"zao-thinking-pulse"},
 	}, "shimmer") {
@@ -120,6 +131,8 @@ func TestProgressAssertionHelpers(t *testing.T) {
 		StopOpacity:           &one,
 		RingDisplay:           "block",
 		RingOpacity:           &one,
+		RingRect:              centeredRing,
+		StopRect:              centeredStop,
 		RingAnimations:        []string{"zao-spin"},
 		RingArcOffset:         &offset72,
 		ButtonBackgroundColor: "rgba(0, 0, 0, 0)",
@@ -135,7 +148,10 @@ func TestProgressAssertionHelpers(t *testing.T) {
 		ProgressPct:         "60%",
 		ProgressColor:       progressDefaultColor,
 		SeparatorRect:       domRect{Width: 200},
-		SeparatorAfterWidth: "120px",
+		SeparatorLineRect:   flushSepLine,
+		WandIconRect:        wandIcon,
+		BoxRect:             boxRect,
+		SeparatorAfterWidth: "60.8px",
 		SeparatorAnimations: []string{"zao-progress-sheen"},
 	}
 	if !matchesDeterminateStyle(baseDet, "shimmer") {
@@ -151,9 +167,23 @@ func TestProgressAssertionHelpers(t *testing.T) {
 		StopDisplay:           "block",
 		StopOpacity:           &one,
 		StopColor:             "rgb(224, 108, 117)",
+		RingRect:              centeredRing,
+		StopRect:              centeredStop,
 		ButtonBackgroundColor: "transparent",
 	}, "ring") {
 		t.Fatal("expected valid ring hover-stop state to match")
+	}
+	if matchesHoverStop(wandState{
+		Hovered:               true,
+		WandDisplay:           "none",
+		StopDisplay:           "block",
+		StopOpacity:           &one,
+		StopColor:             "rgb(224, 108, 117)",
+		RingRect:              domRect{X: 114.27, Y: 124, Width: 22, Height: 22},
+		StopRect:              centeredStop,
+		ButtonBackgroundColor: "transparent",
+	}, "ring") {
+		t.Fatal("expected off-center ring hover-stop state to fail")
 	}
 	if matchesHoverStop(wandState{
 		Hovered:     true,
@@ -172,6 +202,72 @@ func TestProgressAssertionHelpers(t *testing.T) {
 		SeparatorAfterWidth: "90px",
 	}, 0.6, progressWidthTolPct) {
 		t.Fatal("expected 90px/150px to match 60% using SeparatorLineRect")
+	}
+}
+
+func TestGeometryAssertionHelpers(t *testing.T) {
+	ringCentered := domRect{X: 111.27, Y: 124, Width: 22, Height: 22}
+	ringRotated := domRect{X: 106.73, Y: 119.47, Width: 31.07, Height: 31.07}
+	stopCentered := domRect{X: 119.77, Y: 132.5, Width: 5, Height: 5}
+	ringOffX := domRect{X: 114.27, Y: 124, Width: 22, Height: 22}
+	ringOffY := domRect{X: 111.27, Y: 125, Width: 22, Height: 22}
+
+	if !isRingStopCentered(wandState{RingRect: ringCentered, StopRect: stopCentered}) {
+		t.Fatal("expected concentric ring and stop rect to pass isRingStopCentered")
+	}
+	if !isRingStopCentered(wandState{RingRect: ringRotated, StopRect: stopCentered}) {
+		t.Fatal("expected rotated concentric ring bounding box to pass isRingStopCentered")
+	}
+	if isRingStopCentered(wandState{RingRect: ringOffX, StopRect: stopCentered}) {
+		t.Fatal("expected 3px horizontal offset to fail isRingStopCentered")
+	}
+	if isRingStopCentered(wandState{RingRect: ringOffY, StopRect: stopCentered}) {
+		t.Fatal("expected 1px vertical offset to fail isRingStopCentered")
+	}
+	if isRingStopCentered(wandState{RingRect: ringCentered}) {
+		t.Fatal("expected missing stop rect to fail isRingStopCentered")
+	}
+
+	wand := domRect{X: 114.27, Y: 127, Width: 16, Height: 16}
+	box := domRect{X: 114.27, Y: 127, Width: 16, Height: 16}
+	if !isTrackFlushWithWand(wandState{
+		SeparatorLineRect: domRect{X: 11, Width: 101.27},
+		WandIconRect:      wand,
+		BoxRect:           box,
+		WandDisplay:       "block",
+	}) {
+		t.Fatal("expected 2px gap before wand to pass isTrackFlushWithWand")
+	}
+	if !isTrackFlushWithWand(wandState{
+		SeparatorLineRect: domRect{X: 11, Width: 103.27},
+		WandIconRect:      wand,
+		BoxRect:           box,
+		WandDisplay:       "block",
+	}) {
+		t.Fatal("expected 0px flush gap to pass isTrackFlushWithWand")
+	}
+	if isTrackFlushWithWand(wandState{
+		SeparatorLineRect: domRect{X: 11, Width: 95.27},
+		WandIconRect:      wand,
+		BoxRect:           box,
+		WandDisplay:       "block",
+	}) {
+		t.Fatal("expected 8px dead gap to fail isTrackFlushWithWand")
+	}
+	if isTrackFlushWithWand(wandState{
+		SeparatorLineRect: domRect{X: 11, Width: 104.27},
+		WandIconRect:      wand,
+		BoxRect:           box,
+		WandDisplay:       "block",
+	}) {
+		t.Fatal("expected 1px overshoot past wand to fail isTrackFlushWithWand")
+	}
+	if !isTrackFlushWithWand(wandState{
+		SeparatorLineRect: domRect{X: 11, Width: 101.27},
+		WandDisplay:       "none",
+		BoxRect:           box,
+	}) {
+		t.Fatal("expected hidden wand fallback to BoxRect to pass isTrackFlushWithWand")
 	}
 }
 

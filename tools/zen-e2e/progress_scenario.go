@@ -13,8 +13,11 @@ import (
 )
 
 const (
-	progressHoldDur            = 700 * time.Millisecond
+	progressHoldDur            = 1500 * time.Millisecond
 	progressRectTolPx          = 0.5
+	progressCenterTolPx        = 0.5
+	progressTrackGapMinPx      = 0.0
+	progressTrackGapMaxPx      = 4.0
 	progressWidthTolPct        = 0.08
 	progressRingTol            = 2.0
 	progressRingIndetOffset    = 72.0
@@ -101,23 +104,91 @@ func isRingArcOffsetForRatio(s wandState, wantRatio, tol float64) bool {
 	return isRingArcOffsetValue(s, 100.0*(1.0-wantRatio), tol)
 }
 
+func rectCenter(r domRect) (float64, float64) {
+	return r.X + r.Width*0.5, r.Y + r.Height*0.5
+}
+
+func ringStopCenterDelta(s wandState) (float64, float64, bool) {
+	if s.RingRect.Width <= 0 || s.RingRect.Height <= 0 || s.StopRect.Width <= 0 || s.StopRect.Height <= 0 {
+		return 0, 0, false
+	}
+	rcx, rcy := rectCenter(s.RingRect)
+	scx, scy := rectCenter(s.StopRect)
+	return rcx - scx, rcy - scy, true
+}
+
+// isRingStopCentered verifies the stop icon square and progress ring share the
+// same center within progressCenterTolPx on both axes (valid even while rotating).
+func isRingStopCentered(s wandState) bool {
+	dx, dy, ok := ringStopCenterDelta(s)
+	return ok && math.Abs(dx) <= progressCenterTolPx && math.Abs(dy) <= progressCenterTolPx
+}
+
+func trackWandGap(s wandState) (float64, bool) {
+	if s.SeparatorLineRect.Width <= 0 {
+		return 0, false
+	}
+	wandLeft := s.WandIconRect.X
+	hasWand := s.WandIconRect.Width > 0 && s.WandDisplay != "none"
+	if !hasWand {
+		if s.BoxRect.Width <= 0 {
+			return 0, false
+		}
+		wandLeft = s.BoxRect.X
+	}
+	trackRight := s.SeparatorLineRect.X + s.SeparatorLineRect.Width
+	return wandLeft - trackRight, true
+}
+
+// isTrackFlushWithWand verifies the active separator track ends within
+// [0, 4]px before the wand icon's left edge (or .toolbarbutton-box when hidden).
+func isTrackFlushWithWand(s wandState) bool {
+	gap, ok := trackWandGap(s)
+	return ok && gap >= progressTrackGapMinPx && gap <= progressTrackGapMaxPx
+}
+
+func formatGeomSummary(s wandState, style string) string {
+	if style == "ring" {
+		dx, dy, ok := ringStopCenterDelta(s)
+		if !ok {
+			return fmt.Sprintf("ringCenterDelta=missing(ring=%.1fx%.1f stop=%.1fx%.1f)",
+				s.RingRect.Width, s.RingRect.Height, s.StopRect.Width, s.StopRect.Height)
+		}
+		return fmt.Sprintf("ringCenterDelta=(%.2f,%.2f)px", dx, dy)
+	}
+	gap, ok := trackWandGap(s)
+	if !ok {
+		return "trackGap=missing"
+	}
+	return fmt.Sprintf("trackGap=%.2fpx sepLine=%.1f..%.1f wandX=%.1f boxX=%.1f",
+		gap, s.SeparatorLineRect.X, s.SeparatorLineRect.X+s.SeparatorLineRect.Width, s.WandIconRect.X, s.BoxRect.X)
+}
+
+func hasActiveRingChrome(s wandState) bool {
+	return s.WandDisplay == "none" &&
+		hasVisibleStop(s) &&
+		hasVisibleRing(s) &&
+		isRingStopCentered(s) &&
+		isTransparentColor(s.ButtonBackgroundColor)
+}
+
 func matchesIndeterminateStyle(s wandState, style string) bool {
 	if s.ProgressState != progressStateIndeterminate || !strings.EqualFold(s.ProgressColor, progressDefaultColor) {
 		return false
 	}
 	if style == "ring" {
-		return s.WandDisplay == "none" &&
-			hasVisibleStop(s) &&
-			hasVisibleRing(s) &&
+		return hasActiveRingChrome(s) &&
 			slices.Contains(s.RingAnimations, "zao-spin") &&
-			isRingArcOffsetValue(s, progressRingIndetOffset, progressRingTol) &&
-			isTransparentColor(s.ButtonBackgroundColor)
+			isRingArcOffsetValue(s, progressRingIndetOffset, progressRingTol)
 	}
 	wantSepAnim := "zao-progress-shimmer"
 	if style == "solid" {
 		wantSepAnim = "zao-progress-solid-slide"
 	}
-	return s.isFullOpacity() && slices.Contains(s.SeparatorAnimations, wantSepAnim) && len(s.Animations) > 0
+	return s.isFullOpacity() &&
+		isTrackFlushWithWand(s) &&
+		slices.Contains(s.SeparatorAnimations, wantSepAnim) &&
+		len(s.Animations) > 0
 }
 
 func matchesDeterminateStyle(s wandState, style string) bool {
@@ -127,15 +198,15 @@ func matchesDeterminateStyle(s wandState, style string) bool {
 		return false
 	}
 	if style == "ring" {
-		return s.WandDisplay == "none" &&
-			hasVisibleStop(s) &&
-			hasVisibleRing(s) &&
-			isRingArcOffsetForRatio(s, 0.6, progressRingTol) &&
-			isTransparentColor(s.ButtonBackgroundColor)
+		return hasActiveRingChrome(s) &&
+			isRingArcOffsetForRatio(s, 0.6, progressRingTol)
 	}
 	hasSheen := slices.Contains(s.SeparatorAnimations, "zao-progress-sheen")
 	sheenOK := (style == "shimmer" && hasSheen) || (style == "solid" && !hasSheen)
-	return s.isFullOpacity() && isSeparatorProgressWidth(s, 0.6, progressWidthTolPct) && sheenOK
+	return s.isFullOpacity() &&
+		isTrackFlushWithWand(s) &&
+		isSeparatorProgressWidth(s, 0.6, progressWidthTolPct) &&
+		sheenOK
 }
 
 func matchesHoverStop(s wandState, style string) bool {
@@ -143,7 +214,7 @@ func matchesHoverStop(s wandState, style string) bool {
 		return false
 	}
 	if style == "ring" {
-		return isTransparentColor(s.ButtonBackgroundColor)
+		return isTransparentColor(s.ButtonBackgroundColor) && isRingStopCentered(s)
 	}
 	return true
 }
@@ -271,8 +342,8 @@ func buildProgressPhases(
 				return rectStable(*baselineRect, s.ButtonRect, progressRectTolPx) && matchesIndeterminateStyle(s, style)
 			},
 			detail: func(s wandState, _ string) string {
-				return fmt.Sprintf("state=%q color=%q wand=%s wandDisplay=%q sepAnims=%v ringAnims=%v wandAnims=%v arcOffset=%s stop=%q ring=%q bg=%q rect=%.1fx%.1f@(%.1f,%.1f)(base %.1fx%.1f@(%.1f,%.1f))",
-					s.ProgressState, s.ProgressColor, s.opacityString(), s.WandDisplay, s.SeparatorAnimations, s.RingAnimations, s.Animations, formatRingOffset(s.RingArcOffset), s.StopDisplay, s.RingDisplay, s.ButtonBackgroundColor,
+				return fmt.Sprintf("state=%q color=%q wand=%s wandDisplay=%q %s sepAnims=%v ringAnims=%v wandAnims=%v arcOffset=%s stop=%q ring=%q bg=%q rect=%.1fx%.1f@(%.1f,%.1f)(base %.1fx%.1f@(%.1f,%.1f))",
+					s.ProgressState, s.ProgressColor, s.opacityString(), s.WandDisplay, formatGeomSummary(s, style), s.SeparatorAnimations, s.RingAnimations, s.Animations, formatRingOffset(s.RingArcOffset), s.StopDisplay, s.RingDisplay, s.ButtonBackgroundColor,
 					s.ButtonRect.Width, s.ButtonRect.Height, s.ButtonRect.X, s.ButtonRect.Y,
 					baselineRect.Width, baselineRect.Height, baselineRect.X, baselineRect.Y)
 			},
@@ -293,8 +364,8 @@ func buildProgressPhases(
 				return rectStable(*baselineRect, s.ButtonRect, progressRectTolPx) && matchesDeterminateStyle(s, style)
 			},
 			detail: func(s wandState, _ string) string {
-				return fmt.Sprintf("state=%q color=%q pct=%q afterW=%q sepW=%.1f sepAnims=%v arcOffset=%s bg=%q wand=%s wandDisplay=%q",
-					s.ProgressState, s.ProgressColor, s.ProgressPct, s.SeparatorAfterWidth, s.SeparatorRect.Width, s.SeparatorAnimations, formatRingOffset(s.RingArcOffset), s.ButtonBackgroundColor, s.opacityString(), s.WandDisplay)
+				return fmt.Sprintf("state=%q color=%q pct=%q afterW=%q sepW=%.1f %s sepAnims=%v arcOffset=%s bg=%q wand=%s wandDisplay=%q",
+					s.ProgressState, s.ProgressColor, s.ProgressPct, s.SeparatorAfterWidth, s.SeparatorRect.Width, formatGeomSummary(s, style), s.SeparatorAnimations, formatRingOffset(s.RingArcOffset), s.ButtonBackgroundColor, s.opacityString(), s.WandDisplay)
 			},
 		},
 		{
@@ -312,8 +383,8 @@ func buildProgressPhases(
 				if s.StopOpacity != nil {
 					stopOp = fmt.Sprintf("%.3f", *s.StopOpacity)
 				}
-				return fmt.Sprintf("hovered=%v wandDisplay=%q stop=%q stopOpacity=%s stopColor=%q bg=%q method=%s",
-					s.Hovered, s.WandDisplay, s.StopDisplay, stopOp, s.StopColor, s.ButtonBackgroundColor, method)
+				return fmt.Sprintf("hovered=%v wandDisplay=%q stop=%q stopOpacity=%s stopColor=%q %s bg=%q method=%s",
+					s.Hovered, s.WandDisplay, s.StopDisplay, stopOp, s.StopColor, formatGeomSummary(s, style), s.ButtonBackgroundColor, method)
 			},
 		},
 		makeIdleCheckPhase(ctx, c, env, prefix, "settle", phaseHoldDur, setState),
