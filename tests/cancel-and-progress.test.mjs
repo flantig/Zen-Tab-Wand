@@ -95,6 +95,11 @@ const OLLAMA_BASE_PREFS = Object.freeze({
   [PROGRESS_COLOR_PREF]: "#33aa77",
 });
 
+const SKIP_ONLY_PREFS = Object.freeze({
+  [CONFIG.AI_ENGINE_PREF]: "off",
+  [CONFIG.SKIP_DOMAINS_PREF]: JSON.stringify(["skip.test"]),
+});
+
 const setupClickEnv = (t, extraPrefs = {}) => {
   const env = createFakeZenEnv({ workspaces: ["ws-a", "ws-b"], activeWorkspace: "ws-a" });
   const restoreEnv = env.install();
@@ -444,10 +449,7 @@ describe("single-flight guard, double-click grace, and live progress wiring", ()
   });
 
   it("settles tab list on non-aborted early return after pre-Pass-2 DOM mutations", async (t) => {
-    const { env } = setupClickEnv(t, {
-      [CONFIG.AI_ENGINE_PREF]: "off",
-      [CONFIG.SKIP_DOMAINS_PREF]: "skip.test",
-    });
+    const { env } = setupClickEnv(t, SKIP_ONLY_PREFS);
     env.addTab("ws-a", { url: "https://skip.test/a", title: "Skip Me" });
 
     let invalidateCalls = 0;
@@ -466,7 +468,9 @@ describe("single-flight guard, double-click grace, and live progress wiring", ()
   });
 
   it("clears activeRun and resets wand even when settleTabList or finally cleanup throws", async (t) => {
-    const { env } = setupClickEnv(t, { [CONFIG.AI_ENGINE_PREF]: "off" });
+    const { env } = setupClickEnv(t, SKIP_ONLY_PREFS);
+    env.addTab("ws-a", { url: "https://skip.test/a", title: "Skip A" });
+    env.addTab("ws-b", { url: "https://skip.test/b", title: "Skip B" });
     const btnA = env.getWandButton("ws-a");
     const sepA = btnA.closest(".pinned-tabs-container-separator");
     const origInvalidate = env.gBrowser.tabContainer._invalidateCachedTabs;
