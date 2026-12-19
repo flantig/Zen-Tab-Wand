@@ -141,36 +141,79 @@ const embed = async (input) => {
   }
 };
 
+export const PROGRESS_PHASE = {
+  METADATA: "metadata",
+  OLLAMA: "ollama",
+  MODEL_LOAD: "model-load",
+  EMBEDDING: "embedding",
+  NAMING: "naming",
+};
+
+/**
+ * Safely invoke an optional progress callback so listener errors never abort
+ * tab classification or hide real pipeline failures.
+ */
+export const emitProgress = (onProgress, payload) => {
+  try {
+    onProgress?.(payload);
+  } catch {
+    // Ignore progress callback failures so sorting continues cleanly.
+  }
+};
+
 // Embed an array of {title, hostname} inputs in chunks. `opts.yieldBetween` inserts
 // an `await setTimeout(0)` between chunks so the event loop stays responsive on the
 // large-workspace path. If a whole chunk comes back dead-port, the cached engine
 // promise is invalidated and the chunk retried once (bounded, to avoid a reload loop
-// if the engine genuinely won't load).
+// if the engine genuinely won't load). Honors `opts.signal` between chunks and
+// reports determinate progress via `opts.onProgress`.
 //
 // Exported for ollama.mjs's post-collision name-dedupe check, which reuses this
 // rather than re-implementing engine loading + dead-port retry.
 export const embedBatch = async (inputs, opts = {}) => {
   const batchSize = opts.batchSize ?? CONFIG.AI_EMBEDDING_BATCH_SIZE;
   const yieldBetween = !!opts.yieldBetween;
+  const signal = opts.signal;
+  const onProgress = opts.onProgress;
+  const progressOffset = Number.isFinite(opts.progressOffset) ? opts.progressOffset : 0;
+  const progressTotal = Number.isFinite(opts.progressTotal) ? opts.progressTotal : inputs.length;
   const out = [];
+  if (signal?.aborted || inputs.length === 0) return out;
+  if (!embeddingEnginePromise) {
+    emitProgress(onProgress, {
+      phase: PROGRESS_PHASE.MODEL_LOAD,
+      indeterminate: true,
+      message: "Loading local AI model...",
+    });
+  }
   let alreadyRecreated = false;
   for (let i = 0; i < inputs.length; i += batchSize) {
+    if (signal?.aborted) return out;
     const chunk = inputs.slice(i, i + batchSize);
     let results = await Promise.all(chunk.map(embed));
+    if (signal?.aborted) return out;
     // A genuinely dead engine yields SENTINEL for every input; empty-input rejections come
     // back as plain null, so require at least one SENTINEL and nothing succeeding.
     const someDead = results.some((r) => r === DEAD_PORT_SENTINEL);
     const allDeadOrNull = results.every((r) => r === DEAD_PORT_SENTINEL || r === null);
     if (someDead && allDeadOrNull && !alreadyRecreated) {
-      console.warn(`${LOG} embedBatch: every embed reported "Port does not exist" — invalidating engine cache and retrying chunk`);
+      console.warn(`${LOG} embedBatch: every embed reported "Port does not exist" - invalidating engine cache and retrying chunk`);
       embeddingEnginePromise = null;
       alreadyRecreated = true;
       results = await Promise.all(chunk.map(embed));
+      if (signal?.aborted) return out;
     }
     // Normalize sentinels back to null for a clean "couldn't embed this one" signal.
     for (const r of results) out.push(r === DEAD_PORT_SENTINEL ? null : r);
+    emitProgress(onProgress, {
+      phase: PROGRESS_PHASE.EMBEDDING,
+      indeterminate: false,
+      completed: Math.min(progressTotal, progressOffset + out.length),
+      total: progressTotal,
+    });
     if (yieldBetween && i + batchSize < inputs.length) {
       await new Promise((resolve) => setTimeout(resolve, 0));
+      if (signal?.aborted) return out;
     }
   }
   return out;
@@ -187,10 +230,14 @@ export const embedBatch = async (inputs, opts = {}) => {
 // rule) would show up here AND as an unmatched candidate this run, self-matching at
 // cosine 1.0.
 const computeExistingGroupTabEmbeddings = async (workspaceId, rules, excludeTabs = new Set(), opts = {}) => {
-  const { batchSize, yieldBetween } = opts;
+  const { batchSize, yieldBetween, signal, onProgress } = opts;
+  const groupEmbeddings = new Map(); // groupName -> number[][]
+  if (signal?.aborted) return groupEmbeddings;
+
   const ruleNames = new Set(rules.map((r) => r.name));
-  const groupEmbeddings = new Map(); // groupName → number[][]
   const groups = getWorkspaceFolderGroups(workspaceId);
+  const work = [];
+  let totalInputs = 0;
   for (const groupEl of groups) {
     const label = groupEl.getAttribute("label");
     if (!label || !ruleNames.has(label)) continue;
@@ -207,7 +254,24 @@ const computeExistingGroupTabEmbeddings = async (workspaceId, rules, excludeTabs
       })(),
     })).filter((i) => i.title);
     if (inputs.length === 0) continue;
-    const embs = (await embedBatch(inputs, { batchSize, yieldBetween })).filter((v) => v);
+    work.push({ label, inputs });
+    totalInputs += inputs.length;
+  }
+
+  let progressOffset = 0;
+  for (const { label, inputs } of work) {
+    if (signal?.aborted) return new Map();
+    const rawEmbs = await embedBatch(inputs, {
+      batchSize,
+      yieldBetween,
+      signal,
+      onProgress,
+      progressOffset,
+      progressTotal: totalInputs,
+    });
+    if (signal?.aborted) return new Map();
+    progressOffset += inputs.length;
+    const embs = rawEmbs.filter((v) => v);
     if (embs.length === 0) continue;
     groupEmbeddings.set(label, embs);
   }
@@ -284,18 +348,29 @@ const loadTopicEngine = () => {
 
 // Name a fresh cluster with the bundled topic model; fall back to Wand's
 // hostname stitch when the model is unavailable or returns junk.
-const nameClusterWithTopic = async (members) => {
+const nameClusterWithTopic = async (members, opts = {}) => {
+  const { signal, onProgress } = opts;
+  if (signal?.aborted) return "";
   const titles = members.map((m) => m.title).filter(Boolean);
   const fallback = () => nameClusterFromHostnames(members);
   if (titles.length === 0) return fallback();
   try {
     const keywords = extractTidyKeywords(titles);
     const input = `Topic from keywords: ${keywords.join(", ")}. titles:\n${titles.join("\n")}`;
+    if (!topicEnginePromise) {
+      emitProgress(onProgress, {
+        phase: PROGRESS_PHASE.MODEL_LOAD,
+        indeterminate: true,
+        message: "Loading local AI model...",
+      });
+    }
     const engine = await loadTopicEngine();
+    if (signal?.aborted) return "";
     const aiResult = await engine.run({
       args: [input],
       options: { max_new_tokens: 8, temperature: 0.7 },
     });
+    if (signal?.aborted) return "";
     let name = (aiResult[0]?.generated_text || "")
       .split("\n")
       .map((l) => l.trim())
@@ -312,6 +387,7 @@ const nameClusterWithTopic = async (members) => {
     name = titleCaseToken(name).slice(0, 24);
     return name || fallback();
   } catch (e) {
+    if (signal?.aborted) return "";
     console.warn(`${LOG} AI: topic naming failed, hostname fallback:`, e);
     return fallback();
   }
@@ -322,22 +398,26 @@ const nameClusterWithTopic = async (members) => {
 /**
  * Run Pass 2 AI sorting over the Pass-1-unmatched tabs.
  *
- * @param {Array} unmatched   — tab info objects from runPass1 result
- * @param {Array} rules       — current rules (read by caller)
+ * @param {Array} unmatched    - tab info objects from runPass1 result
+ * @param {Array} rules        - current rules (read by caller)
  * @param {string} workspaceId
+ * @param {Object} [runContext] - optional { workspaceId, signal, onProgress }
  * @returns {Promise<{
  *   assignedToExisting: { tabInfo, groupName, similarity }[],
  *   newGroups: { name, tabs[] }[],
  *   skipped: tabInfo[],
+ *   aborted?: boolean,
  *   failed?: string,
  * }>}
  */
-export const runPass2 = async (unmatched, rules, workspaceId) => {
+export const runPass2 = async (unmatched, rules, workspaceId, runContext = {}) => {
+  const { signal, onProgress } = runContext || {};
   const empty = { assignedToExisting: [], newGroups: [], skipped: [] };
   if (!unmatched || unmatched.length === 0) return empty;
+  if (signal?.aborted) return { ...empty, aborted: true };
 
   // Above CONFIG.AI_LOCAL_CHUNK_THRESHOLD unmatched tabs, switch to hostname-deduped
-  // embedding (one representative per unique hostname, e.g. 50 amazon.com tabs → 1
+  // embedding (one representative per unique hostname, e.g. 50 amazon.com tabs -> 1
   // embed) with yielding between batches, to avoid freezing the browser.
   const useChunking = unmatched.length > CONFIG.AI_LOCAL_CHUNK_THRESHOLD;
   const batchSize = useChunking ? getLocalAIBatchSize() : CONFIG.AI_EMBEDDING_BATCH_SIZE;
@@ -350,18 +430,19 @@ export const runPass2 = async (unmatched, rules, workspaceId) => {
     if (useChunking) {
       // First tab encountered per hostname becomes the representative; siblings share
       // its embedding. Guard truthy hostname so hostless tabs (about:*, chrome://,
-      // file://) don't all collapse onto one rep — they fall through to skipped.
+      // file://) don't all collapse onto one rep - they fall through to skipped.
       const repByHostname = new Map();
       for (const t of unmatched) {
         if (t.hostname && !repByHostname.has(t.hostname)) repByHostname.set(t.hostname, t);
       }
       const reps = [...repByHostname.values()];
-      console.log(`${LOG} AI: large workspace (${unmatched.length} > ${CONFIG.AI_LOCAL_CHUNK_THRESHOLD}) — chunking on, deduped to ${reps.length} unique hostname(s), batchSize=${batchSize}`);
+      console.log(`${LOG} AI: large workspace (${unmatched.length} > ${CONFIG.AI_LOCAL_CHUNK_THRESHOLD}) - chunking on, deduped to ${reps.length} unique hostname(s), batchSize=${batchSize}`);
 
       const repEmbeddings = await embedBatch(
         reps.map((t) => ({ title: t.title, hostname: t.hostname })),
-        { batchSize, yieldBetween: true },
+        { batchSize, yieldBetween: true, signal, onProgress },
       );
+      if (signal?.aborted) return { ...empty, aborted: true };
       const hostToEmb = new Map();
       reps.forEach((t, i) => {
         if (repEmbeddings[i]) hostToEmb.set(t.hostname, repEmbeddings[i]);
@@ -370,23 +451,28 @@ export const runPass2 = async (unmatched, rules, workspaceId) => {
     } else {
       const tabEmbeddings = await embedBatch(
         unmatched.map((t) => ({ title: t.title, hostname: t.hostname })),
-        { batchSize },
+        { batchSize, signal, onProgress },
       );
+      if (signal?.aborted) return { ...empty, aborted: true };
       getEmbeddingForTab = (_tabInfo, idx) => tabEmbeddings[idx];
     }
   } catch (e) {
+    if (signal?.aborted) return { ...empty, aborted: true };
     console.error(`${LOG} AI: failed to load embedding engine:`, e);
-    showToast("AI sorting unavailable — embedding model failed to load");
+    showToast("AI sorting unavailable - embedding model failed to load");
     return { ...empty, failed: "embedding engine load failed" };
   }
 
   // 2. Collect per-tab embeddings for existing rule-matched groups (excludes the
-  //    unmatched tabs themselves — see computeExistingGroupTabEmbeddings).
+  //    unmatched tabs themselves - see computeExistingGroupTabEmbeddings).
   const excludeSet = new Set(unmatched.map((t) => t._tab).filter((t) => t));
   const groupTabEmbeddings = await computeExistingGroupTabEmbeddings(workspaceId, rules, excludeSet, {
     batchSize: useChunking ? batchSize : undefined,
     yieldBetween: useChunking,
+    signal,
+    onProgress,
   });
+  if (signal?.aborted) return { ...empty, aborted: true };
   console.log(`${LOG} AI: collected per-tab embeddings for ${groupTabEmbeddings.size} existing group(s): ${[...groupTabEmbeddings.keys()].map((n) => `${n}(${groupTabEmbeddings.get(n).length})`).join(", ") || "(none)"}`);
 
   // 3. Slot each unmatched tab into an existing group using MAX similarity against
@@ -455,14 +541,25 @@ export const runPass2 = async (unmatched, rules, workspaceId) => {
     // Defensive: track what's actually covered so a partitioning bug degrades to "tab
     // reported as skipped" rather than silently vanishing from the Pass-2 result.
     const covered = new Set();
+    const toNameTotal = consolidatedIdxGroups.filter((idx) => idx.length >= 2).length;
+    let namedCount = 0;
     for (const idx of consolidatedIdxGroups) {
+      if (signal?.aborted) return { ...empty, aborted: true };
       idx.forEach((k) => covered.add(k));
       if (idx.length < 2) {
         idx.forEach((k) => skipped.push(remainder[k].info));
         continue;
       }
       const members = idx.map((k) => remainder[k].info);
-      const name = await nameClusterWithTopic(members);
+      const name = await nameClusterWithTopic(members, { signal, onProgress });
+      if (signal?.aborted) return { ...empty, aborted: true };
+      namedCount++;
+      emitProgress(onProgress, {
+        phase: PROGRESS_PHASE.NAMING,
+        indeterminate: false,
+        completed: namedCount,
+        total: toNameTotal,
+      });
       // `_centroid` is internal bookkeeping for the name-collision dedupe pass below;
       // stripped before this function returns.
       const centroid = l2Normalize(averageVectors(idx.map((k) => remainder[k].embedding)));
@@ -721,14 +818,21 @@ export const runPass2Fresh = async (tabs, runContext = {}) => {
       if (snippets[i]) parts.push(snippets[i]);
       return parts.join(" ").trim() || t.hostname || t.title || "";
     });
-    const repEmbeddings = await embedBatch(repInputs, { batchSize, yieldBetween: useChunking });
+    const repEmbeddings = await embedBatch(repInputs, {
+      batchSize,
+      yieldBetween: useChunking,
+      signal: runContext?.signal,
+      onProgress: runContext?.onProgress,
+    });
+    if (runContext?.signal?.aborted) return { ...empty, aborted: true };
     hostToEmb = new Map();
     reps.forEach((t, i) => {
       if (repEmbeddings[i]) hostToEmb.set(t.hostname, repEmbeddings[i]);
     });
   } catch (e) {
+    if (runContext?.signal?.aborted) return { ...empty, aborted: true };
     console.error(`${LOG} Local Fresh: embedding engine failed:`, e);
-    showToast("Local clustering unavailable — embedding model failed to load");
+    showToast("Local clustering unavailable - embedding model failed to load");
     return { ...empty, skipped: tabs, failed: "embedding engine load failed" };
   }
 

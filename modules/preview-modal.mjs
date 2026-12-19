@@ -64,10 +64,18 @@ const groupExistingByTarget = (assignedToExisting) => {
  *   of what's kept in the modal). Lets the user route a pending tab into a
  *   rule-defined group that the AI didn't propose this run.
  *
+ * @param {AbortSignal} [args.signal]
+ *   Optional cancellation signal; if aborted before or while open, closes the
+ *   dialog cleanly, removes listeners, and resolves `null`.
+ *
  * @returns {Promise<Plan | null>} The filtered plan to apply, or null on cancel.
  */
-export const showPreviewModal = ({ plan, onReassignToNew, onAssignToPlanned, onAssignToExisting }) =>
+export const showPreviewModal = ({ plan, onReassignToNew, onAssignToPlanned, onAssignToExisting, signal }) =>
   new Promise((resolve) => {
+    if (signal?.aborted) {
+      resolve(null);
+      return;
+    }
     let currentPlan = clonePlan(plan);
     // Default: every entry is kept.
     const kept = new Set();
@@ -359,6 +367,7 @@ export const showPreviewModal = ({ plan, onReassignToNew, onAssignToPlanned, onA
 
     // ─── Spinner-wrapped action runner ─────────────────────────────────────
     async function runWithSpinner(fn) {
+      if (done || signal?.aborted) return;
       const reassignButtons = [reassignToPlannedBtn, reassignToExistingBtn, reassignToNewBtn];
       const allBtns = [...reassignButtons, cancelBtn, applyBtn];
       const wasDisabled = allBtns.map((b) => b.disabled);
@@ -375,23 +384,26 @@ export const showPreviewModal = ({ plan, onReassignToNew, onAssignToPlanned, onA
       try {
         await fn();
       } catch (e) {
-        console.error(`${LOG} preview modal: action failed:`, e);
+        if (!done && !signal?.aborted) {
+          console.error(`${LOG} preview modal: action failed:`, e);
+        }
       } finally {
         for (const s of spinners) s.remove();
         for (let i = 0; i < reassignButtons.length; i++) reassignButtons[i].textContent = originalTexts[i];
         for (let i = 0; i < allBtns.length; i++) allBtns[i].disabled = wasDisabled[i];
-        render();
+        if (!done) render();
       }
     }
 
     // ─── Re-assign handlers ────────────────────────────────────────────────
     async function onReassignToNewClick() {
-      if (reassignToNewBtn.disabled) return;
+      if (reassignToNewBtn.disabled || done || signal?.aborted) return;
       const pending = pendingTabs();
       if (pending.length === 0) return;
       if (typeof onReassignToNew !== "function") return;
       await runWithSpinner(async () => {
         const result = await onReassignToNew(pending);
+        if (done || signal?.aborted) return;
         const incomingGroups = (result && result.newGroups) || [];
         const newSkipped = (result && result.skipped) || [];
 
@@ -411,7 +423,7 @@ export const showPreviewModal = ({ plan, onReassignToNew, onAssignToPlanned, onA
     }
 
     async function onReassignToPlannedClick() {
-      if (reassignToPlannedBtn.disabled) return;
+      if (reassignToPlannedBtn.disabled || done || signal?.aborted) return;
       const pending = pendingTabs();
       if (pending.length === 0) return;
       const buckets = keptBuckets();
@@ -420,6 +432,7 @@ export const showPreviewModal = ({ plan, onReassignToNew, onAssignToPlanned, onA
 
       await runWithSpinner(async () => {
         const result = await onAssignToPlanned(pending, buckets);
+        if (done || signal?.aborted) return;
         const assignments = (result && result.assignments) || [];
         const newSkipped = (result && result.skipped) || [];
 
@@ -467,13 +480,14 @@ export const showPreviewModal = ({ plan, onReassignToNew, onAssignToPlanned, onA
     }
 
     async function onReassignToExistingClick() {
-      if (reassignToExistingBtn.disabled) return;
+      if (reassignToExistingBtn.disabled || done || signal?.aborted) return;
       const pending = pendingTabs();
       if (pending.length === 0) return;
       if (typeof onAssignToExisting !== "function") return;
 
       await runWithSpinner(async () => {
         const result = await onAssignToExisting(pending);
+        if (done || signal?.aborted) return;
         const assignments = (result && result.assignments) || [];
         const newSkipped = (result && result.skipped) || [];
 
@@ -544,15 +558,18 @@ export const showPreviewModal = ({ plan, onReassignToNew, onAssignToPlanned, onA
 
     // ─── Lifecycle ─────────────────────────────────────────────────────────
     let done = false;
+    const onAbort = () => cleanup(null);
     function cleanup(result) {
       if (done) return;
       done = true;
+      signal?.removeEventListener?.("abort", onAbort);
       try { dialog.close(); } catch {}
       dialog.remove();
       console.log(`${LOG} preview modal closed (apply=${result !== null})`);
       resolve(result);
     }
 
+    signal?.addEventListener?.("abort", onAbort, { once: true });
     render();
     document.body.appendChild(dialog);
     dialog.showModal();
