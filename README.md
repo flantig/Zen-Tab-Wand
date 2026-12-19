@@ -74,7 +74,7 @@ The tab doesn't move — only the rule grows. Click the wand afterwards to actua
 
 The first time you pick **Local** or **Ollama** in settings, a one-shot warning modal explains the resource cost (CPU/RAM for Local, VRAM for Ollama) and asks you to acknowledge before the engine is allowed to run.
 
-Both engines fetch a small page-context snippet (`og:type`, `og:site_name`, first `<h1>`, `<meta name="description">`) for each unmatched tab to classify on more than just the URL.
+Both engines read local page metadata (`og:type`, `og:site_name`, `og:title`, and description) from open tabs and browser history with zero network requests, classifying on more than just the URL.
 
 For Ollama, the default model is `qwen2.5:1.5b` (~1 GB, runs on most GPUs). If you have 8+ GB VRAM, `qwen2.5:7b` is noticeably more accurate — change the model name in settings.
 
@@ -158,7 +158,7 @@ Applies to both engines. The Local engine supports **Preview + Save Rule**, **Gr
 
 ![Preview Only modal](docs/images/plan-mode-modal.png)
 
-Ollama can also propose reviewed title chips (`T`) when **AI title learning** is set to **Review and Save (Simple)** or **Review and Save (Complex)**. Simple proposes chips from tab titles only; Complex can also fetch a small amount of page context and propose chips from that content. Proposed title chips appear in a separate title-rules section of the preview modal and are saved only when kept. Click a title chip to skip just that chip, or click the title-rule card to skip the whole proposal. Local Fresh Rebuild uses titles as transient clustering context but never saves title terms.
+Ollama can also propose reviewed title chips (`T`) when **AI title learning** is set to **Review and Save (Simple)** or **Review and Save (Complex)**. Simple proposes chips from tab titles only; Complex also reads local page metadata from open tabs and browser history and proposes chips from that context. Proposed title chips appear in a separate title-rules section of the preview modal and are saved only when kept. Click a title chip to skip just that chip, or click the title-rule card to skip the whole proposal. Local Fresh Rebuild uses titles as transient clustering context but never saves title terms.
 
 ![Title chip plan mode](docs/images/title-chips.png)
 
@@ -177,7 +177,7 @@ In Ollama **Preview + Save Rule** (new group) and **Move + Save Domain** (existi
 - **Gradient style** — choose how two-color group gradients are drawn. Left to right is the default.
 - **Minimal style** — strips the colored backgrounds and gradients from groups for a flatter look. Rule icons stay visible.
 - **Keep Ollama model warm** — preloads the model at browser startup and keeps it in VRAM between clicks. Faster, but uses VRAM continuously.
-- **AI title learning** — Ollama-only. Simple proposes chips from tab titles; Complex can also propose chips from fetched page context. Reviewed title chips can be added to existing or new title-only rules during modal-confirmed rule growth.
+- **AI title learning:** Ollama-only. Simple proposes chips from tab titles; Complex also proposes chips from local page metadata. Reviewed title chips can be added to existing or new title-only rules during modal-confirmed rule growth.
 - **Local AI batch size** — only used when there are more than 75 unmatched tabs. The Local engine switches into a chunked pipeline that dedupes by hostname (one embedding per unique domain) and yields between batches so the browser stays responsive. Smaller batches = gentler on CPU, larger = faster. Above 500 unmatched tabs a confirmation modal appears before the AI pass runs.
 - **Rule & chip reordering** — drag the `⋮⋮` handle on the left of any row in the Group Rules table to reorder rules (controls both match priority and sidebar group order), and drag `@`/`T` chips within a rule to control tab order inside that group when **Follow Group Rules order** is on.
 - **Persistent collapsed groups** — collapsed/expanded state of every tab-group is saved and re-applied across browser restarts (Zen's own session save drops this).
@@ -197,9 +197,9 @@ Inside the settings panel under **Backup & Restore**:
 ## Privacy
 
 - Rules, colors, gradients, icons, and uploaded custom icon data are saved in your Zen browser prefs. Local only.
-- The Local AI runs entirely on-device using Firefox's bundled model.
-- The Ollama engine talks to `localhost:11434` (or whatever host you configured). Nothing goes to the internet from this mod.
-- The mod fetches `<meta name="description">` snippets from your open tab URLs (to give the AI better context). These fetches use your browser cookies and stay between your browser and the destination site — same as if you'd refreshed the tab.
+- The Local AI runs on-device using Firefox's ML engine (it downloads the `Mozilla/smart-tab-embedding` and `Mozilla/smart-tab-topic` models from Hugging Face once on first use, then runs locally).
+- The Ollama engine talks only to `localhost:11434` (or whatever Ollama host you configured).
+- Page metadata (`og:type`, `og:site_name`, `og:title`, and description) is read locally from open tabs and Firefox's Places history cache with zero network requests. Unloaded tabs are never woken, and no cookies or page requests are sent to destination sites.
 
 ## Reporting bugs
 

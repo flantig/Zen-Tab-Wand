@@ -14,7 +14,8 @@ import {
   getAINewGroupBehavior,
   getLocalAIBatchSize,
 } from "./rules.mjs";
-import { getTabTitle, fetchPageSnippet } from "./tabs.mjs";
+import { getTabTitle } from "./tabs.mjs";
+import { extractTabSnippets, selectHostnameRepresentatives } from "./page-meta.mjs";
 import { findExistingGroup, expandIfCollapsed, applyGroupColor, findSafeInsertAnchor } from "./groups.mjs";
 import { showToast } from "./ui-toast.mjs";
 // Math/naming primitives live in dedupe.mjs — a standalone leaf both this file
@@ -666,39 +667,34 @@ const nameClusterFromSignals = (tabs, snippetByHostname) => {
  * Returns the same shape as `runPass2Ollama`/`runPass2OllamaFresh` so the
  * caller can treat them uniformly.
  *
- * @param {Array} tabs — all eligible tab info objects (Pass 2 fresh-like input)
+ * @param {Array} tabs - all eligible tab info objects (Pass 2 fresh-like input)
+ * @param {Object} [runContext] - optional { workspaceId, signal, onProgress }
  */
-export const runPass2Fresh = async (tabs) => {
+export const runPass2Fresh = async (tabs, runContext = {}) => {
   const empty = { assignedToExisting: [], newGroups: [], skipped: [] };
   if (!tabs || tabs.length === 0) return empty;
+  if (runContext?.signal?.aborted) return { ...empty, aborted: true };
 
-  // Hostname-dedupe + chunked embed (same infra as runPass2's chunked path).
-  const repByHostname = new Map();
-  for (const t of tabs) {
-    if (t.hostname && !repByHostname.has(t.hostname)) repByHostname.set(t.hostname, t);
-  }
-  const reps = [...repByHostname.values()];
+  // Hostname-dedupe preferring loaded tabs so Tier 1 PageInfo metadata is
+  // available whenever any sibling tab for that hostname is awake.
+  const reps = selectHostnameRepresentatives(tabs);
   const useChunking = tabs.length > CONFIG.AI_LOCAL_CHUNK_THRESHOLD;
   const batchSize = useChunking ? getLocalAIBatchSize() : CONFIG.AI_EMBEDDING_BATCH_SIZE;
   console.log(
     `${LOG} Local Fresh: ${tabs.length} tab(s) → ${reps.length} unique hostname(s), batchSize=${batchSize}, chunking=${useChunking}`
   );
 
-  // Fetch page snippets (og:type, og:site_name, h1, description) so the embedder gets
-  // real page context, not just the bare title. fetchPageSnippet has its own 3s
-  // timeout per request; fired in parallel, slow ones drop to "" silently.
+  // Read local page metadata (og:type, og:site_name, og:title, description)
+  // from loaded tabs and Places history with zero network requests.
   const snippetT0 = performance.now();
-  const snippets = await Promise.all(reps.map((t) => {
-    const url = t.url || "";
-    // Only fetch the tab's actual http(s) URL. Non-http(s) tabs (about:*, chrome://, file://,
-    // javascript:, data:, blob:) have no real-world snippet — falling back to a synthetic
-    // https://hostname/ URL would fetch the wrong page (someone else's homepage).
-    if (!url.startsWith("http://") && !url.startsWith("https://")) return "";
-    return fetchPageSnippet(url);
-  }));
+  const snippets = await extractTabSnippets(reps, {
+    signal: runContext?.signal,
+    onProgress: runContext?.onProgress,
+  });
+  if (runContext?.signal?.aborted) return { ...empty, aborted: true };
   const hitCount = snippets.filter((s) => s).length;
   console.log(
-    `${LOG} Local Fresh: fetched page snippets for ${hitCount}/${reps.length} tab(s) in ${Math.round(performance.now() - snippetT0)}ms`
+    `${LOG} Local Fresh: read local page metadata for ${hitCount}/${reps.length} tab(s) in ${Math.round(performance.now() - snippetT0)}ms`
   );
   // Index by hostname so nameClusterFromSignals can look up og:type when
   // picking an intent-style name later.

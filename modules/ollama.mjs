@@ -7,7 +7,7 @@
 
 import { CONFIG, LOG } from "./config.mjs";
 import { getOllamaHost, getOllamaModel, isLocalAIAcknowledged } from "./rules.mjs";
-import { fetchPageSnippet } from "./tabs.mjs";
+import { extractTabSnippets, deduplicatePreferLoaded } from "./page-meta.mjs";
 import { showToast } from "./ui-toast.mjs";
 import { ollamaGenerateJson } from "./ollama-transport.mjs";
 import {
@@ -123,30 +123,65 @@ const addTitleCandidate = (byKey, existingTerms, group, tab, raw, snippet = "") 
   }
 };
 
-const fetchContentCandidateSnippets = async (groups) => {
-  const seen = new Set();
-  const jobs = [];
+// Extract local metadata snippets for Ollama prompts and log timing/hit counts.
+const readTabSnippets = async (tabs, label, runContext = {}) => {
+  const t0 = performance.now();
+  const snippets = await extractTabSnippets(tabs, {
+    signal: runContext?.signal,
+    onProgress: runContext?.onProgress,
+  });
+  const hit = snippets.filter((s) => s).length;
+  console.log(`${LOG} ${label}: read local page metadata for ${hit}/${tabs.length} tab(s) in ${Math.round(performance.now() - t0)}ms`);
+  return snippets;
+};
+
+const emptyPass2Result = (aborted = false) => ({
+  assignedToExisting: [],
+  newGroups: [],
+  skipped: [],
+  ...(aborted ? { aborted: true } : {}),
+});
+
+// Dedup identical tabs (same hostname + title) while preferring loaded tabs so
+// Tier 1 PageInfo metadata is available whenever a duplicate is awake.
+const dedupByHostAndTitle = (tabs, label) => {
+  const res = deduplicatePreferLoaded(
+    tabs,
+    (t) => `${t.hostname || ""}\x00${t.title || ""}`,
+  );
+  if (res.deduped.length < tabs.length) {
+    console.log(`${LOG} ${label}: deduplicated ${tabs.length} tabs -> ${res.deduped.length} unique`);
+  }
+  return res;
+};
+
+const fetchContentCandidateSnippets = async (groups, runContext = {}) => {
+  if (runContext?.signal?.aborted) return [];
+  const candidates = [];
   for (const group of groups) {
     for (const tab of group.tabs || []) {
       const url = tab?.url || "";
       if (!url.startsWith("http://") && !url.startsWith("https://")) continue;
-      if (seen.has(url)) continue;
-      seen.add(url);
-      jobs.push({ group, tab });
-      if (jobs.length >= TITLE_CONTENT_FETCH_LIMIT) break;
+      candidates.push({ group, tab });
     }
-    if (jobs.length >= TITLE_CONTENT_FETCH_LIMIT) break;
   }
+  const jobs = deduplicatePreferLoaded(
+    candidates,
+    (job) => job.tab.url,
+    (job) => job.tab,
+  ).deduped.slice(0, TITLE_CONTENT_FETCH_LIMIT);
 
-  const snippets = await Promise.all(jobs.map(async ({ group, tab }) => ({
-    group,
-    tab,
-    snippet: await fetchPageSnippet(tab.url),
-  })));
-  return snippets.filter((entry) => entry.snippet);
+  const snippets = await extractTabSnippets(jobs.map((job) => job.tab), {
+    signal: runContext?.signal,
+    onProgress: runContext?.onProgress,
+  });
+  if (runContext?.signal?.aborted) return [];
+  return jobs
+    .map(({ group, tab }, i) => ({ group, tab, snippet: snippets[i] }))
+    .filter((entry) => entry.snippet);
 };
 
-const collectTitleTermCandidates = async (plan, rules, mode) => {
+const collectTitleTermCandidates = async (plan, rules, mode, runContext = {}) => {
   const groups = allPlanGroups(plan);
   if (groups.length === 0) return [];
 
@@ -167,7 +202,7 @@ const collectTitleTermCandidates = async (plan, rules, mode) => {
   }
 
   if (mode === "review-save-complex") {
-    const contentEntries = await fetchContentCandidateSnippets(groups);
+    const contentEntries = await fetchContentCandidateSnippets(groups, runContext);
     for (const { group, tab, snippet } of contentEntries) {
       const seenInSnippet = new Set();
       for (const raw of titleTokens(snippet)) {
@@ -198,9 +233,10 @@ const collectTitleTermCandidates = async (plan, rules, mode) => {
     }));
 };
 
-export const proposeTitleTermPatches = async (plan, rules, host, model, mode = "review-save-simple") => {
-  const candidates = await collectTitleTermCandidates(plan, rules, mode);
-  if (candidates.length === 0) return [];
+export const proposeTitleTermPatches = async (plan, rules, host, model, mode = "review-save-simple", runContext = {}) => {
+  if (runContext?.signal?.aborted) return [];
+  const candidates = await collectTitleTermCandidates(plan, rules, mode, runContext);
+  if (runContext?.signal?.aborted || candidates.length === 0) return [];
 
   const prompt = buildTitleTermPrompt(rules, candidates, mode === "review-save-complex" ? "complex" : "simple");
   const r = await ollamaGenerateJson(host, model, prompt);
@@ -328,8 +364,9 @@ const clusterUnmatchedNewGroups = async (leftover, host, model) => {
 // ─── Unified classification ──────────────────────────────────────────────────
 // Single call: each tab gets an existing category, a new one, or "skipped". Followed by a merge pass.
 
-export const unifiedClassifyOllama = async (unmatched, rules, host, model) => {
-  if (!unmatched?.length) return { assignedToExisting: [], newGroups: [], skipped: [] };
+export const unifiedClassifyOllama = async (unmatched, rules, host, model, runContext = {}) => {
+  if (!unmatched?.length) return emptyPass2Result();
+  if (runContext?.signal?.aborted) return emptyPass2Result(true);
 
   // No existing rules → falls back to the dedicated cluster prompt (unified prompt has no categories section to render).
   if (!rules.some((r) => r?.name)) {
@@ -337,33 +374,11 @@ export const unifiedClassifyOllama = async (unmatched, rules, host, model) => {
     return { assignedToExisting: [], newGroups: c.groups, skipped: c.skipped };
   }
 
-  // Dedup identical tabs (same hostname + title) — otherwise duplicate copies
-  // of the same tab can get classified differently in one run. Answer is
-  // replicated back to every original.
-  const dedupKey = (t) => `${t.hostname || ""}\x00${t.title || ""}`;
-  const dedupIndexByKey = new Map();
-  const deduped = [];
-  const origToDeduped = unmatched.map((t) => {
-    const k = dedupKey(t);
-    if (dedupIndexByKey.has(k)) return dedupIndexByKey.get(k);
-    const i = deduped.length;
-    dedupIndexByKey.set(k, i);
-    deduped.push(t);
-    return i;
-  });
-  if (deduped.length < unmatched.length) {
-    console.log(`${LOG} Ollama: deduplicated ${unmatched.length} tabs → ${deduped.length} unique`);
-  }
+  const { deduped, origToDeduped } = dedupByHostAndTitle(unmatched, "Ollama");
 
-  // Each fetch has its own 3s timeout; any failure returns "" so it falls back to title-only context.
-  const t0 = performance.now();
-  const snippets = await Promise.all(deduped.map((t) => {
-    const url = t.url || "";
-    if (!url.startsWith("http://") && !url.startsWith("https://")) return "";
-    return fetchPageSnippet(url);
-  }));
-  const hit = snippets.filter((s) => s).length;
-  console.log(`${LOG} Ollama: fetched page snippets for ${hit}/${deduped.length} tab(s) in ${Math.round(performance.now() - t0)}ms`);
+  // Read local page metadata (zero network requests); missing entries fall back to "".
+  const snippets = await readTabSnippets(deduped, "Ollama", runContext);
+  if (runContext?.signal?.aborted) return emptyPass2Result(true);
   console.groupCollapsed(`${LOG} Ollama snippet detail (collapse)`);
   console.log(
     `${LOG} Ollama snippet detail:\n` +
@@ -551,18 +566,18 @@ const mergeNewCategoriesPass = async (newGroups, host, model) => {
  * Same return shape as runPass2 in ai.mjs so applyPass2() can consume it unchanged.
  * @returns Promise<{ assignedToExisting, newGroups, skipped, failed? }>
  */
-export const runPass2Ollama = async (unmatched, rules) => {
-  const empty = { assignedToExisting: [], newGroups: [], skipped: [] };
-  if (!unmatched?.length) return empty;
+export const runPass2Ollama = async (unmatched, rules, runContext = {}) => {
+  if (!unmatched?.length) return emptyPass2Result();
+  if (runContext?.signal?.aborted) return emptyPass2Result(true);
 
   const host = getOllamaHost();
   const model = getOllamaModel();
   try {
-    return await unifiedClassifyOllama(unmatched, rules, host, model);
+    return await unifiedClassifyOllama(unmatched, rules, host, model, runContext);
   } catch (e) {
     console.error(`${LOG} Ollama unified classification failed:`, e);
     showToast(`Ollama classification failed: ${e.message || e}`);
-    return { ...empty, skipped: unmatched, failed: e.message || String(e) };
+    return { ...emptyPass2Result(), skipped: unmatched, failed: e.message || String(e) };
   }
 };
 
@@ -571,50 +586,30 @@ export const runPass2Ollama = async (unmatched, rules) => {
  * scratch, ignoring existing rules. `assignedToExisting` is always empty.
  * @returns Promise<{ assignedToExisting, newGroups, skipped, failed? }>
  */
-export const runPass2OllamaFresh = async (allTabs) => {
-  const empty = { assignedToExisting: [], newGroups: [], skipped: [] };
-  if (!allTabs?.length) return empty;
+export const runPass2OllamaFresh = async (allTabs, runContext = {}) => {
+  if (!allTabs?.length) return emptyPass2Result();
+  if (runContext?.signal?.aborted) return emptyPass2Result(true);
 
   const host = getOllamaHost();
   const model = getOllamaModel();
 
   try {
-    // Dedup duplicate tabs (same hostname + title) — avoids inconsistent answers across copies of the same tab.
-    const dedupKey = (t) => `${t.hostname || ""}\x00${t.title || ""}`;
-    const dedupIndexByKey = new Map();
-    const deduped = [];
-    const origToDeduped = allTabs.map((t) => {
-      const k = dedupKey(t);
-      if (dedupIndexByKey.has(k)) return dedupIndexByKey.get(k);
-      const i = deduped.length;
-      dedupIndexByKey.set(k, i);
-      deduped.push(t);
-      return i;
-    });
-    if (deduped.length < allTabs.length) {
-      console.log(`${LOG} Ollama fresh: deduplicated ${allTabs.length} tabs → ${deduped.length} unique`);
-    }
+    const { deduped, origToDeduped } = dedupByHostAndTitle(allTabs, "Ollama fresh");
 
-    const t0 = performance.now();
-    const snippets = await Promise.all(deduped.map((t) => {
-      const url = t.url || "";
-      if (!url.startsWith("http://") && !url.startsWith("https://")) return "";
-      return fetchPageSnippet(url);
-    }));
-    const hit = snippets.filter((s) => s).length;
-    console.log(`${LOG} Ollama fresh: fetched snippets for ${hit}/${deduped.length} tab(s) in ${Math.round(performance.now() - t0)}ms`);
+    const snippets = await readTabSnippets(deduped, "Ollama fresh", runContext);
+    if (runContext?.signal?.aborted) return emptyPass2Result(true);
 
     const prompt = buildFreshPrompt(deduped, snippets);
     const r = await ollamaGenerateJson(host, model, prompt);
     if (!r.ok) {
       console.error(`${LOG} Ollama fresh failed (${r.errorType}):`, r.error);
       showToast(`Ollama fresh classification failed: ${r.error}`);
-      return { ...empty, skipped: allTabs, failed: r.error };
+      return { ...emptyPass2Result(), skipped: allTabs, failed: r.error };
     }
     const parsed = r.parsed;
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
       console.warn(`${LOG} Ollama fresh: non-object JSON, returning all as skipped`);
-      return { ...empty, skipped: allTabs };
+      return { ...emptyPass2Result(), skipped: allTabs };
     }
 
     console.debug(`${LOG} Ollama fresh classification:`, parsed);
@@ -652,6 +647,6 @@ export const runPass2OllamaFresh = async (allTabs) => {
   } catch (e) {
     console.error(`${LOG} Ollama fresh classification failed:`, e);
     showToast(`Ollama fresh classification failed: ${e.message || e}`);
-    return { ...empty, skipped: allTabs, failed: e.message || String(e) };
+    return { ...emptyPass2Result(), skipped: allTabs, failed: e.message || String(e) };
   }
 };
