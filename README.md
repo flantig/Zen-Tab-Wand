@@ -10,6 +10,7 @@ A one-click tab tidier for [Zen Browser](https://zen-browser.app), installed via
 - [Installing](#installing)
 - [Quick start](#quick-start)
 - [Growing rules from the tab right-click](#growing-rules-from-the-tab-right-click)
+- [Undo](#undo)
 - [AI engines](#ai-engines)
 - [Setting up Ollama](#setting-up-ollama)
 - [Choosing an AI model](#choosing-an-ai-model)
@@ -63,6 +64,14 @@ Right-click any tab → **Add "host" to Rule…** — a submenu pops up listing 
 The tab doesn't move — only the rule grows. Click the wand afterwards to actually sort tabs based on the new rule.
 
 ![Right-click "Add to Rule…" submenu](docs/images/right-click-submenu.png)
+
+## Undo
+
+Changed your mind after clicking the wand? Right-click the **wand button** (or any tab) and select **Undo last organize**, or press `Ctrl+Alt+Z` (`Cmd+Option+Z` on macOS) when focus is on the browser UI (outside web pages and text inputs).
+
+Undo is tracked per workspace and reverts the most recent organize run in that workspace. It restores your previous tab order, groups, colors/gradients, icons, and collapsed states, and **never** modifies or deletes your saved Group Rules (or Skip Domains).
+
+![Right-click "Undo last organize" menu](docs/images/undo-context-menu.png)
 
 ## AI engines
 
@@ -176,7 +185,6 @@ In Ollama **Preview + Save Rule** (new group) and **Move + Save Domain** (existi
 - **Follow Group Rules order** — when on (default), clicking the wand arranges rule-matched groups top-to-bottom beneath ungrouped tabs to match your Group Rules table, and arranges tabs inside each group to match that rule's chips (ties keep relative order; unmatched tabs sit at the bottom). Turn off to keep manual group and tab positions while still grouping tabs.
 - **Gradient style** — choose how two-color group gradients are drawn. Left to right is the default.
 - **Progress indicator style:** choose how active AI runs animate on the workspace separator: **Accent Shimmer fill**, **Solid separator line fill**, or **Stop square with progress ring**. Accent Shimmer and Solid fill include an inline color picker swatch beside the dropdown; the ring style follows each workspace's foreground color automatically. Clicking the wand again while a run is active cancels it (after a brief 400ms double-click guard).
-- **Undo last organize:** layout-only per-workspace undo restores tab order, groups, collapsed state, and group styling from before the last wand click without reverting saved rules or skip-domain edits. Trigger it via **Undo last organize** in the tab or wand right-click menu, or press `Ctrl+Alt+Z` (`Cmd+Option+Z` on macOS) when focus is outside web content and text fields.
 - **Minimal style** — strips the colored backgrounds and gradients from groups for a flatter look. Rule icons stay visible.
 - **Keep Ollama model warm** — preloads the model at browser startup and keeps it in VRAM between clicks. Faster, but uses VRAM continuously.
 - **AI title learning:** Ollama-only. Simple proposes chips from tab titles; Complex also proposes chips from local page metadata. Reviewed title chips can be added to existing or new title-only rules during modal-confirmed rule growth.
