@@ -2,8 +2,9 @@
 //
 // Extracts structured classification snippets for AI sorting without making
 // any network requests or waking lazy/discarded tabs:
-//   Tier 1 (loaded tabs): tab.description + Zen's PageInfo JSWindowActor
+//   Tier 1 (loaded tabs): Zen's PageInfo JSWindowActor
 //   Tier 2 (unloaded tabs or missing description): Places history metadata cache
+//   Last resort (only if loaded tab's PageInfo failed and Places missed): tab.description
 //   Tier 3 (uncached fallback): ""
 
 export const SNIPPET_MAX_CHARS = 400;
@@ -22,6 +23,7 @@ const isTabInfo = (input) =>
   "_tab" in input || (
     !("linkedBrowser" in input) &&
     !("_linkedBrowser" in input) &&
+    !("linkedPanel" in input) &&
     !("hasAttribute" in input) &&
     !("discarded" in input) &&
     !("description" in input)
@@ -50,15 +52,45 @@ const resolveTabInput = (tabOrInfo) => {
 
 /**
  * Check whether a tab (or tab info wrapper) is currently loaded in memory.
- * Treats pending, discarded, and missing DOM handles as unloaded so callers
- * never trigger lazy tab restoration or actor IPC on sleeping tabs.
+ * Checks XUL <tab> state (pending attribute, discarded attribute, linkedPanel
+ * cleared to null) plus defensive .discarded property so callers never trigger
+ * lazy tab restoration or actor IPC on sleeping tabs.
  */
 export const isTabLoaded = (tabOrInfo) => {
   const { tab } = resolveTabInput(tabOrInfo);
   if (!tab) return false;
   if (tab.hasAttribute?.("pending")) return false;
+  if (tab.hasAttribute?.("discarded")) return false;
+  if ("linkedPanel" in tab && !tab.linkedPanel) return false;
   if (tab.discarded) return false;
   return true;
+};
+
+/**
+ * Deduplicate items by key while preferring a loaded tab over an unloaded
+ * sibling for the same key. Returns { deduped, origToDeduped } so callers
+ * can map results back to every original entry without losing order.
+ */
+export const deduplicatePreferLoaded = (items, getKey, getTab = (item) => item) => {
+  const indexByKey = new Map();
+  const deduped = [];
+  const origToDeduped = [];
+  for (const item of items || []) {
+    const key = getKey(item);
+    const existingIdx = indexByKey.get(key);
+    if (existingIdx !== undefined) {
+      if (!isTabLoaded(getTab(deduped[existingIdx])) && isTabLoaded(getTab(item))) {
+        deduped[existingIdx] = item;
+      }
+      origToDeduped.push(existingIdx);
+      continue;
+    }
+    const idx = deduped.length;
+    indexByKey.set(key, idx);
+    deduped.push(item);
+    origToDeduped.push(idx);
+  }
+  return { deduped, origToDeduped };
 };
 
 /**
@@ -66,19 +98,11 @@ export const isTabLoaded = (tabOrInfo) => {
  * over a pending or discarded tab so Tier 1 PageInfo metadata is available
  * whenever any sibling tab for that hostname is already awake.
  */
-export const selectHostnameRepresentatives = (tabs) => {
-  const repByHostname = new Map();
-  for (const t of tabs || []) {
-    if (!t?.hostname) continue;
-    const existing = repByHostname.get(t.hostname);
-    if (!existing) {
-      repByHostname.set(t.hostname, t);
-    } else if (!isTabLoaded(existing) && isTabLoaded(t)) {
-      repByHostname.set(t.hostname, t);
-    }
-  }
-  return [...repByHostname.values()];
-};
+export const selectHostnameRepresentatives = (tabs) =>
+  deduplicatePreferLoaded(
+    (tabs || []).filter((t) => Boolean(t?.hostname)),
+    (t) => t.hostname,
+  ).deduped;
 
 /**
  * Format structured page metadata into the tagged snippet format expected by
@@ -203,9 +227,11 @@ const safeQuery = (fn, arg, timeoutMs) => {
 
 /**
  * Extract a structured local metadata snippet for a single tab or tab info object.
- * Loaded http(s) tabs read tab.description plus PageInfo:getData (Tier 1);
- * unloaded tabs or missing descriptions fall back to Places history meta (Tier 2);
- * uncached pages return "" (Tier 3). Never uses fetch() or wakes pending tabs.
+ * Loaded http(s) tabs query PageInfo:getData (Tier 1) and overwrite description
+ * unconditionally when live metaViewRows are returned so stale cross-navigation
+ * tab.description values never leak. Unloaded tabs or missing descriptions fall
+ * back to URL-keyed Places history meta (Tier 2). Unkeyed tab.description is
+ * used only when PageInfo failed and Places missed; uncached pages return "".
  */
 export const extractTabSnippet = async (tabOrInfo, options = {}) => {
   const {
@@ -226,17 +252,18 @@ export const extractTabSnippet = async (tabOrInfo, options = {}) => {
     title,
   };
 
-  if (isTabLoaded(tab)) {
-    const tabDesc = cleanText(tab.description);
-    if (tabDesc) meta.description = tabDesc;
+  const loaded = isTabLoaded(tab);
+  let livePageInfoRead = false;
 
+  if (loaded) {
     const pageInfo = await safeQuery(getPageInfo, tab, timeoutMs);
     if (pageInfo?.metaViewRows) {
+      livePageInfoRead = true;
       const parsed = parseMetaViewRows(pageInfo.metaViewRows);
-      if (parsed.ogType) meta.ogType = parsed.ogType;
-      if (parsed.ogSiteName) meta.ogSiteName = parsed.ogSiteName;
-      if (parsed.topic) meta.topic = parsed.topic;
-      if (parsed.description) meta.description = parsed.description;
+      meta.ogType = parsed.ogType;
+      meta.ogSiteName = parsed.ogSiteName;
+      meta.topic = parsed.topic;
+      meta.description = parsed.description;
     }
   }
 
@@ -248,6 +275,12 @@ export const extractTabSnippet = async (tabOrInfo, options = {}) => {
       if (placesDesc) meta.description = placesDesc;
       if (!meta.ogSiteName && placesSite) meta.ogSiteName = placesSite;
     }
+  }
+
+  // Gecko never clears tab.description across onLocationChange, so only use it
+  // as a last resort when live PageInfo failed and URL-keyed Places missed.
+  if (loaded && !livePageInfoRead && !meta.description && !signal?.aborted) {
+    meta.description = cleanText(tab.description);
   }
 
   return formatPageSnippet(meta);

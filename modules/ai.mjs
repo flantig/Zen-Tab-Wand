@@ -673,6 +673,7 @@ const nameClusterFromSignals = (tabs, snippetByHostname) => {
 export const runPass2Fresh = async (tabs, runContext = {}) => {
   const empty = { assignedToExisting: [], newGroups: [], skipped: [] };
   if (!tabs || tabs.length === 0) return empty;
+  if (runContext?.signal?.aborted) return { ...empty, aborted: true };
 
   // Hostname-dedupe preferring loaded tabs so Tier 1 PageInfo metadata is
   // available whenever any sibling tab for that hostname is awake.
@@ -690,6 +691,7 @@ export const runPass2Fresh = async (tabs, runContext = {}) => {
     signal: runContext?.signal,
     onProgress: runContext?.onProgress,
   });
+  if (runContext?.signal?.aborted) return { ...empty, aborted: true };
   const hitCount = snippets.filter((s) => s).length;
   console.log(
     `${LOG} Local Fresh: read local page metadata for ${hitCount}/${reps.length} tab(s) in ${Math.round(performance.now() - snippetT0)}ms`

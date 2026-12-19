@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   SNIPPET_MAX_CHARS,
   isTabLoaded,
+  deduplicatePreferLoaded,
   selectHostnameRepresentatives,
   formatPageSnippet,
   extractTabSnippet,
@@ -114,19 +115,56 @@ test("Tier 1 drops og:title topic when identical to tab title and supports twitt
   assert.equal(snippet, "[type: video] Twitter fallback summary.");
 });
 
-test("Tier 1 falls back to tab.description when PageInfo has no description", async () => {
-  const tab = makeLoadedTab({
-    description: "From Firefox ContentMeta actor",
-    metaViewRows: [["og:site_name", "Example Site"]],
+test("Tier 1 does NOT leak stale cross-navigation tab.description when PageInfo succeeds without one", async () => {
+  const tabEmptyMeta = makeLoadedTab({
+    url: "https://site-b.example/page",
+    title: "Site B",
+    description: "Stale description from Site A",
+    metaViewRows: [],
+  });
+  const tabSiteOnly = makeLoadedTab({
+    url: "https://site-b.example/page",
+    title: "Site B",
+    description: "Stale description from Site A",
+    metaViewRows: [["og:site_name", "Site B"]],
   });
 
-  const snippet = await extractTabSnippet(makeInfo(tab), {
-    fetchPlacesMeta: async () => {
-      throw new Error("Places should not be queried when tab.description is present");
+  // Live PageInfo succeeded with empty metaViewRows; Places misses -> must return "".
+  const emptyResult = await extractTabSnippet(makeInfo(tabEmptyMeta), {
+    fetchPlacesMeta: async () => null,
+  });
+  assert.equal(emptyResult, "");
+
+  // Live PageInfo succeeded with og:site_name only; Places supplies URL-keyed description.
+  const placesCalls = [];
+  const siteWithPlaces = await extractTabSnippet(makeInfo(tabSiteOnly), {
+    fetchPlacesMeta: async (url) => {
+      placesCalls.push(url);
+      return { description: "Places description for Site B" };
+    },
+  });
+  assert.deepEqual(placesCalls, ["https://site-b.example/page"]);
+  assert.equal(siteWithPlaces, "[site: Site B] Places description for Site B");
+});
+
+test("Tier 1 falls back to URL-keyed Places before last-resort tab.description when PageInfo fails", async () => {
+  const tab = makeLoadedTab({
+    url: "https://example.com/fallback",
+    description: "Last-resort tab description",
+    getActor: () => {
+      throw new Error("Actor unavailable");
     },
   });
 
-  assert.equal(snippet, "[site: Example Site] From Firefox ContentMeta actor");
+  const withPlaces = await extractTabSnippet(makeInfo(tab), {
+    fetchPlacesMeta: async () => ({ description: "URL-keyed Places wins" }),
+  });
+  assert.equal(withPlaces, "URL-keyed Places wins");
+
+  const withoutPlaces = await extractTabSnippet(makeInfo(tab), {
+    fetchPlacesMeta: async () => null,
+  });
+  assert.equal(withoutPlaces, "Last-resort tab description");
 });
 
 test("formatPageSnippet truncates final snippet at 400 characters", () => {
@@ -183,7 +221,7 @@ test("Tier 1 Fission safety: null currentWindowGlobal, throwing getActor, reject
   assert.equal(empty, "");
 });
 
-test("Tier 2 pending and discarded tabs never call getActor and read PlacesUtils.history.fetch", async () => {
+test("Tier 2 XUL pending, discarded attribute, and null linkedPanel tabs never call getActor and read PlacesUtils.history.fetch", async () => {
   let actorCalled = false;
   const fetchedCalls = [];
   const prevPlaces = globalThis.PlacesUtils;
@@ -206,25 +244,62 @@ test("Tier 2 pending and discarded tabs never call getActor and read PlacesUtils
       discarded: false,
       onGetActor: () => { actorCalled = true; },
     });
-    const discardedTab = makePendingTab({
-      url: "https://shop.example/item",
-      pending: false,
-      discarded: true,
-      onGetActor: () => { actorCalled = true; },
-    });
+    const xulDiscardedAttrTab = {
+      hasAttribute: (name) => name === "discarded",
+      getAttribute: (name) => (name === "label" ? "Discarded Attr Tab" : ""),
+      linkedPanel: "panel-2",
+      linkedBrowser: {
+        currentURI: { spec: "https://shop.example/item" },
+        browsingContext: {
+          currentWindowGlobal: {
+            getActor: () => {
+              actorCalled = true;
+              throw new Error("Should never query actor on discarded tab");
+            },
+          },
+        },
+      },
+    };
+    const nullPanelTab = {
+      hasAttribute: () => false,
+      getAttribute: (name) => (name === "label" ? "Null Panel Tab" : ""),
+      linkedPanel: null,
+      linkedBrowser: {
+        currentURI: { spec: "https://docs.example/guide" },
+        browsingContext: {
+          currentWindowGlobal: {
+            getActor: () => {
+              actorCalled = true;
+              throw new Error("Should never query actor on null linkedPanel tab");
+            },
+          },
+        },
+      },
+    };
+    const minimalNullPanelTab = { linkedPanel: null };
+    const loadedPanelTab = {
+      hasAttribute: () => false,
+      linkedPanel: "panel-active",
+    };
 
     assert.equal(isTabLoaded(pendingTab), false);
-    assert.equal(isTabLoaded(discardedTab), false);
+    assert.equal(isTabLoaded(xulDiscardedAttrTab), false);
+    assert.equal(isTabLoaded(nullPanelTab), false);
+    assert.equal(isTabLoaded(minimalNullPanelTab), false);
+    assert.equal(isTabLoaded(loadedPanelTab), true);
 
     const s1 = await extractTabSnippet(makeInfo(pendingTab));
-    const s2 = await extractTabSnippet(makeInfo(discardedTab));
+    const s2 = await extractTabSnippet(makeInfo(xulDiscardedAttrTab));
+    const s3 = await extractTabSnippet(makeInfo(nullPanelTab));
 
     assert.equal(actorCalled, false);
     assert.equal(s1, "[site: History Site] Stored history description");
     assert.equal(s2, "[site: History Site] Stored history description");
+    assert.equal(s3, "[site: History Site] Stored history description");
     assert.deepEqual(fetchedCalls, [
       { url: "https://news.example/story", opts: { includeMeta: true } },
       { url: "https://shop.example/item", opts: { includeMeta: true } },
+      { url: "https://docs.example/guide", opts: { includeMeta: true } },
     ]);
   } finally {
     if (prevPlaces === undefined) delete globalThis.PlacesUtils;
@@ -328,4 +403,106 @@ test("selectHostnameRepresentatives prefers a loaded tab over a pending tab for 
   assert.equal(reps.length, 2);
   assert.equal(reps[0], loadedA);
   assert.equal(reps[1], pendingB);
+});
+
+test("deduplicatePreferLoaded upgrades pending duplicate to loaded sibling and preserves index mapping", () => {
+  const pendingDup = makeInfo(makePendingTab({ url: "https://example.com/same", title: "Same" }));
+  const loadedDup = makeInfo(makeLoadedTab({ url: "https://example.com/same", title: "Same" }));
+  const other = makeInfo(makePendingTab({ url: "https://other.example/one", title: "One" }));
+
+  const { deduped, origToDeduped } = deduplicatePreferLoaded(
+    [pendingDup, other, loadedDup],
+    (t) => `${t.hostname}\x00${t.title}`,
+  );
+  assert.equal(deduped.length, 2);
+  assert.equal(deduped[0], loadedDup);
+  assert.equal(deduped[1], other);
+  assert.deepEqual(origToDeduped, [0, 1, 0]);
+
+  const wrapped = deduplicatePreferLoaded(
+    [{ group: "G1", tab: pendingDup }, { group: "G2", tab: loadedDup }],
+    (job) => job.tab.url,
+    (job) => job.tab,
+  );
+  assert.equal(wrapped.deduped.length, 1);
+  assert.equal(wrapped.deduped[0].tab, loadedDup);
+});
+
+test("aborted runContext.signal short-circuits ai.mjs and ollama.mjs before ML or HTTP calls", async () => {
+  const prevWindow = globalThis.window;
+  const prevServices = globalThis.Services;
+  const prevFetch = globalThis.fetch;
+  const prevChromeUtils = globalThis.ChromeUtils;
+
+  globalThis.window = { gZenWorkspaces: {} };
+  globalThis.Services = {
+    prefs: {
+      getBoolPref: () => false,
+      getStringPref: () => "",
+      getIntPref: () => 0,
+    },
+  };
+  let fetchCalled = false;
+  let chromeImportCalled = false;
+  globalThis.fetch = async () => {
+    fetchCalled = true;
+    throw new Error("Should not call fetch when signal is already aborted");
+  };
+  globalThis.ChromeUtils = {
+    importESModule: () => {
+      chromeImportCalled = true;
+      throw new Error("Should not load ML engine when signal is already aborted");
+    },
+  };
+
+  try {
+    const { runPass2Fresh } = await import("../modules/ai.mjs");
+    const {
+      runPass2Ollama,
+      runPass2OllamaFresh,
+      unifiedClassifyOllama,
+      proposeTitleTermPatches,
+    } = await import("../modules/ollama.mjs");
+
+    const controller = new AbortController();
+    controller.abort();
+    const runContext = { signal: controller.signal };
+    const tabs = [makeInfo(makeLoadedTab({ url: "https://example.com/a", title: "Alpha" }))];
+    const rules = [{ name: "Dev", domains: ["github.com"] }];
+
+    const freshLocal = await runPass2Fresh(tabs, runContext);
+    assert.equal(freshLocal.aborted, true);
+    assert.deepEqual(freshLocal.newGroups, []);
+
+    const ollamaPass = await runPass2Ollama(tabs, rules, runContext);
+    assert.equal(ollamaPass.aborted, true);
+
+    const ollamaUnified = await unifiedClassifyOllama(tabs, rules, "http://localhost:11434", "qwen2.5:1.5b", runContext);
+    assert.equal(ollamaUnified.aborted, true);
+
+    const ollamaFresh = await runPass2OllamaFresh(tabs, runContext);
+    assert.equal(ollamaFresh.aborted, true);
+
+    const patches = await proposeTitleTermPatches(
+      { newGroups: [{ name: "Reading", tabs }] },
+      rules,
+      "http://localhost:11434",
+      "qwen2.5:1.5b",
+      "review-save-complex", // dupe:allow exercises complex metadata path; mode enum lives in PR-1-owned rules.mjs
+      runContext,
+    );
+    assert.deepEqual(patches, []);
+
+    assert.equal(fetchCalled, false);
+    assert.equal(chromeImportCalled, false);
+  } finally {
+    if (prevWindow === undefined) delete globalThis.window;
+    else globalThis.window = prevWindow;
+    if (prevServices === undefined) delete globalThis.Services;
+    else globalThis.Services = prevServices;
+    if (prevFetch === undefined) delete globalThis.fetch;
+    else globalThis.fetch = prevFetch;
+    if (prevChromeUtils === undefined) delete globalThis.ChromeUtils;
+    else globalThis.ChromeUtils = prevChromeUtils;
+  }
 });

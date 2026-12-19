@@ -1,6 +1,6 @@
 # `modules/ai.mjs` — Pass 2 (local AI)
 
-The AI fallback that runs after Pass 1, on tabs the domain rules didn't match. Uses Firefox's bundled ML engine — no network calls, no API keys.
+The AI fallback that runs after Pass 1, on tabs the domain rules didn't match. Uses Firefox's ML engine (downloads models once from Hugging Face on first use, then runs locally) with no API keys.
 
 ## Scope
 
@@ -18,7 +18,7 @@ The Local engine does two jobs:
 | `Mozilla/smart-tab-embedding` | feature-extraction | turning tab titles (+ hostname, + local page metadata for Fresh) into vectors |
 | `Mozilla/smart-tab-topic` | text2text-generation | naming a TIDY_FUSION cluster from its member titles/keywords |
 
-Both ship with Zen/Firefox. First load of either takes 1–3s (model warm-up); each is cached for the lifetime of the window via its own module-level promise (`embeddingEnginePromise` / `topicEnginePromise`).
+Firefox's ML engine downloads both models from Hugging Face once on first use, then runs them locally. First load of either takes 1-3s (model warm-up); each is cached for the lifetime of the window via its own module-level promise (`embeddingEnginePromise` / `topicEnginePromise`).
 
 ## Exports
 

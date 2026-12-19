@@ -12,7 +12,7 @@ Helpers to extract metadata from individual tabs + the eligibility filter used b
 | `getEligibleTabs()` | Returns `{ workspaceId, tabs[] }` for the active workspace. Each tab info: `{ id, title, url, hostname, currentGroup, _tab }`. |
 | `domCache` | Lazy lookup for `.pinned-tabs-container-separator` and `commandset#zenCommandSet`. Invalidate on workspace change. |
 
-Zero-network page metadata extraction for AI classification (`extractTabSnippet`, `extractTabSnippets`, `formatPageSnippet`, `isTabLoaded`, `selectHostnameRepresentatives`) lives in `modules/page-meta.mjs`. It reads loaded tabs via `tab.description` and Zen's `PageInfo` JSWindowActor, falls back to Firefox Places history metadata for unloaded tabs or missing descriptions, and returns `""` when uncached.
+Zero-network page metadata extraction for AI classification (`extractTabSnippet`, `extractTabSnippets`, `formatPageSnippet`, `isTabLoaded`, `deduplicatePreferLoaded`, `selectHostnameRepresentatives`) lives in `modules/page-meta.mjs`. It reads loaded tabs via Zen's `PageInfo` JSWindowActor, falls back to Firefox Places history metadata for unloaded tabs or missing descriptions (using unkeyed `tab.description` only if `PageInfo` failed and Places missed), and returns `""` when uncached.
 
 ## Eligibility rules
 
