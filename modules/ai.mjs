@@ -7,16 +7,24 @@
 // applyPass2's `newGroups` can be non-empty from this engine too — callers must not
 // assume local-engine new-group creation is a no-op.
 
-import { CONFIG, LOG, PRESET_COLORS } from "./config.mjs";
+import { CONFIG, LOG, PRESET_COLORS, closestFolderGroup, isZenColorName } from "./config.mjs";
 import {
+  readRulesPref,
   writeRulesPref,
   getAIExistingBehavior,
   getAINewGroupBehavior,
   getLocalAIBatchSize,
 } from "./rules.mjs";
-import { getTabTitle } from "./tabs.mjs";
+import { getTabTitle, isEligibleTabElement, isTabStillEligible } from "./tabs.mjs";
 import { extractTabSnippets, selectHostnameRepresentatives } from "./page-meta.mjs";
-import { findExistingGroup, expandIfCollapsed, applyGroupColor, findSafeInsertAnchor } from "./groups.mjs";
+import {
+  findGroupByLabel,
+  getWorkspaceFolderGroups,
+  expandIfCollapsed,
+  collapseGroup,
+  applyGroupColor,
+  findSafeInsertAnchor,
+} from "./groups.mjs";
 import { showToast } from "./ui-toast.mjs";
 // Math/naming primitives live in dedupe.mjs — a standalone leaf both this file
 // and ollama.mjs depend on, avoiding a circular import. See docs/module-dedupe.md.
@@ -182,15 +190,13 @@ const computeExistingGroupTabEmbeddings = async (workspaceId, rules, excludeTabs
   const { batchSize, yieldBetween } = opts;
   const ruleNames = new Set(rules.map((r) => r.name));
   const groupEmbeddings = new Map(); // groupName → number[][]
-  const groups = document.querySelectorAll(
-    `tab-group:has(tab[zen-workspace-id="${workspaceId}"])`
-  );
+  const groups = getWorkspaceFolderGroups(workspaceId);
   for (const groupEl of groups) {
     const label = groupEl.getAttribute("label");
     if (!label || !ruleNames.has(label)) continue;
-    const tabsInGroup = Array.from(
-      groupEl.querySelectorAll(`tab[zen-workspace-id="${workspaceId}"]`)
-    ).filter((t) => !excludeTabs.has(t));
+    const tabsInGroup = Array.from(groupEl.querySelectorAll?.("tab") || []).filter(
+      (t) => isEligibleTabElement(t, workspaceId) && !excludeTabs.has(t),
+    );
     if (tabsInGroup.length === 0) continue;
     // Same title+hostname format as the unmatched candidates, so embeddings share a semantic space.
     const inputs = tabsInGroup.map((t) => ({
@@ -845,9 +851,20 @@ export const runPass2Fresh = async (tabs, runContext = {}) => {
 
 // ─── Apply the AI decisions ───────────────────────────────────────────────────
 
+const cloneRule = (rule) => {
+  const copy = { ...rule };
+  copy.domains = Array.isArray(rule?.domains) ? [...rule.domains] : [];
+  if (Array.isArray(rule?.titleTerms)) copy.titleTerms = [...rule.titleTerms];
+  if (Array.isArray(rule?.matchOrder)) {
+    copy.matchOrder = rule.matchOrder.map((entry) => ({ ...entry }));
+  }
+  return copy;
+};
+
 const addDomainToRule = (ruleName, hostname, rules) => {
   const rule = rules.find((r) => r.name === ruleName);
   if (!rule) return false;
+  if (!Array.isArray(rule.domains)) rule.domains = [];
   if (!hostname || rule.domains.includes(hostname)) return false;
   rule.domains.push(hostname);
   return true;
@@ -915,36 +932,84 @@ export const applyPass2 = (pass2Result, workspaceId, rules) => {
   let newGroupsCreated = 0;
   let newRulesCreated = 0;
   const rulePatches = Array.isArray(pass2Result.rulePatches) ? pass2Result.rulePatches : [];
+  // dupe:allow shared new-group-behavior pref value (rules.mjs owned by parallel PR)
+  const isAutoAdd = newGroupBehavior === "auto-add";
+  const domainAdditions = [];
+  const newRuleAdditions = [];
 
   // Seed the in-use color set from existing rules so new AI groups don't
   // duplicate them. Updated as each new group is created within this batch.
   const usedColors = new Set(
-    rules.map((r) => r.color).filter((c) => typeof c === "string" && c.length > 0)
+    (Array.isArray(rules) ? rules : [])
+      .map((r) => r.color)
+      .filter((c) => typeof c === "string" && c.length > 0)
   );
 
-  // 1. Move tabs into existing rule-matched groups.
-  for (const a of pass2Result.assignedToExisting) {
-    const groupEl = findExistingGroup(a.groupName, workspaceId);
+  // 1. Move tabs into existing rule-matched groups. Track every group that was
+  // collapsed before any move so repeated assignments to the same collapsed
+  // group all run while expanded and re-collapse once at the end.
+  const previouslyCollapsedGroups = new Set();
+  for (const a of pass2Result.assignedToExisting || []) {
+    const groupEl = findGroupByLabel(a.groupName, workspaceId);
     if (!groupEl?.isConnected) continue;
+    const tab = a.tabInfo?._tab;
+    if (!isTabStillEligible(tab, workspaceId, a.tabInfo?.url)) continue;
     try {
-      expandIfCollapsed(groupEl);
-      const tab = a.tabInfo._tab;
-      if (tab?.isConnected && tab.closest("tab-group") !== groupEl) {
+      if (expandIfCollapsed(groupEl)) {
+        previouslyCollapsedGroups.add(groupEl);
+      }
+      if (closestFolderGroup(tab) !== groupEl) {
         gBrowser.moveTabToExistingGroup(tab, groupEl);
         movedToExisting++;
       }
-      if (existingBehavior === "always-add") {
-        if (addDomainToRule(a.groupName, a.tabInfo.hostname, rules)) rulesGrown++;
+      // dupe:allow shared existing-behavior pref value (rules.mjs owned by parallel PR)
+      if (existingBehavior === "always-add" && a.tabInfo?.hostname) {
+        domainAdditions.push({ groupName: a.groupName, hostname: a.tabInfo.hostname });
       }
     } catch (e) {
       console.error(`${LOG} AI: failed to move tab into "${a.groupName}":`, e);
     }
   }
+  for (const groupEl of previouslyCollapsedGroups) {
+    collapseGroup(groupEl);
+  }
 
-  // 2. Create new groups from each cluster.
-  for (const cluster of pass2Result.newGroups) {
-    const tabs = cluster.tabs.map((t) => t._tab).filter((t) => t?.isConnected);
-    if (tabs.length === 0) continue;
+  // 2. Create new groups from each cluster, or merge into a matching group that
+  // the user created mid-flight in the same workspace.
+  for (const cluster of pass2Result.newGroups || []) {
+    const survivingEntries = (cluster.tabs || []).filter((t) =>
+      isTabStillEligible(t?._tab, workspaceId, t?.url)
+    );
+    if (survivingEntries.length === 0) continue;
+    const tabs = survivingEntries.map((t) => t._tab);
+    const hostnames = [...new Set(survivingEntries.map((t) => t.hostname).filter(Boolean))];
+
+    const existingGroup = findGroupByLabel(cluster.name, workspaceId);
+    if (existingGroup?.isConnected) {
+      try {
+        const wasCollapsed = expandIfCollapsed(existingGroup);
+        for (const tab of tabs) {
+          if (closestFolderGroup(tab) !== existingGroup) {
+            gBrowser.moveTabToExistingGroup(tab, existingGroup);
+            movedToExisting++;
+          }
+        }
+        if (wasCollapsed) collapseGroup(existingGroup);
+        if (isAutoAdd && hostnames.length > 0) {
+          const existingColor = isZenColorName(existingGroup.color) ? existingGroup.color : null;
+          newRuleAdditions.push({ name: cluster.name, hostnames, color: existingColor });
+        }
+      } catch (e) {
+        console.error(`${LOG} AI: failed to merge cluster into existing group "${cluster.name}":`, e);
+      }
+      continue;
+    }
+
+    const insertBefore = findSafeInsertAnchor(workspaceId);
+    if (!insertBefore) {
+      console.warn(`${LOG} AI: no safe insert anchor in workspace ${workspaceId} for "${cluster.name}"`);
+      continue;
+    }
 
     const color = pickAvailableColor(usedColors);
 
@@ -952,9 +1017,9 @@ export const applyPass2 = (pass2Result, workspaceId, rules) => {
       const newGroup = gBrowser.addTabGroup(tabs, {
         label: cluster.name,
         // Must anchor OUTSIDE any enclosing tab-group, or Zen nests the new group
-        // inside the old one — common in fresh-categories mode where tabs[0] is
+        // inside the old one - common in fresh-categories mode where tabs[0] is
         // usually already grouped under a rule.
-        insertBefore: findSafeInsertAnchor(),
+        insertBefore,
         color,
       });
       if (!newGroup) continue;
@@ -963,44 +1028,71 @@ export const applyPass2 = (pass2Result, workspaceId, rules) => {
       // Defensive: Zen's addTabGroup may ignore the color option on older APIs.
       applyGroupColor(newGroup, color);
 
-      if (newGroupBehavior === "auto-add") {
+      if (isAutoAdd && hostnames.length > 0) {
         // Include the chosen color so syncAllGroupColors keeps it on future tidy-clicks.
-        const hostnames = [...new Set(cluster.tabs.map((t) => t.hostname).filter((h) => h))];
-        if (hostnames.length > 0 && !rules.some((r) => r.name === cluster.name)) {
-          rules.push({
-            name: cluster.name,
-            domains: hostnames,
-            color,
-          });
-          newRulesCreated++;
-        }
+        newRuleAdditions.push({ name: cluster.name, hostnames, color });
       } else if (newGroupBehavior === "prompt") {
         openZenEditModalForGroup(newGroup);
         // Persisting the renamed group as a rule requires the tab's "Add to Rule…" submenu.
       }
-      // "transient" — group exists in sidebar (with color) but rules aren't touched.
+      // "transient" - group exists in sidebar (with color) but rules aren't touched.
     } catch (e) {
       console.error(`${LOG} AI: failed to create new group "${cluster.name}":`, e);
     }
   }
 
-  // 3. Apply reviewed title-learning patches independently from tab/domain
-  // grouping. These can grow existing rules or create title-only rules.
-  for (const patch of rulePatches) {
-    const name = String(patch.groupName || "").trim();
-    const titleTerms = titleTermsFromPatch(patch);
-    if (!name || titleTerms.length === 0) continue;
-    let rule = rules.find((r) => String(r.name || "").toLocaleLowerCase() === name.toLocaleLowerCase());
-    if (!rule) {
-      const color = pickAvailableColor(usedColors);
-      rule = { name, domains: [], titleTerms: [], color };
-      rules.push(rule);
-      newRulesCreated++;
-    }
-    titleTermsGrown += addTitleTermsToRule(rule.name, titleTerms, rules);
-  }
+  // 3. Apply incremental rule patches against a fresh pref snapshot so edits
+  // and incomplete draft rows made in Settings mid-flight are preserved, and
+  // caller-owned arrays (including DEFAULT_RULES) are never mutated.
+  if (domainAdditions.length > 0 || newRuleAdditions.length > 0 || rulePatches.length > 0) {
+    const freshFromPref = readRulesPref({ keepIncomplete: true });
+    const freshRules = freshFromPref
+      ? freshFromPref.map(cloneRule)
+      : (Array.isArray(rules) ? rules.map(cloneRule) : []);
+    const freshUsedColors = new Set(
+      freshRules
+        .map((r) => r.color)
+        .filter((c) => typeof c === "string" && c.length > 0)
+    );
 
-  if (rulesGrown > 0 || titleTermsGrown > 0 || newRulesCreated > 0) writeRulesPref(rules);
+    for (const { groupName, hostname } of domainAdditions) {
+      if (addDomainToRule(groupName, hostname, freshRules)) rulesGrown++;
+    }
+
+    for (const { name, hostnames, color } of newRuleAdditions) {
+      const existingRule = freshRules.find((r) => r.name === name);
+      if (!existingRule) {
+        const chosenColor = color || pickAvailableColor(freshUsedColors);
+        freshUsedColors.add(chosenColor);
+        freshRules.push({ name, domains: [...hostnames], color: chosenColor });
+        newRulesCreated++;
+      } else {
+        for (const hostname of hostnames) {
+          if (addDomainToRule(name, hostname, freshRules)) rulesGrown++;
+        }
+      }
+    }
+
+    // Apply reviewed title-learning patches independently from tab/domain
+    // grouping. These can grow existing rules or create title-only rules.
+    for (const patch of rulePatches) {
+      const name = String(patch.groupName || "").trim();
+      const titleTerms = titleTermsFromPatch(patch);
+      if (!name || titleTerms.length === 0) continue;
+      let rule = freshRules.find((r) => String(r.name || "").toLocaleLowerCase() === name.toLocaleLowerCase());
+      if (!rule) {
+        const color = pickAvailableColor(freshUsedColors);
+        rule = { name, domains: [], titleTerms: [], color };
+        freshRules.push(rule);
+        newRulesCreated++;
+      }
+      titleTermsGrown += addTitleTermsToRule(rule.name, titleTerms, freshRules);
+    }
+
+    if (rulesGrown > 0 || titleTermsGrown > 0 || newRulesCreated > 0) {
+      writeRulesPref(freshRules);
+    }
+  }
 
   return { movedToExisting, rulesGrown, titleTermsGrown, newGroupsCreated, newRulesCreated };
 };

@@ -20,7 +20,7 @@
 // `_zaoXxxHook` expando. This prevents double-install if the entry script is
 // re-evaluated (e.g. across module reloads during development).
 
-import { CONFIG, LOG, BUILD_VERSION, isZenColorName, isUnsetLabel } from "./config.mjs";
+import { CONFIG, LOG, BUILD_VERSION, closestFolderGroup, isZenColorName, isUnsetLabel } from "./config.mjs";
 import { getTabUrl, getHostname } from "./tabs.mjs";
 import {
   getGradientStyle,
@@ -32,7 +32,13 @@ import {
   writeRulesPref,
   writeSkipDomainsPref,
 } from "./rules.mjs";
-import { applyGroupAppearance, syncAllGroupColors, moveTabsToTop } from "./groups.mjs";
+import {
+  applyGroupAppearance,
+  collectGroupMoveUnits,
+  isSplitViewContainer,
+  syncAllGroupColors,
+  moveTabsToTop,
+} from "./groups.mjs";
 
 // ─── Helpers (module level so they're reusable + easy to find) ───────────────
 
@@ -186,7 +192,7 @@ export const setupTabContextMenu = () => {
     // current group element so its color is preserved if applyToRule has to
     // create a new rule (defensive — the submenu only lists existing rules,
     // but applyToRule is safe either way).
-    const groupEl = currentTab.closest?.("tab-group");
+    const groupEl = closestFolderGroup(currentTab);
     applyToRule(currentTab, ruleName, groupEl);
   };
 
@@ -227,24 +233,23 @@ const TOOLBAR_CONTEXT_MENU_ID = "toolbar-context-menu";
 let _pendingDissolveTargetGroup = null;
 
 const dissolveTabGroup = (group) => {
-  if (!group?.isConnected) return;
+  if (!group?.isConnected || isSplitViewContainer(group)) return;
   const workspaceId = window.gZenWorkspaces?.activeWorkspace;
   if (!workspaceId) {
     console.warn(`${LOG} dissolveTabGroup: no active workspace`);
     return;
   }
-  const tabs = Array.from(group.querySelectorAll(`tab[zen-workspace-id="${workspaceId}"]`))
-    .filter((t) => t.isConnected);
-  if (tabs.length === 0) {
-    // Empty group — just remove the element.
+  const units = collectGroupMoveUnits(group, workspaceId);
+  if (units.length === 0) {
+    // Empty group - just remove the element.
     try { group.remove(); } catch {}
     return;
   }
   const groupName = group.getAttribute?.("label") || "(unnamed)";
-  // moveTabsToTop handles gBrowser.ungroupTab + DOM reparent to top, the same
-  // path strict-mode ejection and skip-domain parking use.
-  const moved = moveTabsToTop(tabs, workspaceId);
-  console.log(`${LOG} dissolved group "${groupName}" — ejected ${moved} tab(s) to top of workspace`);
+  // moveTabsToTop handles gBrowser.ungroupTab + DOM reparent to top and moves
+  // nested split-view containers intact as whole units.
+  const moved = moveTabsToTop(units, workspaceId);
+  console.log(`${LOG} dissolved group "${groupName}" - ejected ${moved} item(s) to top of workspace`);
   // Group element typically auto-removes when empty, but defensively remove
   // it ourselves if it lingered.
   setTimeout(() => {
@@ -254,10 +259,10 @@ const dissolveTabGroup = (group) => {
   }, 50);
 };
 
-// Capture-phase contextmenu listener — fires BEFORE the toolbar context menu
+// Capture-phase contextmenu listener - fires BEFORE the toolbar context menu
 // opens so the pending-target is set in time for popupshowing.
 const onContextMenuCapture = (e) => {
-  _pendingDissolveTargetGroup = e.target?.closest?.("tab-group") || null;
+  _pendingDissolveTargetGroup = closestFolderGroup(e.target);
 };
 
 let _onMenuShowing = null;

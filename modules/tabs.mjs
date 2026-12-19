@@ -32,41 +32,86 @@ export const getHostname = (url) => {
   }
 };
 
+export const WORKSPACE_ID_ATTR = "zen-workspace-id";
+export const TAB_GROUP_TAG = "tab-group";
+export const ARIA_HIDDEN_ATTR = "aria-hidden";
+export const SPLIT_VIEW_SELECTOR = "tab-split-view-wrapper, tab-group[split-view-group]";
+
 /**
- * Snapshot eligible tabs in the active workspace.
+ * Return true when `el` is inside a Zen or Firefox split-view container.
+ * Uses `closest()` so both standalone and nested split views are detected
+ * without matching regular folder `<tab-group>` elements.
+ */
+export const isInsideSplitView = (el) =>
+  Boolean(el?.closest?.(SPLIT_VIEW_SELECTOR));
+
+/**
+ * Return true when `el` is a connected, non-closing, non-pinned, non-essential,
+ * non-empty, non-glance `<tab>` in `workspaceId`. Excludes split-view tabs by
+ * default; callers that move split containers as a unit pass `allowSplitView`.
+ */
+export const isEligibleTabElement = (
+  el,
+  workspaceId,
+  { allowSplitView = false } = {},
+) =>
+  Boolean(
+    el?.isConnected &&
+      workspaceId &&
+      el.tagName?.toLowerCase() === "tab" &&
+      !el.closing &&
+      el.getAttribute?.(WORKSPACE_ID_ATTR) === workspaceId &&
+      !el.pinned &&
+      !el.hasAttribute?.("zen-empty-tab") &&
+      !el.hasAttribute?.("zen-glance-tab") &&
+      !el.hasAttribute?.("zen-essential") &&
+      (allowSplitView || !isInsideSplitView(el)),
+  );
+
+/**
+ * Re-validate a snapshotted tab element right before mutating it or saving its
+ * hostname to rules. Checks live connectivity, workspace ownership, pin/essential
+ * flags, split-view exclusion, and that its current hostname/URL still matches
+ * `expectedUrl` when provided.
+ */
+export const isTabStillEligible = (tab, workspaceId, expectedUrl) => {
+  if (!isEligibleTabElement(tab, workspaceId)) return false;
+  if (expectedUrl === undefined || expectedUrl === null) return true;
+  const currentUrl = getTabUrl(tab);
+  const expectedHost = getHostname(expectedUrl);
+  if (expectedHost) return getHostname(currentUrl) === expectedHost;
+  return currentUrl === expectedUrl;
+};
+
+/**
+ * Snapshot eligible tabs in the specified workspace (defaulting to the active
+ * workspace only when `workspaceId` is omitted).
  *
  * @returns { workspaceId, tabs } where each tab is:
  *   {
- *     id: number,           // positional index within this snapshot — NOT a stable tab id
+ *     id: number,           // positional index within this snapshot - NOT a stable tab id
  *     title: string,
  *     url: string,
  *     hostname: string,     // www.-stripped; "" for about:* URLs
  *     currentGroup: string | null,  // label of the tab-group it's currently in, or null
  *     _tab: <tab>           // live DOM element. underscore convention: "internal/not-serializable"
- *                           //   — callers may mutate via gBrowser.* APIs but should never
+ *                           //   - callers may mutate via gBrowser.* APIs but should never
  *                           //     JSON.stringify a tab info object directly.
  *   }
  *
- * Grouped tabs ARE included — Pass 1 may want to move them between groups when their
- * current placement disagrees with the rules. Filters out: pinned, empty (placeholder),
- * glance, essential, and tabs from other workspaces.
+ * Grouped tabs ARE included - Pass 1 may want to move them between groups when their
+ * current placement disagrees with the rules. Filters out: pinned, closing, empty
+ * (placeholder), glance, essential, split-view tabs, and tabs from other workspaces.
  */
-export const getEligibleTabs = () => {
-  const workspaceId = window.gZenWorkspaces?.activeWorkspace;
+export const getEligibleTabs = (
+  workspaceId = globalThis.window?.gZenWorkspaces?.activeWorkspace,
+) => {
   if (!workspaceId || typeof gBrowser === "undefined" || !gBrowser.tabs) {
     return { workspaceId: null, tabs: [] };
   }
 
   const tabs = Array.from(gBrowser.tabs)
-    .filter((tab) => {
-      if (!tab?.isConnected) return false;
-      if (tab.getAttribute("zen-workspace-id") !== workspaceId) return false;
-      if (tab.pinned) return false;
-      if (tab.hasAttribute("zen-empty-tab")) return false;
-      if (tab.hasAttribute("zen-glance-tab")) return false;
-      if (tab.hasAttribute("zen-essential")) return false;
-      return true;
-    })
+    .filter((tab) => isEligibleTabElement(tab, workspaceId))
     .map((tab, idx) => {
       const url = getTabUrl(tab);
       const currentGroupEl = closestFolderGroup(tab);
