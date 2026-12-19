@@ -72,6 +72,18 @@ const makeOllamaFetch = (onGenerate) => async (url, opts = {}) => {
   return onGenerate(url, opts);
 };
 
+const makeTwoStepOllamaFetch = (firstResponse, secondResponse) => {
+  let genCount = 0;
+  return makeOllamaFetch(async () => {
+    genCount++;
+    const payload = genCount === 1 ? firstResponse : secondResponse;
+    return {
+      ok: true,
+      json: async () => ({ response: JSON.stringify(payload) }),
+    };
+  });
+};
+
 const OLLAMA_BASE_PREFS = Object.freeze({
   [CONFIG.RULES_PREF]: JSON.stringify([{ name: "Dev", domains: ["github.com"], titleTerms: [] }]),
   [CONFIG.AI_OLLAMA_HOST_PREF]: "http://127.0.0.1:11434",
@@ -341,32 +353,38 @@ describe("single-flight guard, double-click grace, and live progress wiring", ()
     await handleOrganizeClick({ now: () => 1400 });
 
     assert.equal(seenSignal.aborted, true);
-    assert.equal(getActiveRun(), null);
+    assert.ok(getActiveRun());
+    assert.equal(getActiveRun().cancelling, true);
     assertIdleWand(btnA, sepA);
     assertIdleWand(btnB, null, { initialized: false });
+    assert.deepEqual(toasts, ["Cancelled organize in another workspace"]);
+
+    // Clicking again while still cancelling must NOT spam another toast or start a run.
+    await handleOrganizeClick({ now: () => 1500 });
+    assert.deepEqual(toasts, ["Cancelled organize in another workspace"]);
 
     await runPromise;
+    assert.equal(getActiveRun(), null);
 
     // Abort after Pass 1 DOM moves must settle tab indices to prevent sticky drags.
     assert.ok(invalidateCalls >= 1);
     assert.ok(updateContainersCalls >= 1);
 
-    // Pass 1 move stayed intact; Pass 2 group was never created; zero toasts fired.
+    // Pass 1 move stayed intact; Pass 2 group was never created.
     const devGroup = findGroupByLabel("Dev", "ws-a");
     assert.ok(devGroup);
     assert.equal(devGroup.contains(devTab), true);
     assert.equal(findGroupByLabel("Cooking", "ws-a"), null);
     assert.equal(findGroupByLabel("Cooking", "ws-b"), null);
-    assert.deepEqual(toasts, []);
   });
 
-  it("guarded finally stops a slow-settling aborted run from clearing a newer run", async (t) => {
-    const { env } = setupClickEnv(t);
+  it("keeps activeRun set with cancelling: true until unwind finishes, blocking concurrent runs", async (t) => {
+    const { env, toasts } = setupClickEnv(t);
     env.addTab("ws-a", { url: "https://one.test/", title: "One" });
     const btnA = env.getWandButton("ws-a");
 
     const run1Started = createDeferred();
-    const run1Settle = createDeferred();
+    const run1Unwind = createDeferred();
     const run2Started = createDeferred();
     const run2Release = createDeferred();
     let genCount = 0;
@@ -375,7 +393,7 @@ describe("single-flight guard, double-click grace, and live progress wiring", ()
       genCount++;
       if (genCount === 1) {
         run1Started.resolve();
-        await run1Settle.promise;
+        await run1Unwind.promise;
         return { ok: true, json: async () => ({ response: JSON.stringify({ 0: "OldGroup" }) }) };
       }
       run2Started.resolve();
@@ -385,32 +403,99 @@ describe("single-flight guard, double-click grace, and live progress wiring", ()
 
     const run1Promise = handleOrganizeClick({ now: () => 1000 });
     await run1Started.promise;
+    const run1Ref = getActiveRun();
+    assert.ok(run1Ref);
+    assert.equal(run1Ref.cancelling, false);
 
-    // Cancel Run 1 at +500ms while its fetch ignores abort and settles slowly.
+    // Cancel Run 1 at +500ms while its async step ignores abort and stays pending.
     await handleOrganizeClick({ now: () => 1500 });
-    assert.equal(getActiveRun(), null);
+    assert.equal(getActiveRun(), run1Ref);
+    assert.equal(run1Ref.cancelling, true);
+    assert.equal(run1Ref.controller.signal.aborted, true);
+    assertIdleWand(btnA);
+    // Same-workspace cancel stays silent (no error or cross-workspace toast).
+    assert.deepEqual(toasts, []);
 
-    // Start Run 2 immediately at +550ms while Run 1 is still settling.
-    const run2Promise = handleOrganizeClick({ now: () => 1550 });
-    await run2Started.promise;
-    const run2Ref = getActiveRun();
-    assert.ok(run2Ref);
-    assert.equal(btnA.getAttribute("data-zao-progress-style"), "solid");
+    // A second click while Run 1 is unwinding must NOT start a concurrent run.
+    await handleOrganizeClick({ now: () => 1600 });
+    assert.equal(getActiveRun(), run1Ref);
+    assert.equal(genCount, 1);
 
-    // Let Run 1 settle: guarded finally MUST leave Run 2's state untouched.
-    run1Settle.resolve();
+    // Once Run 1 unwinds, activeRun clears and a new run succeeds cleanly.
+    run1Unwind.resolve();
     await run1Promise;
-    assert.equal(getActiveRun(), run2Ref);
-    assert.equal(btnA.classList.contains("zao-thinking"), true);
-    assert.equal(btnA.getAttribute("data-zao-progress-style"), "solid");
+    assert.equal(getActiveRun(), null);
+    assert.equal(findGroupByLabel("OldGroup", "ws-a"), null);
 
-    // Finish Run 2 cleanly.
+    const run2Promise = handleOrganizeClick({ now: () => 1700 });
+    await run2Started.promise;
+    assert.equal(genCount, 2);
     run2Release.resolve();
     await run2Promise;
     assert.equal(getActiveRun(), null);
     assertIdleWand(btnA);
-    assert.equal(findGroupByLabel("OldGroup", "ws-a"), null);
     assert.ok(findGroupByLabel("NewGroup", "ws-a"));
+    assert.deepEqual(toasts, []);
+  });
+
+  it("settles tab list on non-aborted early return after pre-Pass-2 DOM mutations", async (t) => {
+    const { env } = setupClickEnv(t, {
+      [CONFIG.AI_ENGINE_PREF]: "off",
+      [CONFIG.SKIP_DOMAINS_PREF]: "skip.test",
+    });
+    env.addTab("ws-a", { url: "https://skip.test/a", title: "Skip Me" });
+
+    let invalidateCalls = 0;
+    let updateContainersCalls = 0;
+    env.gBrowser.tabContainer._invalidateCachedTabs = () => {
+      invalidateCalls++;
+    };
+    env.gZenWorkspaces.updateTabsContainers = () => {
+      updateContainersCalls++;
+    };
+
+    await handleOrganizeClick({ now: () => 1000 });
+    assert.equal(getActiveRun(), null);
+    assert.ok(invalidateCalls >= 1);
+    assert.ok(updateContainersCalls >= 1);
+  });
+
+  it("keeps Ollama collision-dedupe progress indeterminate without misleading 100% tab ratios", async (t) => {
+    const { env } = setupClickEnv(t, {
+      [CONFIG.LOCAL_ACKNOWLEDGED_PREF]: true,
+    });
+    installFakeLocalEngines(t, {
+      onEmbed: () => [[[1, 0, 0, 0]]],
+      onTopic: () => [{ generated_text: "Topic" }],
+    });
+
+    const tabs = [
+      { url: "https://a.test/", hostname: "a.test", title: "Alpha", _tab: null },
+      { url: "https://b.test/", hostname: "b.test", title: "Beta", _tab: null },
+    ];
+    const rules = [{ name: "Dev", domains: ["github.com"] }];
+
+    globalThis.fetch = makeTwoStepOllamaFetch(
+      { 0: "Content Unavailable", 1: "Content Unavailability" },
+      {
+        "Content Unavailable": "Content Unavailable",
+        "Content Unavailability": "Content Unavailability",
+      },
+    );
+
+    const events = [];
+    await runPass2Ollama(tabs, rules, {
+      onProgress: (ev) => events.push(ev),
+    });
+
+    assert.ok(events.some((ev) => ev.phase === PROGRESS_PHASE.OLLAMA && ev.indeterminate === true && ev.message === "Checking duplicate group names..."));
+    assert.equal(events.some((ev) => ev.phase === PROGRESS_PHASE.EMBEDDING), false);
+    assert.ok(
+      events
+        .filter((ev) => ev.phase !== PROGRESS_PHASE.METADATA)
+        .every((ev) => ev.indeterminate === true),
+    );
+    assert.ok(env.getWandButton("ws-a"));
   });
 
   it("preserves Ollama sub-phase progress messages with cancel hint", async (t) => {
@@ -422,20 +507,10 @@ describe("single-flight guard, double-click grace, and live progress wiring", ()
     const tooltips = [];
     observeWandTooltips(btnA, "indeterminate", (tip) => tooltips.push(tip));
 
-    let genCount = 0;
-    globalThis.fetch = makeOllamaFetch(async () => {
-      genCount++;
-      if (genCount === 1) {
-        return {
-          ok: true,
-          json: async () => ({ response: JSON.stringify({ 0: "Cooking", 1: "Recipes" }) }),
-        };
-      }
-      return {
-        ok: true,
-        json: async () => ({ response: JSON.stringify({ Cooking: "Food", Recipes: "Food" }) }),
-      };
-    });
+    globalThis.fetch = makeTwoStepOllamaFetch(
+      { 0: "Cooking", 1: "Recipes" },
+      { Cooking: "Food", Recipes: "Food" },
+    );
 
     await handleOrganizeClick({ now: () => 2000 });
     assert.ok(tooltips.some((tip) => tip === "Merging similar categories with Ollama... click to cancel"));

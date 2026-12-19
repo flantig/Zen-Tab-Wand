@@ -26,6 +26,7 @@ import { runPass2, runPass2Fresh, applyPass2, PROGRESS_PHASE } from "./ai.mjs";
 import { checkOllamaReady, reportOllamaError, normalizeOllamaHost, runPass2Ollama, runPass2OllamaFresh, classifyExistingGroupsBatch, proposeTitleTermPatches } from "./ollama.mjs";
 import { setWandProgressState } from "./browser-ui.mjs";
 import { showPreviewModal } from "./preview-modal.mjs";
+import { showToast } from "./ui-toast.mjs";
 
 const DOUBLE_CLICK_GRACE_MS = 400;
 
@@ -269,20 +270,28 @@ export const handleOrganizeClick = async (options = {}) => {
   const nowFn = typeof options?.now === "function" ? options.now : defaultNow;
   const clickTime = nowFn();
 
+  const workspaceId = window.gZenWorkspaces?.activeWorkspace;
+
   if (activeRun) {
+    if (activeRun.cancelling) {
+      console.debug(`${LOG} run in workspace ${activeRun.workspaceId} is still cancelling`);
+      return;
+    }
     if (clickTime - activeRun.startedAt < DOUBLE_CLICK_GRACE_MS) {
       console.debug(`${LOG} ignoring rapid double-click within ${DOUBLE_CLICK_GRACE_MS}ms grace window`);
       return;
     }
     const toCancel = activeRun;
-    activeRun = null;
+    toCancel.cancelling = true;
     console.log(`${LOG} cancelling active run in workspace ${toCancel.workspaceId}`);
     toCancel.controller.abort();
     setWandProgressState(getWorkspaceElement(toCancel.workspaceId), null);
+    if (workspaceId && toCancel.workspaceId && toCancel.workspaceId !== workspaceId) {
+      showToast("Cancelled organize in another workspace");
+    }
     return;
   }
 
-  const workspaceId = window.gZenWorkspaces?.activeWorkspace;
   wiggleButton(workspaceId);
 
   if (!workspaceId) {
@@ -292,7 +301,7 @@ export const handleOrganizeClick = async (options = {}) => {
 
   const controller = new AbortController();
   const { signal } = controller;
-  const currentRun = { workspaceId, controller, startedAt: clickTime };
+  const currentRun = { workspaceId, controller, startedAt: clickTime, cancelling: false };
   activeRun = currentRun;
 
   let didMutateDom = false;
@@ -830,8 +839,8 @@ export const handleOrganizeClick = async (options = {}) => {
 
     console.log(`${LOG} click END`);
   } finally {
-    if (signal.aborted && didMutateDom && !settled) {
-      settleTabList("abort tab-list settle");
+    if (didMutateDom && !settled) {
+      settleTabList(signal.aborted ? "abort tab-list settle" : "early-return tab-list settle");
     }
     if (didMutateDom && preSnapshot) {
       commitUndoSnapshotIfChanged(workspaceId, preSnapshot);

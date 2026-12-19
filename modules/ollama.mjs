@@ -527,7 +527,18 @@ const resolveOllamaNameCollisions = async (newGroups, rules, runContext = {}) =>
 
   const centroidByGroup = new Map();
   try {
-    const embeddings = await embedBatch(repTexts, { signal, onProgress });
+    // Keep Ollama collision dedupe indeterminate instead of surfacing local
+    // tab-count ratios like "Classifying 2 tabs (100%)" during an Ollama run.
+    const dedupeProgress = onProgress
+      ? (ev) => {
+          if (ev?.phase === PROGRESS_PHASE.MODEL_LOAD) {
+            emitProgress(onProgress, ev);
+            return;
+          }
+          emitOllamaProgress(onProgress, "Checking duplicate group names...");
+        }
+      : undefined;
+    const embeddings = await embedBatch(repTexts, { signal, onProgress: dedupeProgress });
     if (signal?.aborted) return newGroups;
     collidingGroups.forEach((g, i) => {
       if (embeddings[i]) centroidByGroup.set(g, embeddings[i]);
