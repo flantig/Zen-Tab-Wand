@@ -21,14 +21,13 @@
 // re-evaluated (e.g. across module reloads during development).
 
 import { CONFIG, LOG, BUILD_VERSION, closestFolderGroup, isZenColorName, isUnsetLabel } from "./config.mjs";
-import { getTabUrl, getHostname } from "./tabs.mjs";
+import { COLLAPSED_ATTR, getTabUrl, getHostname } from "./tabs.mjs";
 import {
   getGradientStyle,
   isMinimalStyle,
   readCollapsedGroupsPref,
   readRulesPref,
   readSkipDomainsPref,
-  writeCollapsedGroupsPref,
   writeRulesPref,
   writeSkipDomainsPref,
 } from "./rules.mjs";
@@ -36,6 +35,7 @@ import {
   applyGroupAppearance,
   collectGroupMoveUnits,
   isSplitViewContainer,
+  persistGroupCollapsedState,
   syncAllGroupColors,
   moveTabsToTop,
 } from "./groups.mjs";
@@ -53,19 +53,45 @@ const EDITABLE_TAGS = new Set([
   "html:textarea",
   "html:select",
   "textbox",
+  "searchbox",
+  "combobox",
 ]);
+const EDITABLE_ROLES = new Set(["textbox", "searchbox", "combobox"]);
+const UNDO_SHORTCUT_LISTENER_OPTS = Object.freeze({
+  capture: false,
+  mozSystemGroup: true,
+});
+
+// Walk nested shadow roots and subdocument frames with a cycle guard so inputs
+// inside about:preferences, about:addons, iframes, and moz-input-text resolve.
+const drillFocusedElement = (el) => {
+  let cur = el;
+  const seen = new Set();
+  while (cur && !seen.has(cur)) {
+    seen.add(cur);
+    const next = cur.shadowRoot?.activeElement || cur.contentDocument?.activeElement || null;
+    if (!next) break;
+    cur = next;
+  }
+  return cur;
+};
 
 const isEditableElement = (el) => {
   let cur = el;
-  while (cur && cur.nodeType === 1) {
+  const seen = new Set();
+  while (cur && cur.nodeType === 1 && !seen.has(cur)) {
+    seen.add(cur);
     const ce = cur.getAttribute?.("contenteditable");
     if (ce != null && ce.toLowerCase() === "false") return false;
+    const local = cur.localName?.toLowerCase();
     const tag = cur.tagName?.toLowerCase();
-    if (EDITABLE_TAGS.has(tag)) return true;
-    if (cur.getAttribute?.("role")?.toLowerCase() === "textbox") return true;
+    if (EDITABLE_TAGS.has(local) || EDITABLE_TAGS.has(tag)) return true;
+    const role = cur.getAttribute?.("role")?.toLowerCase();
+    if (role && EDITABLE_ROLES.has(role)) return true;
     if (cur.isContentEditable === true) return true;
     if (ce != null && ce.toLowerCase() !== "false") return true;
-    cur = cur.parentNode || cur.host || null;
+    const next = cur.parentNode;
+    cur = next && next.nodeType === 1 ? next : next?.host || cur.host || null;
   }
   return false;
 };
@@ -89,11 +115,14 @@ const canUndoWorkspace = (workspaceId) =>
 
 /**
  * Return true when `event` matches Ctrl+Alt+Z (or macOS Cmd+Option+Z) without
- * Shift, repeat, or prior `defaultPrevented`. Accepts `code === "KeyZ"` for
- * non-ASCII Option output like macOS `"Ω"` while rejecting remapped letter keys.
+ * Shift, repeat, AltGraph, or prior `defaultPrevented`. Accepts `code === "KeyZ"`
+ * for non-ASCII Option output like macOS `"Ω"` while rejecting remapped letter keys.
  */
 export const isUndoShortcutEvent = (event) => {
   if (!event || event.defaultPrevented || event.repeat) return false;
+  if (event.ctrlKey && event.altKey && event.getModifierState?.("AltGraph")) {
+    return false;
+  }
   const hasPrimary = Boolean(event.ctrlKey) !== Boolean(event.metaKey);
   if (!hasPrimary || !event.altKey || event.shiftKey) return false;
   const key = typeof event.key === "string" ? event.key : "";
@@ -186,6 +215,7 @@ export const setupTabContextMenu = () => {
   // Captured on the outer popupshowing and read by the inner command handler.
   let currentTab = null;
   let currentHostname = null;
+  let pendingUndoWorkspaceId = null;
 
   const onOuterShowing = (e) => {
     // Only react to the outer (tab) context menu opening — submenu popupshowing
@@ -194,8 +224,8 @@ export const setupTabContextMenu = () => {
     currentTab = window.TabContextMenu?.contextTab || window.gBrowser?.selectedTab;
     // Update Undo visibility before the hostname early return so Undo still
     // appears when right-clicking about:blank or about:newtab tabs.
-    const undoWsId = resolveUndoWorkspaceId(currentTab);
-    undoItem.hidden = !canUndoWorkspace(undoWsId);
+    pendingUndoWorkspaceId = resolveUndoWorkspaceId(currentTab);
+    undoItem.hidden = !canUndoWorkspace(pendingUndoWorkspaceId);
     currentHostname = getTabHostname(currentTab);
     if (!currentTab || !currentHostname) {
       parent.hidden = true;
@@ -206,7 +236,8 @@ export const setupTabContextMenu = () => {
   };
 
   const onUndoCommand = () => {
-    const undoWsId = resolveUndoWorkspaceId(currentTab);
+    const undoWsId = pendingUndoWorkspaceId || resolveUndoWorkspaceId(currentTab);
+    pendingUndoWorkspaceId = null;
     if (undoWsId) undoLastOrganize(undoWsId);
   };
 
@@ -329,6 +360,7 @@ const TOOLBAR_CONTEXT_MENU_ID = "toolbar-context-menu";
 // whether to show the "Dissolve group" item.
 let _pendingDissolveTargetGroup = null;
 let _pendingUndoTargetEl = null;
+let _pendingUndoWorkspaceId = null;
 
 const dissolveTabGroup = (group) => {
   if (!group?.isConnected || isSplitViewContainer(group)) return;
@@ -408,9 +440,12 @@ export const setupTabGroupContextMenu = () => {
       const name = group.getAttribute?.("label") || "(unnamed)";
       item.setAttribute("label", `Dissolve group "${name}"`);
     }
-    const undoWsId = resolveUndoWorkspaceId(_pendingUndoTargetEl);
-    const showUndo = isUndoMenuTarget(_pendingUndoTargetEl) && canUndoWorkspace(undoWsId);
+    _pendingUndoWorkspaceId = resolveUndoWorkspaceId(_pendingUndoTargetEl);
+    const showUndo = isUndoMenuTarget(_pendingUndoTargetEl) && canUndoWorkspace(_pendingUndoWorkspaceId);
     undoItem.hidden = !showUndo;
+    // Mirror onto the menuitem so `command` keeps the exact workspace even if
+    // XUL dispatches `popuphidden` before `command`.
+    undoItem.dataset.zaoUndoWorkspaceId = showUndo ? _pendingUndoWorkspaceId : "";
     separator.hidden = !(showDissolve || showUndo);
   };
   _onMenuHidden = () => {
@@ -418,6 +453,7 @@ export const setupTabGroupContextMenu = () => {
     // subsequent non-group right-click doesn't surface our item stale.
     _pendingDissolveTargetGroup = null;
     _pendingUndoTargetEl = null;
+    _pendingUndoWorkspaceId = null;
   };
   _onMenuItemCommand = () => {
     const group = _pendingDissolveTargetGroup;
@@ -428,7 +464,8 @@ export const setupTabGroupContextMenu = () => {
     dissolveTabGroup(group);
   };
   _onUndoItemCommand = () => {
-    const undoWsId = resolveUndoWorkspaceId(_pendingUndoTargetEl);
+    const undoWsId = _pendingUndoWorkspaceId || undoItem.dataset.zaoUndoWorkspaceId || null;
+    undoItem.dataset.zaoUndoWorkspaceId = "";
     if (undoWsId) undoLastOrganize(undoWsId);
   };
 
@@ -467,6 +504,7 @@ export const teardownTabGroupContextMenu = () => {
   _onUndoItemCommand = null;
   _pendingDissolveTargetGroup = null;
   _pendingUndoTargetEl = null;
+  _pendingUndoWorkspaceId = null;
 };
 
 let _undoShortcutTarget = null;
@@ -488,18 +526,27 @@ export const setupUndoShortcut = () => {
 
   _onUndoShortcutKeydown = (event) => {
     if (!isUndoShortcutEvent(event)) return;
-    const eventTarget = event.composedPath?.()[0] || event.target;
-    if (isEditableElement(eventTarget)) return;
-    const activeEl = globalThis.document?.activeElement;
-    const deepActiveEl = activeEl?.shadowRoot?.activeElement || activeEl;
-    if (isEditableElement(deepActiveEl)) return;
+    let serviceFocused = null;
+    try {
+      serviceFocused = globalThis.Services?.focus?.focusedElement || null;
+    } catch {}
+    const candidates = [
+      event.composedPath?.()[0],
+      event.target,
+      globalThis.document?.activeElement,
+      serviceFocused,
+    ];
+    for (const candidate of candidates) {
+      if (!candidate) continue;
+      if (isEditableElement(drillFocusedElement(candidate))) return;
+    }
     const workspaceId = globalThis.window?.gZenWorkspaces?.activeWorkspace || null;
     if (!canUndoWorkspace(workspaceId)) return;
     event.preventDefault?.();
     undoLastOrganize(workspaceId);
   };
 
-  target.addEventListener("keydown", _onUndoShortcutKeydown);
+  target.addEventListener("keydown", _onUndoShortcutKeydown, UNDO_SHORTCUT_LISTENER_OPTS);
   _undoShortcutTarget = target;
 };
 
@@ -509,7 +556,11 @@ export const setupUndoShortcut = () => {
 export const teardownUndoShortcut = () => {
   if (_undoShortcutTarget && _onUndoShortcutKeydown) {
     try {
-      _undoShortcutTarget.removeEventListener("keydown", _onUndoShortcutKeydown);
+      _undoShortcutTarget.removeEventListener(
+        "keydown",
+        _onUndoShortcutKeydown,
+        UNDO_SHORTCUT_LISTENER_OPTS,
+      );
     } catch {}
   }
   _undoShortcutTarget = null;
@@ -592,26 +643,16 @@ export const setupCollapsedStatePersistence = () => {
   if (window._zaoCollapseObserverInstalled) return;
   window._zaoCollapseObserverInstalled = true;
 
-  const persist = (group) => {
-    const label = group.getAttribute?.("label");
-    if (!label) return;
-    const isCollapsed = group.hasAttribute("collapsed");
-    const set = readCollapsedGroupsPref();
-    const had = set.has(label);
-    if (isCollapsed && !had) set.add(label);
-    else if (!isCollapsed && had) set.delete(label);
-    else return; // no change
-    writeCollapsedGroupsPref(set);
-  };
-
   const watch = (group) => {
     if (group._zaoCollapseAttrObs) return;
     const obs = new MutationObserver((muts) => {
       for (const m of muts) {
-        if (m.type === "attributes" && m.attributeName === "collapsed") persist(group);
+        if (m.type === "attributes" && m.attributeName === COLLAPSED_ATTR) {
+          persistGroupCollapsedState(group);
+        }
       }
     });
-    obs.observe(group, { attributes: true, attributeFilter: ["collapsed"] });
+    obs.observe(group, { attributes: true, attributeFilter: [COLLAPSED_ATTR] });
     group._zaoCollapseAttrObs = obs;
   };
 

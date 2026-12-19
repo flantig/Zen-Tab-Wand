@@ -14,7 +14,13 @@ import {
   isValidHex,
 } from "./config.mjs";
 import { findCustomIcon, readCustomIconsPref } from "./custom-icons.mjs";
-import { getGradientStyle, getMatchMode, isMinimalStyle } from "./rules.mjs";
+import {
+  getGradientStyle,
+  getMatchMode,
+  isMinimalStyle,
+  readCollapsedGroupsPref,
+  writeCollapsedGroupsPref,
+} from "./rules.mjs";
 import {
   ARIA_HIDDEN_ATTR,
   COLLAPSED_ATTR,
@@ -212,6 +218,63 @@ export const collapseGroup = (groupEl) => {
   }
 };
 
+/**
+ * Native CSS custom properties written onto `<tab-group>` by Zen 1.27b's
+ * `MozTabbrowserTabGroup.color` setter. Shared so clearing never relies on
+ * `groupEl.color = ""` (which writes invalid `var(--tab-group-)` values).
+ */
+export const NATIVE_TAB_GROUP_COLOR_PROPS = Object.freeze([
+  "--tab-group-color",
+  "--tab-group-color-invert",
+  "--tab-group-color-pale",
+  "--tab-group-background-color",
+  "--tab-group-text-color",
+  "--tab-group-text-color-invert",
+  "--tab-group-background-color-hover",
+]);
+
+/**
+ * Custom CSS property and class names shared by appearance syncing and Undo
+ * snapshotting so neither module drifts or repeats raw strings.
+ */
+export const GROUP_STYLE_PROPS = Object.freeze({
+  color: "--tab-group-color",
+  gradient: "--zao-tab-group-gradient",
+  icon: "--zao-tab-group-icon",
+  iconUrl: "--zao-tab-group-icon-url",
+});
+
+export const GROUP_STYLE_CLASSES = Object.freeze({
+  hasGradient: "zao-has-gradient",
+  hasIcon: "zao-has-icon",
+  hasCustomIcon: "zao-has-custom-icon",
+  minimal: "zao-minimal",
+});
+
+const removeNativeColorProps = (groupEl) => {
+  for (const prop of NATIVE_TAB_GROUP_COLOR_PROPS) {
+    groupEl.style.removeProperty(prop);
+  }
+  groupEl.style.removeProperty("--tab-group-line-color");
+};
+
+/**
+ * Sync a folder group's current `collapsed` attribute into
+ * `CONFIG.COLLAPSED_GROUPS_PREF` when the stored set disagrees.
+ * Skips unnamed groups and avoids unnecessary pref writes on no-ops.
+ */
+export const persistGroupCollapsedState = (groupEl) => {
+  const label = groupEl?.getAttribute?.("label");
+  if (!label) return;
+  const isCollapsed = Boolean(groupEl.hasAttribute?.(COLLAPSED_ATTR));
+  const set = readCollapsedGroupsPref();
+  const had = set.has(label);
+  if (isCollapsed && !had) set.add(label);
+  else if (!isCollapsed && had) set.delete(label);
+  else return;
+  writeCollapsedGroupsPref(set);
+};
+
 // Apply a color to a Zen tab-group. Two paths:
 //   - Named Zen color: use Zen's native `group.color = name` setter so light/dark
 //     variants are picked up via --tab-group-color-{name}*.
@@ -222,10 +285,7 @@ export const applyGroupColor = (groupEl, color) => {
 
   if (isZenColorName(color)) {
     try {
-      groupEl.style.removeProperty("--tab-group-color");
-      groupEl.style.removeProperty("--tab-group-color-invert");
-      groupEl.style.removeProperty("--tab-group-color-pale");
-      groupEl.style.removeProperty("--tab-group-line-color");
+      removeNativeColorProps(groupEl);
       groupEl.color = color;
       console.debug(`${LOG} colored "${groupEl.getAttribute("label")}" → ${color} (named)`);
     } catch (e) {
@@ -261,33 +321,33 @@ const gradientFor = (color1, color2) =>
 const applyGroupIcon = (groupEl, icon, customIcons = readCustomIconsPref()) => {
   const value = typeof icon === "string" ? icon.trim() : "";
   if (!value) {
-    groupEl.style.removeProperty("--zao-tab-group-icon");
-    groupEl.style.removeProperty("--zao-tab-group-icon-url");
-    groupEl.classList.remove("zao-has-icon");
-    groupEl.classList.remove("zao-has-custom-icon");
+    groupEl.style.removeProperty(GROUP_STYLE_PROPS.icon);
+    groupEl.style.removeProperty(GROUP_STYLE_PROPS.iconUrl);
+    groupEl.classList.remove(GROUP_STYLE_CLASSES.hasIcon);
+    groupEl.classList.remove(GROUP_STYLE_CLASSES.hasCustomIcon);
     return;
   }
 
   const custom = findCustomIcon(value, customIcons);
   if (value.startsWith("custom:") && !custom) {
-    groupEl.style.removeProperty("--zao-tab-group-icon");
-    groupEl.style.removeProperty("--zao-tab-group-icon-url");
-    groupEl.classList.remove("zao-has-icon");
-    groupEl.classList.remove("zao-has-custom-icon");
+    groupEl.style.removeProperty(GROUP_STYLE_PROPS.icon);
+    groupEl.style.removeProperty(GROUP_STYLE_PROPS.iconUrl);
+    groupEl.classList.remove(GROUP_STYLE_CLASSES.hasIcon);
+    groupEl.classList.remove(GROUP_STYLE_CLASSES.hasCustomIcon);
     return;
   }
 
-  groupEl.classList.add("zao-has-icon");
+  groupEl.classList.add(GROUP_STYLE_CLASSES.hasIcon);
   if (custom) {
-    groupEl.style.removeProperty("--zao-tab-group-icon");
-    groupEl.style.setProperty("--zao-tab-group-icon-url", `url("${custom.dataUrl.replace(/"/g, '\\"')}")`);
-    groupEl.classList.add("zao-has-custom-icon");
+    groupEl.style.removeProperty(GROUP_STYLE_PROPS.icon);
+    groupEl.style.setProperty(GROUP_STYLE_PROPS.iconUrl, `url("${custom.dataUrl.replace(/"/g, '\\"')}")`);
+    groupEl.classList.add(GROUP_STYLE_CLASSES.hasCustomIcon);
     return;
   }
 
-  groupEl.style.setProperty("--zao-tab-group-icon", JSON.stringify(value));
-  groupEl.style.removeProperty("--zao-tab-group-icon-url");
-  groupEl.classList.remove("zao-has-custom-icon");
+  groupEl.style.setProperty(GROUP_STYLE_PROPS.icon, JSON.stringify(value));
+  groupEl.style.removeProperty(GROUP_STYLE_PROPS.iconUrl);
+  groupEl.classList.remove(GROUP_STYLE_CLASSES.hasCustomIcon);
 };
 
 export const applyGroupAppearance = (groupEl, rule) => {
@@ -301,11 +361,11 @@ export const applyGroupAppearance = (groupEl, rule) => {
     const color1 = cssColorFor(rule.color);
     const color2 = cssColorFor(rule.color2);
     if (color1 && color2) {
-      groupEl.style.setProperty("--zao-tab-group-gradient", gradientFor(color1, color2));
-      groupEl.classList.add("zao-has-gradient");
+      groupEl.style.setProperty(GROUP_STYLE_PROPS.gradient, gradientFor(color1, color2));
+      groupEl.classList.add(GROUP_STYLE_CLASSES.hasGradient);
     } else {
-      groupEl.style.removeProperty("--zao-tab-group-gradient");
-      groupEl.classList.remove("zao-has-gradient");
+      groupEl.style.removeProperty(GROUP_STYLE_PROPS.gradient);
+      groupEl.classList.remove(GROUP_STYLE_CLASSES.hasGradient);
     }
 
     applyGroupIcon(groupEl, rule.icon, customIcons);
@@ -314,21 +374,19 @@ export const applyGroupAppearance = (groupEl, rule) => {
   }
 };
 
-// Strip our custom color overrides (used when minimal style is on, or when a rule's
-// color is cleared).
+// Strip custom and native color overrides without assigning `groupEl.color = ""`
+// (which writes invalid `var(--tab-group-)` inline styles in Zen 1.27b).
 export const clearGroupColor = (groupEl) => {
   if (!groupEl?.isConnected) return;
   try {
-    groupEl.style.removeProperty("--tab-group-color");
-    groupEl.style.removeProperty("--tab-group-color-invert");
-    groupEl.style.removeProperty("--tab-group-color-pale");
-    groupEl.style.removeProperty("--tab-group-line-color");
-    groupEl.style.removeProperty("--zao-tab-group-gradient");
-    groupEl.classList.remove("zao-has-gradient");
-    groupEl.style.removeProperty("--zao-tab-group-icon");
-    groupEl.style.removeProperty("--zao-tab-group-icon-url");
-    groupEl.classList.remove("zao-has-icon");
-    groupEl.classList.remove("zao-has-custom-icon");
+    groupEl.removeAttribute?.("color");
+    removeNativeColorProps(groupEl);
+    groupEl.style.removeProperty(GROUP_STYLE_PROPS.gradient);
+    groupEl.classList.remove(GROUP_STYLE_CLASSES.hasGradient);
+    groupEl.style.removeProperty(GROUP_STYLE_PROPS.icon);
+    groupEl.style.removeProperty(GROUP_STYLE_PROPS.iconUrl);
+    groupEl.classList.remove(GROUP_STYLE_CLASSES.hasIcon);
+    groupEl.classList.remove(GROUP_STYLE_CLASSES.hasCustomIcon);
   } catch (e) {
     console.error(`${LOG} clearGroupColor failed:`, e);
   }
@@ -359,11 +417,11 @@ export const syncAllGroupColors = (workspaceId, rules, root = document) => {
     if (!label || !ruleNames.has(label)) continue;
 
     if (minimal) {
-      groupEl.classList.add("zao-minimal");
+      groupEl.classList.add(GROUP_STYLE_CLASSES.minimal);
       clearGroupColor(groupEl);
       applyGroupIcon(groupEl, ruleByName.get(label)?.icon, customIcons);
     } else {
-      groupEl.classList.remove("zao-minimal");
+      groupEl.classList.remove(GROUP_STYLE_CLASSES.minimal);
       if (ruleByName.has(label)) applyGroupAppearance(groupEl, ruleByName.get(label));
       else clearGroupColor(groupEl);
     }

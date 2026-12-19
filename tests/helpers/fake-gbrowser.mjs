@@ -2,7 +2,9 @@
 // Models multi-workspace tabsContainers, strict addTabGroup(insertBefore) semantics,
 // collapsed tab-groups, split-view groups, and wand buttons per workspace.
 
+import { ARIA_LABEL_ATTR } from "../../modules/config.mjs";
 import { ARIA_HIDDEN_ATTR, TAB_GROUP_TAG, WORKSPACE_ID_ATTR } from "../../modules/tabs.mjs";
+import { NATIVE_TAB_GROUP_COLOR_PROPS } from "../../modules/groups.mjs";
 
 export { ARIA_HIDDEN_ATTR };
 export const COLLAPSED_ATTR = "collapsed"; // dupe:allow Zen/XUL boolean attribute name
@@ -350,15 +352,6 @@ const createGroupElement = (doc, { label = "", color = "", collapsed = false, is
   if (isSplitView) {
     group.setAttribute("split-view-group", "true");
   }
-  if (label) {
-    group.setAttribute("label", label);
-    const labelEl = new FakeElement("label", doc);
-    labelEl.className = "tab-group-label";
-    labelEl.textContent = label;
-    labelEl.setAttribute("aria-expanded", collapsed ? "false" : "true");
-    group.appendChild(labelEl);
-  }
-
   const groupContainer = useGroupContainer ? new FakeElement("vbox", doc) : group;
   if (useGroupContainer) {
     groupContainer.className = "tab-group-container";
@@ -366,15 +359,47 @@ const createGroupElement = (doc, { label = "", color = "", collapsed = false, is
   }
   group.groupContainer = groupContainer;
 
+  Object.defineProperty(group, "label", {
+    configurable: true,
+    get() {
+      return this.getAttribute("label") || "";
+    },
+    set(val) {
+      const next = val == null ? "" : String(val);
+      if (next) this.setAttribute("label", next);
+      else this.removeAttribute("label");
+      let labelEl = this.querySelector(".tab-group-label");
+      if (labelEl) {
+        labelEl.textContent = next;
+        labelEl.setAttribute(ARIA_LABEL_ATTR, next);
+      } else if (next) {
+        labelEl = new FakeElement("label", doc);
+        labelEl.className = "tab-group-label";
+        labelEl.textContent = next;
+        labelEl.setAttribute(ARIA_LABEL_ATTR, next);
+        labelEl.setAttribute("aria-expanded", this.hasAttribute(COLLAPSED_ATTR) ? "false" : "true");
+        this.prepend(labelEl);
+      }
+    },
+  });
+
+  // Match Zen 1.27b tabgroup.mjs:355-386: always writes all 7 --tab-group-*
+  // inline vars, producing invalid var(--tab-group-) if assigned "".
   Object.defineProperty(group, "color", {
     get() {
       return this.getAttribute("color") || "";
     },
     set(val) {
-      if (val) this.setAttribute("color", String(val));
+      const next = val == null ? "" : String(val);
+      if (next) this.setAttribute("color", next);
       else this.removeAttribute("color");
+      for (const prop of NATIVE_TAB_GROUP_COLOR_PROPS) {
+        this.style.setProperty(prop, `var(--tab-group-${next})`);
+      }
     },
   });
+
+  if (label) group.label = label;
 
   Object.defineProperty(group, COLLAPSED_ATTR, {
     get() {
@@ -519,15 +544,20 @@ export const createFakeZenEnv = ({
     getBrowserForTab(tab) {
       return tab?.linkedBrowser || tab?._linkedBrowser || null;
     },
-    addTabGroup(tabs, { insertBefore, label = "", color = "" } = {}) {
+    addTabGroup(tabsAndSplitViews, { insertBefore, label = "", color = "" } = {}) {
       if (insertBefore == null) {
         throw new TypeError("Cannot read properties of null (reading 'before')");
       }
       const group = createGroupElement(doc, { label, color, useGroupContainer });
       // Match Zen 1.27b: calls insertBefore.before(group) directly with no unwrapping.
       insertBefore.before(group);
-      for (const tab of tabs || []) {
-        group.groupContainer.appendChild(tab);
+      for (const item of tabsAndSplitViews || []) {
+        if (item) group.groupContainer.appendChild(item);
+      }
+      // Match Zen 1.27b Tabbrowser.sys.mjs:4556-4563: empty groups are removed and return null.
+      if (!group.tabs.length) {
+        group.remove();
+        return null;
       }
       return group;
     },

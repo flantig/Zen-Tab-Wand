@@ -5,6 +5,8 @@
 
 import { LOG, closestFolderGroup, isValidHex, isZenColorName } from "./config.mjs";
 import {
+  GROUP_STYLE_CLASSES,
+  GROUP_STYLE_PROPS,
   applyGroupColor,
   clearGroupColor,
   clearHiddenAttrsOnSplitTabs,
@@ -18,6 +20,7 @@ import {
   getWorkspaceTabsContainer,
   isSplitViewContainer,
   performTabTreeMove,
+  persistGroupCollapsedState,
   reorderChildrenBeforeAnchor,
   settleTabList,
 } from "./groups.mjs";
@@ -58,50 +61,104 @@ const isProtectedTopNode = (el) =>
     el?.hasAttribute?.("zen-glance-tab"),
   );
 
-const clearNamedColorAttr = (groupEl) => {
+const readStyleProp = (el, prop) =>
+  el?.style?.getPropertyValue?.(prop)?.trim() || "";
+
+const hasClass = (el, cls) =>
+  Boolean(el?.classList?.contains?.(cls));
+
+const setOrRemoveProp = (el, prop, value) => {
+  if (!el?.style) return;
   try {
-    groupEl.color = "";
+    if (value) el.style.setProperty(prop, value);
+    else el.style.removeProperty(prop);
   } catch {}
+};
+
+const setOrRemoveClass = (el, cls, on) => {
+  if (!el?.classList) return;
   try {
-    groupEl.removeAttribute?.("color");
+    if (on) el.classList.add(cls);
+    else el.classList.remove(cls);
   } catch {}
 };
 
 // Prefer inline hex when valid because applyGroupColor() leaves any prior named
 // `color` attribute in place when overriding via CSS custom properties.
-const readGroupColorState = (groupEl) => {
+const readGroupAppearance = (groupEl) => {
   const rawAttr = groupEl?.color || groupEl?.getAttribute?.("color") || "";
   const colorAttr = typeof rawAttr === "string" ? rawAttr.trim() : "";
-  const inlineHex = groupEl?.style?.getPropertyValue?.("--tab-group-color")?.trim() || "";
+  const inlineHex = readStyleProp(groupEl, GROUP_STYLE_PROPS.color);
   let color = "";
   if (isValidHex(inlineHex)) color = inlineHex;
   else if (isZenColorName(colorAttr)) color = colorAttr;
   else if (colorAttr) color = colorAttr;
+
+  const gradient = readStyleProp(groupEl, GROUP_STYLE_PROPS.gradient);
+  const hasGradient = hasClass(groupEl, GROUP_STYLE_CLASSES.hasGradient);
+  const icon = readStyleProp(groupEl, GROUP_STYLE_PROPS.icon);
+  const iconUrl = readStyleProp(groupEl, GROUP_STYLE_PROPS.iconUrl);
+  const hasIcon = hasClass(groupEl, GROUP_STYLE_CLASSES.hasIcon);
+  const hasCustomIcon = hasClass(groupEl, GROUP_STYLE_CLASSES.hasCustomIcon);
+  const minimal = hasClass(groupEl, GROUP_STYLE_CLASSES.minimal);
+
   return {
     color,
     colorAttr,
     inlineHex,
-    colorKey: `${colorAttr}~${inlineHex}`,
+    gradient,
+    hasGradient,
+    icon,
+    iconUrl,
+    hasIcon,
+    hasCustomIcon,
+    minimal,
+    appearanceKey: JSON.stringify([
+      colorAttr,
+      inlineHex,
+      gradient,
+      hasGradient ? 1 : 0,
+      icon,
+      iconUrl,
+      hasIcon ? 1 : 0,
+      hasCustomIcon ? 1 : 0,
+      minimal ? 1 : 0,
+    ]),
   };
 };
 
+// Restore label via the element's `label` setter so Zen updates internal state,
+// ARIA, and tooltip together; fall back to setAttribute only when unavailable.
 const applyCapturedGroupMeta = (groupEl, entry) => {
-  if (entry.label) {
-    try { groupEl.setAttribute("label", entry.label); } catch {}
-    const labelEl = groupEl.querySelector?.(".tab-group-label");
-    if (labelEl) labelEl.textContent = entry.label;
-  }
-
-  if (entry.color) {
-    if (isValidHex(entry.color)) {
-      clearNamedColorAttr(groupEl);
+  if (typeof entry.label === "string") {
+    let didSetLabel = false;
+    try {
+      if ("label" in groupEl) {
+        groupEl.label = entry.label;
+        didSetLabel = true;
+      }
+    } catch {}
+    if (!didSetLabel) {
+      try { groupEl.setAttribute("label", entry.label); } catch {}
+      const labelEl = groupEl.querySelector?.(".tab-group-label");
+      if (labelEl) labelEl.textContent = entry.label;
     }
-    applyGroupColor(groupEl, entry.color);
-    return;
   }
 
+  // clearGroupColor removes the `color` attribute and all 7 native CSS vars
+  // without assigning `groupEl.color = ""` (avoids invalid `var(--tab-group-)`).
   clearGroupColor(groupEl);
-  clearNamedColorAttr(groupEl);
+  if (entry.color) {
+    applyGroupColor(groupEl, entry.color);
+  }
+
+  setOrRemoveProp(groupEl, GROUP_STYLE_PROPS.gradient, entry.gradient);
+  setOrRemoveClass(groupEl, GROUP_STYLE_CLASSES.hasGradient, entry.hasGradient);
+  setOrRemoveProp(groupEl, GROUP_STYLE_PROPS.icon, entry.icon);
+  setOrRemoveProp(groupEl, GROUP_STYLE_PROPS.iconUrl, entry.iconUrl);
+  setOrRemoveClass(groupEl, GROUP_STYLE_CLASSES.hasIcon, entry.hasIcon);
+  setOrRemoveClass(groupEl, GROUP_STYLE_CLASSES.hasCustomIcon, entry.hasCustomIcon);
+  setOrRemoveClass(groupEl, GROUP_STYLE_CLASSES.minimal, entry.minimal);
 };
 
 const captureSplitEntry = (splitEl, workspaceId) => {
@@ -148,35 +205,15 @@ const resolveSurvivingUnit = (entry, workspaceId, tabsContainer) => {
   return null;
 };
 
-const unitHasLiveTab = (entry, workspaceId, tabsContainer) => {
-  if (entry.kind === "tab") {
-    const tab = entry.ref.deref();
-    return Boolean(
-      isEligibleTabElement(tab, workspaceId, { allowSplitView: true }) &&
-      tabsContainer.contains(tab),
-    );
-  }
-  if (entry.kind === "split") {
-    return entry.tabRefs.some((ref) => {
-      const tab = ref.deref();
-      return Boolean(
-        isEligibleTabElement(tab, workspaceId, { allowSplitView: true }) &&
-        tabsContainer.contains(tab),
-      );
-    });
-  }
-  return false;
-};
-
 const snapshotHasLiveTab = (snapshot, workspaceId, tabsContainer) => {
   for (const item of snapshot.items) {
     if (item.kind === "group") {
-      if (item.members.some((m) => unitHasLiveTab(m, workspaceId, tabsContainer))) {
+      if (item.members.some((m) => resolveSurvivingUnit(m, workspaceId, tabsContainer))) {
         return true;
       }
       continue;
     }
-    if (unitHasLiveTab(item, workspaceId, tabsContainer)) {
+    if (resolveSurvivingUnit(item, workspaceId, tabsContainer)) {
       return true;
     }
   }
@@ -282,20 +319,18 @@ export const captureWorkspaceSnapshot = (workspaceId) => {
     if (members.length === 0) continue;
 
     const label = child.getAttribute?.("label") || "";
-    const colorState = readGroupColorState(child);
+    const appearance = readGroupAppearance(child);
     const collapsed = Boolean(child.hasAttribute?.(COLLAPSED_ATTR));
     items.push({
       kind: "group",
       ref: new WeakRef(child),
       label,
-      color: colorState.color,
-      colorAttr: colorState.colorAttr,
-      inlineHex: colorState.inlineHex,
+      ...appearance,
       collapsed,
       members,
     });
     sigs.push(
-      `G:${tokenForNode(child)}|${label}|${colorState.colorKey}|${collapsed ? 1 : 0}[${memberSigs.join(",")}]`,
+      `G:${tokenForNode(child)}|${JSON.stringify(label)}|${appearance.appearanceKey}|${collapsed ? 1 : 0}[${memberSigs.join(",")}]`,
     );
   }
 
@@ -442,7 +477,9 @@ export const undoLastOrganize = (workspaceId, deps = {}) => {
         isFolderGroupElement(groupEl);
 
       if (!canReuse) {
-        const plainTabs = members.filter((m) => m.kind === "tab").map((m) => m.el);
+        // Zen 1.27b addTabGroup([], opts) removes the group and returns null,
+        // so pass both plain tabs and split-view containers together.
+        const allMembers = members.map((m) => m.el);
         const safeAnchor = findSafePostProtectedAnchor(
           workspaceId,
           tabsContainer,
@@ -454,7 +491,7 @@ export const undoLastOrganize = (workspaceId, deps = {}) => {
           ...(isZenColorName(entry.color) ? { color: entry.color } : {}),
         };
         try {
-          groupEl = browser?.addTabGroup?.(plainTabs, opts) || null;
+          groupEl = browser?.addTabGroup?.(allMembers, opts) || null;
         } catch (e) {
           console.warn(
             `${LOG} undo: failed recreating group "${entry.label || "(unnamed)"}" (keeping members intact):`,
@@ -465,12 +502,10 @@ export const undoLastOrganize = (workspaceId, deps = {}) => {
       }
 
       if (!groupEl?.isConnected) {
+        // Recover both surviving plain tabs and split views to top level so
+        // nothing stays stranded in a post-organize group.
         for (const member of members) {
-          if (member.kind === "split") {
-            topLevelOrder.push(member);
-          } else {
-            skipped++;
-          }
+          topLevelOrder.push(member);
         }
         continue;
       }
@@ -551,6 +586,7 @@ export const undoLastOrganize = (workspaceId, deps = {}) => {
       if (!groupEl.isConnected) continue;
       if (collapsed) collapseGroup(groupEl);
       else expandIfCollapsed(groupEl);
+      persistGroupCollapsedState(groupEl);
     }
 
     settleTabList("undo tab-list settle");
