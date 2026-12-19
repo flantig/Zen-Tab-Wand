@@ -81,6 +81,12 @@
     "property": "extensions.zen-auto-organize.progress-color",
     "defaultValue": "#7aa2f7"
   },
+  {
+    "type": "checkbox",
+    "label": "Fill progress by tabs sorted",
+    "property": "extensions.zen-auto-organize.progress-fill-by-tabs",
+    "defaultValue": true
+  },
 
   {
     "type": "separator",

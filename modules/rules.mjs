@@ -11,6 +11,7 @@ import {
   GRADIENT_STYLES,
   LOG,
   PROGRESS_COLOR_PREF,
+  PROGRESS_FILL_BY_TABS_PREF,
   PROGRESS_STYLE_PREF,
   ZEN_COLOR_NAMES,
   isValidHex,
@@ -305,6 +306,19 @@ export const getProgressColor = () => {
 export const isProgressColorVisible = (style) => {
   const normalized = isValidProgressStyle(style) ? style : DEFAULT_PROGRESS_STYLE;
   return normalized !== "ring";
+};
+
+/**
+ * Read whether the progress indicator fills determinately by tabs sorted.
+ * Defaults to `true` when unset or on error; when `false`, AI runs use
+ * continuous indeterminate animation instead.
+ */
+export const getProgressFillByTabs = () => {
+  try {
+    return Services.prefs.getBoolPref(PROGRESS_FILL_BY_TABS_PREF, true);
+  } catch {
+    return true;
+  }
 };
 
 // Returns "off" | "local" | "ollama" — Sine's "None" option stores "" here, which maps to "off".

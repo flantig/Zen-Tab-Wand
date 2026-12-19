@@ -1,7 +1,12 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 
-import { CONFIG, PROGRESS_COLOR_PREF, PROGRESS_STYLE_PREF } from "../modules/config.mjs";
+import {
+  CONFIG,
+  PROGRESS_COLOR_PREF,
+  PROGRESS_FILL_BY_TABS_PREF,
+  PROGRESS_STYLE_PREF,
+} from "../modules/config.mjs";
 import { findGroupByLabel } from "../modules/groups.mjs";
 import { handleOrganizeClick, getActiveRun, resetActiveRunForTests } from "../modules/click-handler.mjs";
 import { hasUndoSnapshot, resetUndoSnapshotsForTests } from "../modules/undo.mjs";
@@ -98,6 +103,50 @@ const makeOllamaRouter = (onGenerate) => async (url, opts) =>
   String(url).includes("/api/tags")
     ? { ok: true, json: async () => ({ models: [{ name: "test-model" }] }) }
     : onGenerate(url, opts);
+
+const makeStreamFetch = (payload) => makeOllamaRouter(async () => ({
+  ok: true,
+  body: makeNdjsonBody([{ response: JSON.stringify(payload), done: true }]),
+}));
+
+const seedTabs = (env, specs) => {
+  for (const tab of specs) env.addTab("ws-a", tab);
+};
+
+const waitForDialog = async (dialogs, count) => {
+  while (dialogs.length < count) {
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+  return dialogs[count - 1];
+};
+
+const FOOD_TABS = [
+  { url: "https://github.com/a", title: "GH" },
+  { url: "https://pasta.test/", title: "Pasta" },
+  { url: "https://bread.test/", title: "Bread" },
+];
+
+const installFoodOllamaFetch = (requestBodies = null) => {
+  let genCall = 0;
+  globalThis.fetch = makeOllamaRouter(async (_url, opts) => {
+    if (requestBodies) requestBodies.push(JSON.parse(opts.body));
+    genCall++;
+    const chunks = genCall === 1
+      ? [{ response: '{"0":"Cooking",', done: false }, { response: '"1":"Baking"}', done: true }]
+      : [{ response: '{"Cooking":"Food",', done: false }, { response: '"Baking":"Food"}', done: true }];
+    return { ok: true, body: makeNdjsonBody(chunks) };
+  });
+};
+
+const setupLocalHobbyRun = (env, prefs, btn) => {
+  prefs.setStringPref(CONFIG.AI_ENGINE_PREF, "local");
+  installOrthogonalLocalEngine("Hobby");
+  seedTabs(env, [
+    { url: "https://paint.test/", title: "Watercolor" },
+    { url: "https://sketch.test/", title: "Charcoal" },
+  ]);
+  return observeWandStates(btn);
+};
 
 const buildTrackerPrefs = (extraPrefs) => ({
   [CONFIG.AI_ENGINE_PREF]: "ollama",
@@ -276,6 +325,69 @@ describe("createProgressTracker state machine", () => {
     assert.equal(emitted[0].ratio, 0);
     assert.equal(emitted[1].ratio, 0.5);
   });
+
+  it("stays indeterminate with coalesced tooltips and no-op fill/complete/dwell when determinate is false", async (t) => {
+    const prevRaf = globalThis.requestAnimationFrame;
+    let rafCalls = 0;
+    globalThis.requestAnimationFrame = () => {
+      rafCalls++;
+      return 1;
+    };
+    t.after(() => {
+      resetProgressTimingsForTests();
+      if (prevRaf === undefined) delete globalThis.requestAnimationFrame;
+      else globalThis.requestAnimationFrame = prevRaf;
+    });
+
+    setProgressTimingsForTests({ pass1RapidFillMs: 10, completionDwellMs: 45 });
+    const emitted = [];
+    const tracker = createProgressTracker({
+      totalTabs: 3,
+      pass1Sorted: 1,
+      isPreview: false,
+      determinate: false,
+      emit: (state) => emitted.push(state),
+    });
+
+    // animatePass1Fill is a strict no-op (no emit, no paint frame).
+    await tracker.animatePass1Fill();
+    assert.equal(emitted.length, 0);
+    assert.equal(rafCalls, 0);
+
+    tracker.start();
+    assert.deepEqual(emitted[0], {
+      active: true,
+      indeterminate: true,
+      tooltip: "Sorting 1 / 3 tabs - click to cancel",
+    });
+
+    // Duplicate tooltip from prep metadata is coalesced.
+    tracker.update({ phase: PROGRESS_PHASE.METADATA, completed: 1, total: 2 });
+    assert.equal(emitted.length, 1);
+
+    tracker.update({ phase: PROGRESS_PHASE.OLLAMA, stage: PROGRESS_STAGE.CLASSIFY, completed: 1, total: 2 });
+    assert.equal(emitted[emitted.length - 1].tooltip, "Sorting 2 / 3 tabs - click to cancel");
+
+    tracker.update({ phase: PROGRESS_PHASE.MODEL_LOAD, indeterminate: true, message: "Loading topic naming model..." });
+    assert.equal(emitted[emitted.length - 1].tooltip, "Loading topic naming model - click to cancel");
+
+    tracker.update({ phase: PROGRESS_PHASE.OLLAMA, stage: PROGRESS_STAGE.MERGE, completed: 1, total: 1, message: "Merging similar categories..." });
+    const countBeforeDup = emitted.length;
+    tracker.update({ phase: PROGRESS_PHASE.OLLAMA, stage: PROGRESS_STAGE.MERGE, completed: 1, total: 1, message: "Merging similar categories..." });
+    assert.equal(emitted.length, countBeforeDup);
+
+    // complete() and dwellCompletion() are no-ops in indeterminate mode.
+    tracker.complete();
+    assert.equal(emitted.length, countBeforeDup);
+    const t0 = performance.now();
+    await tracker.dwellCompletion();
+    assert.ok(performance.now() - t0 < 25);
+
+    for (const entry of emitted) {
+      assert.equal(entry.indeterminate, true);
+      assert.equal(entry.ratio, undefined);
+    }
+  });
 });
 
 describe("handleOrganizeClick progress lifecycle", () => {
@@ -300,32 +412,10 @@ describe("handleOrganizeClick progress lifecycle", () => {
 
   it("streams Ollama NDJSON updates monotonically and emits topic-model load label for Local AI", async (t) => {
     const { env, prefs } = setupTrackerEnv(t);
-    env.addTab("ws-a", { url: "https://github.com/a", title: "GH" });
-    env.addTab("ws-a", { url: "https://pasta.test/", title: "Pasta" });
-    env.addTab("ws-a", { url: "https://bread.test/", title: "Bread" });
+    seedTabs(env, FOOD_TABS);
     const btn = env.getWandButton("ws-a");
     const states = observeWandStates(btn);
-
-    let genCall = 0;
-    globalThis.fetch = makeOllamaRouter(async () => {
-      genCall++;
-      if (genCall === 1) {
-        return {
-          ok: true,
-          body: makeNdjsonBody([
-            { response: '{"0":"Cooking",', done: false },
-            { response: '"1":"Baking"}', done: true },
-          ]),
-        };
-      }
-      return {
-        ok: true,
-        body: makeNdjsonBody([
-          { response: '{"Cooking":"Food",', done: false },
-          { response: '"Baking":"Food"}', done: true },
-        ]),
-      };
-    });
+    installFoodOllamaFetch();
 
     await handleOrganizeClick({ now: () => 1000 });
     assert.ok(findGroupByLabel("Food", "ws-a"));
@@ -342,11 +432,7 @@ describe("handleOrganizeClick progress lifecycle", () => {
     // Local AI cold topic-model load emits "Loading topic naming model - click to cancel"
     // without dropping high-water ratio. Return orthogonal embeddings for Dev vs new tabs
     // so the new tabs form a fresh cluster that invokes topic naming.
-    prefs.setStringPref(CONFIG.AI_ENGINE_PREF, "local");
-    installOrthogonalLocalEngine("Hobby");
-    env.addTab("ws-a", { url: "https://paint.test/", title: "Watercolor" });
-    env.addTab("ws-a", { url: "https://sketch.test/", title: "Charcoal" });
-    const localStates = observeWandStates(btn);
+    const localStates = setupLocalHobbyRun(env, prefs, btn);
     await handleOrganizeClick({ now: () => 2000 });
     assert.ok(localStates.some((s) => s.tooltip === "Loading topic naming model - click to cancel"));
     for (let i = 1; i < localStates.length; i++) {
@@ -431,28 +517,22 @@ describe("handleOrganizeClick progress lifecycle", () => {
     const { env } = setupTrackerEnv(t, {
       [CONFIG.AI_NEW_GROUP_BEHAVIOR_PREF]: "identify-only",
     });
-    env.addTab("ws-a", { url: "https://alpha.test/", title: "Alpha" });
-    env.addTab("ws-a", { url: "https://beta.test/", title: "Beta" });
+    seedTabs(env, [
+      { url: "https://alpha.test/", title: "Alpha" },
+      { url: "https://beta.test/", title: "Beta" },
+    ]);
     const btn = env.getWandButton("ws-a");
 
     // Intercept the modal dialog creation so we can inspect wand state while open,
     // click Re-assign, and then either Cancel or Apply deterministically.
     const dialogs = interceptDialogs(env);
 
-    const makeStreamFetch = (payload) => makeOllamaRouter(async () => ({
-      ok: true,
-      body: makeNdjsonBody([{ response: JSON.stringify(payload), done: true }]),
-    }));
-
     // 1. Open Preview Modal, verify wand is cleared, skip group, trigger Re-assign, then Cancel -> no complete().
     globalThis.fetch = makeStreamFetch({ 0: "Research", 1: "Research" });
     const statesCancel = observeWandStates(btn);
     const cancelRun = handleOrganizeClick({ now: () => 1000 });
 
-    while (dialogs.length < 1) {
-      await new Promise((resolve) => setTimeout(resolve, 5));
-    }
-    const dialog1 = dialogs[0];
+    const dialog1 = await waitForDialog(dialogs, 1);
     assert.equal(btn.getAttribute("data-zao-progress-state"), null);
 
     // Toggle the first group card to skipped so Re-assign buttons enable, then click "Re-assign to existing".
@@ -564,5 +644,120 @@ describe("handleOrganizeClick progress lifecycle", () => {
     installOrthogonalLocalEngine();
 
     await runAndExpectDwellComplete(env.getWandButton("ws-a"), "Sorted 3 / 3 tabs");
+  });
+
+  it("emits zero wand progress states and zero dwell on Pass-1-only runs when fill-by-tabs is false", async (t) => {
+    const { env } = setupTrackerEnv(
+      t,
+      { [CONFIG.AI_ENGINE_PREF]: "off", [PROGRESS_FILL_BY_TABS_PREF]: false },
+      { pass1RapidFillMs: 10, completionDwellMs: 45 },
+    );
+    env.addTab("ws-a", { url: "https://github.com/org/repo", title: "Repo" });
+    const btn = env.getWandButton("ws-a");
+    const states = observeWandStates(btn);
+
+    const t0 = performance.now();
+    await handleOrganizeClick({ now: () => 1000 });
+    assert.ok(performance.now() - t0 < 30);
+    assert.ok(findGroupByLabel("Dev", "ws-a"));
+    assert.deepEqual(states, []);
+    assert.equal(btn.getAttribute("data-zao-progress-state"), null);
+  });
+
+  it("keeps Ollama streaming and Local AI strictly indeterminate with live tooltips and zero dwell when fill-by-tabs is false", async (t) => {
+    const { env, prefs } = setupTrackerEnv(
+      t,
+      { [PROGRESS_FILL_BY_TABS_PREF]: false },
+      { pass1RapidFillMs: 10, completionDwellMs: 45 },
+    );
+    seedTabs(env, FOOD_TABS);
+    const btn = env.getWandButton("ws-a");
+    const states = observeWandStates(btn);
+    const requestBodies = [];
+    installFoodOllamaFetch(requestBodies);
+
+    const t0 = performance.now();
+    await handleOrganizeClick({ now: () => 1000 });
+    assert.ok(performance.now() - t0 < 35);
+    assert.ok(findGroupByLabel("Food", "ws-a"));
+    assert.ok(requestBodies.length >= 2);
+    for (const body of requestBodies) {
+      assert.equal(body.stream, true);
+      assert.equal(body.think, false);
+    }
+    for (const step of ["1", "2", "3"]) {
+      assert.ok(states.some((s) => s.tooltip === `Sorting ${step} / 3 tabs - click to cancel`));
+    }
+    for (const s of states) {
+      assert.equal(s.state, "indeterminate");
+      assert.notEqual(s.ratio, 1);
+    }
+    assert.equal(btn.getAttribute("data-zao-progress-state"), null);
+
+    // Local AI also stays strictly indeterminate with topic-model tooltip and zero dwell.
+    const localStates = setupLocalHobbyRun(env, prefs, btn);
+    const t1 = performance.now();
+    await handleOrganizeClick({ now: () => 2000 });
+    assert.ok(performance.now() - t1 < 35);
+    assert.ok(localStates.some((s) => s.tooltip === "Loading topic naming model - click to cancel"));
+    for (const s of localStates) {
+      assert.equal(s.state, "indeterminate");
+      assert.notEqual(s.ratio, 1);
+    }
+    assert.equal(btn.getAttribute("data-zao-progress-state"), null);
+  });
+
+  it("clears wand during Preview Modal, runs Re-assign indeterminate, and finishes Apply with zero dwell when fill-by-tabs is false", async (t) => {
+    const { env } = setupTrackerEnv(
+      t,
+      {
+        [CONFIG.AI_NEW_GROUP_BEHAVIOR_PREF]: "identify-only",
+        [PROGRESS_FILL_BY_TABS_PREF]: false,
+      },
+      { pass1RapidFillMs: 10, completionDwellMs: 45 },
+    );
+    seedTabs(env, [
+      { url: "https://alpha.test/", title: "Alpha" },
+      { url: "https://beta.test/", title: "Beta" },
+    ]);
+    const btn = env.getWandButton("ws-a");
+    const dialogs = interceptDialogs(env);
+    const states = observeWandStates(btn);
+
+    globalThis.fetch = makeStreamFetch({ 0: "Research", 1: "Research" });
+    const runPromise = handleOrganizeClick({ now: () => 1000 });
+
+    const dialog = await waitForDialog(dialogs, 1);
+    assert.equal(btn.getAttribute("data-zao-progress-state"), null);
+
+    // Skip the group and trigger Re-assign to verify indeterminate Re-assign progress.
+    const groupCard = dialog.querySelector('[role="button"]');
+    groupCard.dispatchEvent({ type: "click", target: groupCard });
+
+    const countBeforeReassign = states.length;
+    globalThis.fetch = makeStreamFetch({ 0: "Science", 1: "Science" });
+    const buttons = dialog.querySelectorAll("button");
+    const reassignBtn = buttons.find((b) => /Re-assign to new/i.test(b.textContent || ""));
+    reassignBtn.dispatchEvent({ type: "click", target: reassignBtn });
+    await new Promise((resolve) => setTimeout(resolve, 25));
+
+    const reassignStates = states.slice(countBeforeReassign);
+    assert.ok(reassignStates.some((s) => s.tooltip.includes("Classifying")));
+    for (const s of reassignStates) {
+      assert.equal(s.state, "indeterminate");
+    }
+    assert.equal(btn.getAttribute("data-zao-progress-state"), null);
+
+    const applyBtn = dialog.querySelectorAll("button").find((b) => /^Apply$/i.test(b.textContent || ""));
+    const tApply = performance.now();
+    applyBtn.dispatchEvent({ type: "click", target: applyBtn });
+    await runPromise;
+    assert.ok(performance.now() - tApply < 35);
+    assert.equal(btn.getAttribute("data-zao-progress-state"), null);
+    for (const s of states) {
+      assert.equal(s.state, "indeterminate");
+      assert.notEqual(s.ratio, 1);
+    }
+    assert.ok(findGroupByLabel("Science", "ws-a"));
   });
 });

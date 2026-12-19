@@ -17,6 +17,7 @@ export const BUILD_VERSION = "1.0.9";
 
 export const PROGRESS_STYLE_PREF = "extensions.zen-auto-organize.progress-style";
 export const PROGRESS_COLOR_PREF = "extensions.zen-auto-organize.progress-color";
+export const PROGRESS_FILL_BY_TABS_PREF = "extensions.zen-auto-organize.progress-fill-by-tabs";
 export const DEFAULT_PROGRESS_STYLE = "shimmer";
 export const DEFAULT_PROGRESS_COLOR = "#7aa2f7";
 export const PROGRESS_STYLES = {
@@ -61,6 +62,7 @@ export const CONFIG = {
   GRADIENT_STYLE_PREF: "extensions.zen-auto-organize.gradient-style",
   PROGRESS_STYLE_PREF,
   PROGRESS_COLOR_PREF,
+  PROGRESS_FILL_BY_TABS_PREF,
 
   // AI_ENGINE_PREF values: "off" | "local" (modules/ai.mjs) | "ollama" (modules/ollama.mjs).
   AI_ENGINE_PREF: "extensions.zen-auto-organize.ai-engine",

@@ -154,17 +154,20 @@ const readUnitRatio = (event) => {
 };
 
 /**
- * Create a monotonic, determinate-only progress tracker for a single organize or
- * modal re-assign run. Enforces a high-water ratio that never drops backwards
- * or reverts to indeterminate, maps AI prep/main/tail phases into static bands
- * over the remaining [baseRatio, 1] slice, and coalesces identical DOM updates.
+ * Create a progress tracker for a single organize or modal re-assign run.
+ * When `determinate` is true (default), enforces a monotonic high-water ratio
+ * mapped across Pass 1 and AI prep/main/tail bands. When `determinate` is false,
+ * emits continuous indeterminate states while still updating tab-count and
+ * phase tooltips and coalescing identical DOM writes.
  */
 export const createProgressTracker = ({
   totalTabs,
   pass1Sorted = 0,
   isPreview = false,
+  determinate = true,
   emit,
 } = {}) => {
+  const isDeterminate = determinate !== false;
   const safeTotal = Math.max(1, Math.floor(Number(totalTabs) || 0));
   const safePass1 = Math.max(0, Math.min(safeTotal, Math.floor(Number(pass1Sorted) || 0)));
   const baseRatio = safePass1 / safeTotal;
@@ -190,6 +193,19 @@ export const createProgressTracker = ({
   };
 
   const emitState = (ratio, tooltip) => {
+    if (!isDeterminate) {
+      if (lastEmitted && lastEmitted.indeterminate === true && lastEmitted.tooltip === tooltip) {
+        return;
+      }
+      lastEmitted = { indeterminate: true, tooltip };
+      emitProgress(emit, {
+        active: true,
+        indeterminate: true,
+        tooltip,
+      });
+      return;
+    }
+
     const nextRatio = clamp01(Math.max(highWaterRatio, ratio));
     highWaterRatio = nextRatio;
     const ratioPct = Math.round(nextRatio * 100);
@@ -264,8 +280,8 @@ export const createProgressTracker = ({
 
   return {
     /**
-     * Emit the initial determinate 0% (or baseRatio) state so the progress bar
-     * enters smoothly before async AI work starts.
+     * Emit the initial progress state (determinate baseRatio or indeterminate)
+     * so the indicator enters smoothly before async AI work starts.
      */
     start() {
       emitState(baseRatio, formatTabTooltip(safePass1));
@@ -274,9 +290,10 @@ export const createProgressTracker = ({
     /**
      * Animate Pass 1's sorted share from 0% to baseRatio over one paint frame
      * plus pass1RapidFillMs so CSS visibly glides instead of snapping.
+     * No-op when `determinate` is false.
      */
     async animatePass1Fill(signal) {
-      if (safePass1 <= 0 || signal?.aborted) return;
+      if (!isDeterminate || safePass1 <= 0 || signal?.aborted) return;
       emitState(0, formatTabTooltip(0, { forceZeroCount: true }));
       if (pass1RapidFillMs > 0) {
         await waitPaintFrame(signal);
@@ -325,9 +342,10 @@ export const createProgressTracker = ({
     /**
      * Advance to 100% with the final completed tab count tooltip.
      * Pass `{ applied: true }` after an accepted Preview Modal so the tooltip
-     * reads "Sorted" rather than "Classified".
+     * reads "Sorted" rather than "Classified". No-op when `determinate` is false.
      */
     complete({ applied = false } = {}) {
+      if (!isDeterminate) return;
       const noun = tabWord(safeTotal);
       const verb = applied ? "Sorted" : doneVerb;
       emitState(1, `${verb} ${safeTotal} / ${safeTotal} ${noun}`);
@@ -335,9 +353,10 @@ export const createProgressTracker = ({
 
     /**
      * Hold the 100% completed bar for completionDwellMs so the 180ms CSS fill
-     * visibly lands before the wand returns to idle.
+     * visibly lands before the wand returns to idle. No-op when `determinate` is false.
      */
     dwellCompletion(signal) {
+      if (!isDeterminate) return Promise.resolve();
       return waitAbortable(completionDwellMs, signal);
     },
 

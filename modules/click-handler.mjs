@@ -4,7 +4,7 @@
 
 import { CONFIG, FOLDER_GROUP_SELECTOR, LOG, BUILD_VERSION, closestFolderGroup } from "./config.mjs";
 // (CONFIG is used inside the click pipeline for thresholds, pref names, and DOM ids.)
-import { loadRules, readRulesPref, readSkipDomainsPref, isMinimalStyle, isStrictRulesEnforced, isRuleOrderSortEnabled, getAIEngine, getOllamaHost, getOllamaModel, getAINewGroupBehavior, getAIExistingBehavior, getAITitleLearning } from "./rules.mjs";
+import { loadRules, readRulesPref, readSkipDomainsPref, isMinimalStyle, isStrictRulesEnforced, isRuleOrderSortEnabled, getProgressFillByTabs, getAIEngine, getOllamaHost, getOllamaModel, getAINewGroupBehavior, getAIExistingBehavior, getAITitleLearning } from "./rules.mjs";
 import { getEligibleTabs, isTabStillEligible } from "./tabs.mjs";
 import {
   applyRuleOrdering,
@@ -253,6 +253,7 @@ export const handleOrganizeClick = async (options = {}) => {
   let activeTracker = null;
   let settled = false;
   let undoCommitted = false;
+  const fillByTabs = getProgressFillByTabs();
   const preSnapshot = captureWorkspaceSnapshot(workspaceId);
 
   const emitWandProgress = (state) => {
@@ -263,10 +264,12 @@ export const handleOrganizeClick = async (options = {}) => {
   // Scope each Preview Modal Re-assign action to its own fresh progress tracker
   // over `pendingTabs` and clear the wand indicator again once the call settles.
   const withReassignProgress = async (pendingTabs, fn) => {
+    const reassignFillByTabs = getProgressFillByTabs();
     const reassignTracker = createProgressTracker({
       totalTabs: pendingTabs.length,
       pass1Sorted: 0,
       isPreview: true,
+      determinate: reassignFillByTabs,
       emit: emitWandProgress,
     });
     reassignTracker.start();
@@ -477,19 +480,21 @@ export const handleOrganizeClick = async (options = {}) => {
           totalTabs: tabs.length,
           pass1Sorted,
           isPreview: isPreviewRun,
+          determinate: fillByTabs,
           emit: emitWandProgress,
         });
-        if (pass1Sorted > 0) {
+        if (fillByTabs && pass1Sorted > 0) {
           await activeTracker.animatePass1Fill(signal);
           if (signal.aborted) return;
         } else {
           activeTracker.start();
         }
-      } else if (didMutateDom && pass1Sorted > 0) {
+      } else if (fillByTabs && didMutateDom && pass1Sorted > 0) {
         activeTracker = createProgressTracker({
           totalTabs: pass1Sorted,
           pass1Sorted,
           isPreview: false,
+          determinate: true,
           emit: emitWandProgress,
         });
         await activeTracker.animatePass1Fill(signal);
@@ -862,7 +867,7 @@ export const handleOrganizeClick = async (options = {}) => {
     }
 
     didCompleteWork = (didMutateDom && !shouldRunPass2) || pass2Succeeded;
-    if (didCompleteWork && activeTracker && !signal.aborted && activeRun === currentRun) {
+    if (fillByTabs && didCompleteWork && activeTracker && !signal.aborted && activeRun === currentRun) {
       currentRun.completing = true;
       activeTracker.complete({ applied: appliedViaModal });
       await activeTracker.dwellCompletion(signal);
