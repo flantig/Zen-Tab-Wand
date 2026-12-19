@@ -266,8 +266,8 @@ const defaultNow = () => globalThis.performance?.now?.() ?? Date.now();
 /**
  * Handle a wand button click with single-flight protection per window.
  * Ignores rapid double-clicks within DOUBLE_CLICK_GRACE_MS (400ms); later clicks
- * while a run is live abort that run and clear its originating workspace UI
- * without starting a second run. Accepts optional `{ now }` for deterministic tests.
+ * while a run is live abort it (or toast if still cancelling) and clear its
+ * originating workspace UI without starting a second run. Accepts `{ now }` for tests.
  */
 export const handleOrganizeClick = async (options = {}) => {
   const nowFn = typeof options?.now === "function" ? options.now : defaultNow;
@@ -278,6 +278,7 @@ export const handleOrganizeClick = async (options = {}) => {
   if (activeRun) {
     if (activeRun.cancelling) {
       console.debug(`${LOG} run in workspace ${activeRun.workspaceId} is still cancelling`);
+      showToast("Still cancelling...");
       return;
     }
     if (clickTime - activeRun.startedAt < DOUBLE_CLICK_GRACE_MS) {
@@ -841,15 +842,18 @@ export const handleOrganizeClick = async (options = {}) => {
 
     console.log(`${LOG} click END`);
   } finally {
-    if (didMutateDom && !settled) {
-      settleTabList(signal.aborted ? "abort tab-list settle" : "early-return tab-list settle");
-    }
-    if (didMutateDom && preSnapshot) {
-      commitUndoSnapshotIfChanged(workspaceId, preSnapshot);
-    }
-    if (activeRun === currentRun) {
-      activeRun = null;
-      setWandProgressState(getWorkspaceElement(workspaceId), null);
+    try {
+      if (didMutateDom && !settled) {
+        settleTabList(signal.aborted ? "abort tab-list settle" : "early-return tab-list settle");
+      }
+      if (didMutateDom && preSnapshot) {
+        commitUndoSnapshotIfChanged(workspaceId, preSnapshot);
+      }
+    } finally {
+      if (activeRun === currentRun) {
+        activeRun = null;
+        setWandProgressState(getWorkspaceElement(workspaceId), null);
+      }
     }
   }
 };

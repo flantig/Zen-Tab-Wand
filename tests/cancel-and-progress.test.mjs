@@ -359,9 +359,13 @@ describe("single-flight guard, double-click grace, and live progress wiring", ()
     assertIdleWand(btnB, null, { initialized: false });
     assert.deepEqual(toasts, ["Cancelled organize in another workspace"]);
 
-    // Clicking again while still cancelling must NOT spam another toast or start a run.
+    // Clicking again while still cancelling shows feedback without duplicating
+    // the cross-workspace cancel toast or starting a concurrent run.
     await handleOrganizeClick({ now: () => 1500 });
-    assert.deepEqual(toasts, ["Cancelled organize in another workspace"]);
+    assert.deepEqual(toasts, [
+      "Cancelled organize in another workspace",
+      "Still cancelling...",
+    ]);
 
     await runPromise;
     assert.equal(getActiveRun(), null);
@@ -416,10 +420,11 @@ describe("single-flight guard, double-click grace, and live progress wiring", ()
     // Same-workspace cancel stays silent (no error or cross-workspace toast).
     assert.deepEqual(toasts, []);
 
-    // A second click while Run 1 is unwinding must NOT start a concurrent run.
+    // A second click while Run 1 is unwinding shows feedback without starting a concurrent run.
     await handleOrganizeClick({ now: () => 1600 });
     assert.equal(getActiveRun(), run1Ref);
     assert.equal(genCount, 1);
+    assert.deepEqual(toasts, ["Still cancelling..."]);
 
     // Once Run 1 unwinds, activeRun clears and a new run succeeds cleanly.
     run1Unwind.resolve();
@@ -435,7 +440,7 @@ describe("single-flight guard, double-click grace, and live progress wiring", ()
     assert.equal(getActiveRun(), null);
     assertIdleWand(btnA);
     assert.ok(findGroupByLabel("NewGroup", "ws-a"));
-    assert.deepEqual(toasts, []);
+    assert.deepEqual(toasts, ["Still cancelling..."]);
   });
 
   it("settles tab list on non-aborted early return after pre-Pass-2 DOM mutations", async (t) => {
@@ -458,6 +463,61 @@ describe("single-flight guard, double-click grace, and live progress wiring", ()
     assert.equal(getActiveRun(), null);
     assert.ok(invalidateCalls >= 1);
     assert.ok(updateContainersCalls >= 1);
+  });
+
+  it("clears activeRun and resets wand even when settleTabList or finally cleanup throws", async (t) => {
+    const { env } = setupClickEnv(t, { [CONFIG.AI_ENGINE_PREF]: "off" });
+    const btnA = env.getWandButton("ws-a");
+    const sepA = btnA.closest(".pinned-tabs-container-separator");
+    const origInvalidate = env.gBrowser.tabContainer._invalidateCachedTabs;
+    const origUpdateContainers = env.gZenWorkspaces.updateTabsContainers;
+    const origWarn = console.warn;
+    t.after(() => {
+      console.warn = origWarn;
+    });
+
+    // 1. Underlying settle hooks throw: settleTabList catches and activeRun clears.
+    env.gBrowser.tabContainer._invalidateCachedTabs = () => {
+      throw new Error("invalidate boom");
+    };
+    await handleOrganizeClick({ now: () => 1000 });
+    assert.equal(getActiveRun(), null);
+    assertIdleWand(btnA, sepA);
+
+    env.gBrowser.tabContainer._invalidateCachedTabs = origInvalidate;
+    env.gZenWorkspaces.updateTabsContainers = () => {
+      throw new Error("containers boom");
+    };
+    await handleOrganizeClick({ now: () => 1500 });
+    assert.equal(getActiveRun(), null);
+    assertIdleWand(btnA, sepA);
+
+    // 2. An unexpected error escapes finally cleanup: nested try/finally still clears activeRun and resets wand.
+    env.gZenWorkspaces.switchWorkspace("ws-b");
+    const btnB = env.getWandButton("ws-b");
+    const sepB = btnB.closest(".pinned-tabs-container-separator");
+    console.warn = (...args) => {
+      if (String(args[0]).includes("early-return tab-list settle")) {
+        throw new Error("cleanup exploded");
+      }
+      return origWarn(...args);
+    };
+
+    await assert.rejects(() => handleOrganizeClick({ now: () => 2000 }), /cleanup exploded/);
+    assert.equal(getActiveRun(), null);
+    assertIdleWand(btnB, sepB);
+
+    // 3. Subsequent organize run recovers cleanly once the broken hooks are restored.
+    console.warn = origWarn;
+    env.gZenWorkspaces.updateTabsContainers = origUpdateContainers;
+    const devTab = env.addTab("ws-b", { url: "https://github.com/org/repo", title: "Repo" });
+
+    await handleOrganizeClick({ now: () => 3000 });
+    assert.equal(getActiveRun(), null);
+    assertIdleWand(btnB, sepB);
+    const devGroup = findGroupByLabel("Dev", "ws-b");
+    assert.ok(devGroup);
+    assert.equal(devGroup.contains(devTab), true);
   });
 
   it("keeps Ollama collision-dedupe progress indeterminate without misleading 100% tab ratios", async (t) => {
