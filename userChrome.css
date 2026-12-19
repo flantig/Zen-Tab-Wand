@@ -139,15 +139,15 @@ tab-group.zao-has-custom-icon .tab-group-label::before {
 }
 @keyframes zao-progress-shimmer {
   0%   { transform: translateX(-100%); }
-  100% { transform: translateX(230%); }
+  100% { transform: translateX(223%); }
 }
 @keyframes zao-progress-sheen {
-  0%   { background-position: 200% 0; }
-  100% { background-position: -100% 0; }
+  0%   { background-position: -100% 0; }
+  100% { background-position: 200% 0; }
 }
 @keyframes zao-progress-solid-slide {
   0%   { transform: translateX(-100%); }
-  100% { transform: translateX(300%); }
+  100% { transform: translateX(286%); }
 }
 
 #tab-wand-button.zao-thinking:not([data-zao-progress-style]) svg.zao-wand-icon,
@@ -225,13 +225,15 @@ tab-group.zao-has-custom-icon .tab-group-label::before {
 }
 .pinned-tabs-container-separator[data-zao-progress-style="shimmer"][data-zao-progress-state="determinate"] toolbarseparator::after {
   width: var(--zao-progress-pct, 0%) !important;
+  background-color: var(--zao-progress-color, var(--zao-progress-default-color)) !important;
   background-image: linear-gradient(
     90deg,
-    var(--zao-progress-color, var(--zao-progress-default-color)) 0%,
-    color-mix(in srgb, var(--zao-progress-sheen-color) 55%, var(--zao-progress-color, var(--zao-progress-default-color))) 50%,
-    var(--zao-progress-color, var(--zao-progress-default-color)) 100%
+    transparent 0%,
+    color-mix(in srgb, var(--zao-progress-sheen-color) 55%, transparent) 50%,
+    transparent 100%
   ) !important;
-  background-size: 200% 100% !important;
+  background-size: 50% 100% !important;
+  background-repeat: no-repeat !important;
   animation: zao-progress-sheen 1.4s linear infinite !important;
 }
 

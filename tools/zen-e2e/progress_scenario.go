@@ -13,7 +13,7 @@ import (
 )
 
 const (
-	progressHoldDur            = 700 * time.Millisecond
+	progressHoldDur            = 1500 * time.Millisecond
 	progressRectTolPx          = 0.5
 	progressCenterTolPx        = 0.5
 	progressTrackGapMinPx      = 0.0
