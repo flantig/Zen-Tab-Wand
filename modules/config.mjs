@@ -22,7 +22,7 @@ export const DEFAULT_PROGRESS_COLOR = "#7aa2f7";
 export const PROGRESS_STYLES = {
   shimmer: "Accent Shimmer fill",
   solid: "Solid separator line fill",
-  ring: "White stop square with progress ring",
+  ring: "Stop square with progress ring",
 };
 export const ARIA_INVALID_ATTR = "aria-invalid";
 export const ARIA_LABEL_ATTR = "aria-label";

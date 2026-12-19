@@ -13,6 +13,7 @@ import {
   PRESET_COLORS,
   PROGRESS_COLOR_PREF,
   PROGRESS_STYLE_PREF,
+  PROGRESS_STYLES,
 } from "../modules/config.mjs";
 import { mountAnchoredPopover, openSingleColorPopover } from "../modules/color-picker.mjs";
 import {
@@ -897,6 +898,17 @@ describe("ring theme foreground CSS contract", () => {
     assert.doesNotMatch(
       css,
       /@media\s*\(prefers-color-scheme:\s*dark\)\s*\{[^}]*--zao-ring-/s,
+    );
+  });
+
+  it("keeps PROGRESS_STYLES labels in sync with preferences.json", () => {
+    assert.equal(PROGRESS_STYLES.ring, "Stop square with progress ring");
+    const prefs = JSON.parse(readFileSync(new URL("../preferences.json", import.meta.url), "utf8"));
+    const stylePref = prefs.find((entry) => entry.property === PROGRESS_STYLE_PREF);
+    assert.ok(stylePref, "progress-style entry missing from preferences.json");
+    assert.deepEqual(
+      stylePref.options,
+      Object.entries(PROGRESS_STYLES).map(([value, label]) => ({ label, value })),
     );
   });
 });
