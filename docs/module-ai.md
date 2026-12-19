@@ -15,7 +15,7 @@ The Local engine does two jobs:
 
 | Model | Task | Used for |
 |---|---|---|
-| `Mozilla/smart-tab-embedding` | feature-extraction | turning tab titles (+ hostname, + page snippet for Fresh) into vectors |
+| `Mozilla/smart-tab-embedding` | feature-extraction | turning tab titles (+ hostname, + local page metadata for Fresh) into vectors |
 | `Mozilla/smart-tab-topic` | text2text-generation | naming a TIDY_FUSION cluster from its member titles/keywords |
 
 Both ship with Zen/Firefox. First load of either takes 1–3s (model warm-up); each is cached for the lifetime of the window via its own module-level promise (`embeddingEnginePromise` / `topicEnginePromise`).
@@ -94,7 +94,7 @@ On the Local engine this row is hidden in settings — `getAIExistingBehavior()`
 
 ### Local Fresh title context
 
-Local Fresh Rebuild uses title + hostname + fetched page snippet text as transient clustering input. It never persists `titleTerms`; title persistence is Ollama-only and reviewed in the preview modal as separate title-rule proposals.
+Local Fresh Rebuild uses title + hostname + local page metadata as transient clustering input. It never persists `titleTerms`; title persistence is Ollama-only and reviewed in the preview modal as separate title-rule proposals.
 
 When the modal is applied, `applyPass2()` treats reviewed title proposals as rule patches: existing rules get deduped `titleTerms[]`, and new title-only rules can be created with empty `domains[]`. Skipped title cards and individually skipped title chips are ignored.
 

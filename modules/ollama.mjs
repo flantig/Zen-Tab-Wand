@@ -7,7 +7,7 @@
 
 import { CONFIG, LOG } from "./config.mjs";
 import { getOllamaHost, getOllamaModel, isLocalAIAcknowledged } from "./rules.mjs";
-import { fetchPageSnippet } from "./tabs.mjs";
+import { extractTabSnippets } from "./page-meta.mjs";
 import { showToast } from "./ui-toast.mjs";
 import { ollamaGenerateJson } from "./ollama-transport.mjs";
 import {
@@ -123,7 +123,19 @@ const addTitleCandidate = (byKey, existingTerms, group, tab, raw, snippet = "") 
   }
 };
 
-const fetchContentCandidateSnippets = async (groups) => {
+// Extract local metadata snippets for Ollama prompts and log timing/hit counts.
+const readTabSnippets = async (tabs, label, runContext = {}) => {
+  const t0 = performance.now();
+  const snippets = await extractTabSnippets(tabs, {
+    signal: runContext?.signal,
+    onProgress: runContext?.onProgress,
+  });
+  const hit = snippets.filter((s) => s).length;
+  console.log(`${LOG} ${label}: read local page metadata for ${hit}/${tabs.length} tab(s) in ${Math.round(performance.now() - t0)}ms`);
+  return snippets;
+};
+
+const fetchContentCandidateSnippets = async (groups, runContext = {}) => {
   const seen = new Set();
   const jobs = [];
   for (const group of groups) {
@@ -138,15 +150,16 @@ const fetchContentCandidateSnippets = async (groups) => {
     if (jobs.length >= TITLE_CONTENT_FETCH_LIMIT) break;
   }
 
-  const snippets = await Promise.all(jobs.map(async ({ group, tab }) => ({
-    group,
-    tab,
-    snippet: await fetchPageSnippet(tab.url),
-  })));
-  return snippets.filter((entry) => entry.snippet);
+  const snippets = await extractTabSnippets(jobs.map((job) => job.tab), {
+    signal: runContext?.signal,
+    onProgress: runContext?.onProgress,
+  });
+  return jobs
+    .map(({ group, tab }, i) => ({ group, tab, snippet: snippets[i] }))
+    .filter((entry) => entry.snippet);
 };
 
-const collectTitleTermCandidates = async (plan, rules, mode) => {
+const collectTitleTermCandidates = async (plan, rules, mode, runContext = {}) => {
   const groups = allPlanGroups(plan);
   if (groups.length === 0) return [];
 
@@ -167,7 +180,7 @@ const collectTitleTermCandidates = async (plan, rules, mode) => {
   }
 
   if (mode === "review-save-complex") {
-    const contentEntries = await fetchContentCandidateSnippets(groups);
+    const contentEntries = await fetchContentCandidateSnippets(groups, runContext);
     for (const { group, tab, snippet } of contentEntries) {
       const seenInSnippet = new Set();
       for (const raw of titleTokens(snippet)) {
@@ -198,8 +211,8 @@ const collectTitleTermCandidates = async (plan, rules, mode) => {
     }));
 };
 
-export const proposeTitleTermPatches = async (plan, rules, host, model, mode = "review-save-simple") => {
-  const candidates = await collectTitleTermCandidates(plan, rules, mode);
+export const proposeTitleTermPatches = async (plan, rules, host, model, mode = "review-save-simple", runContext = {}) => {
+  const candidates = await collectTitleTermCandidates(plan, rules, mode, runContext);
   if (candidates.length === 0) return [];
 
   const prompt = buildTitleTermPrompt(rules, candidates, mode === "review-save-complex" ? "complex" : "simple");
@@ -328,7 +341,7 @@ const clusterUnmatchedNewGroups = async (leftover, host, model) => {
 // ─── Unified classification ──────────────────────────────────────────────────
 // Single call: each tab gets an existing category, a new one, or "skipped". Followed by a merge pass.
 
-export const unifiedClassifyOllama = async (unmatched, rules, host, model) => {
+export const unifiedClassifyOllama = async (unmatched, rules, host, model, runContext = {}) => {
   if (!unmatched?.length) return { assignedToExisting: [], newGroups: [], skipped: [] };
 
   // No existing rules → falls back to the dedicated cluster prompt (unified prompt has no categories section to render).
@@ -355,15 +368,8 @@ export const unifiedClassifyOllama = async (unmatched, rules, host, model) => {
     console.log(`${LOG} Ollama: deduplicated ${unmatched.length} tabs → ${deduped.length} unique`);
   }
 
-  // Each fetch has its own 3s timeout; any failure returns "" so it falls back to title-only context.
-  const t0 = performance.now();
-  const snippets = await Promise.all(deduped.map((t) => {
-    const url = t.url || "";
-    if (!url.startsWith("http://") && !url.startsWith("https://")) return "";
-    return fetchPageSnippet(url);
-  }));
-  const hit = snippets.filter((s) => s).length;
-  console.log(`${LOG} Ollama: fetched page snippets for ${hit}/${deduped.length} tab(s) in ${Math.round(performance.now() - t0)}ms`);
+  // Read local page metadata (zero network requests); missing entries fall back to "".
+  const snippets = await readTabSnippets(deduped, "Ollama", runContext);
   console.groupCollapsed(`${LOG} Ollama snippet detail (collapse)`);
   console.log(
     `${LOG} Ollama snippet detail:\n` +
@@ -551,14 +557,14 @@ const mergeNewCategoriesPass = async (newGroups, host, model) => {
  * Same return shape as runPass2 in ai.mjs so applyPass2() can consume it unchanged.
  * @returns Promise<{ assignedToExisting, newGroups, skipped, failed? }>
  */
-export const runPass2Ollama = async (unmatched, rules) => {
+export const runPass2Ollama = async (unmatched, rules, runContext = {}) => {
   const empty = { assignedToExisting: [], newGroups: [], skipped: [] };
   if (!unmatched?.length) return empty;
 
   const host = getOllamaHost();
   const model = getOllamaModel();
   try {
-    return await unifiedClassifyOllama(unmatched, rules, host, model);
+    return await unifiedClassifyOllama(unmatched, rules, host, model, runContext);
   } catch (e) {
     console.error(`${LOG} Ollama unified classification failed:`, e);
     showToast(`Ollama classification failed: ${e.message || e}`);
@@ -571,7 +577,7 @@ export const runPass2Ollama = async (unmatched, rules) => {
  * scratch, ignoring existing rules. `assignedToExisting` is always empty.
  * @returns Promise<{ assignedToExisting, newGroups, skipped, failed? }>
  */
-export const runPass2OllamaFresh = async (allTabs) => {
+export const runPass2OllamaFresh = async (allTabs, runContext = {}) => {
   const empty = { assignedToExisting: [], newGroups: [], skipped: [] };
   if (!allTabs?.length) return empty;
 
@@ -595,14 +601,7 @@ export const runPass2OllamaFresh = async (allTabs) => {
       console.log(`${LOG} Ollama fresh: deduplicated ${allTabs.length} tabs → ${deduped.length} unique`);
     }
 
-    const t0 = performance.now();
-    const snippets = await Promise.all(deduped.map((t) => {
-      const url = t.url || "";
-      if (!url.startsWith("http://") && !url.startsWith("https://")) return "";
-      return fetchPageSnippet(url);
-    }));
-    const hit = snippets.filter((s) => s).length;
-    console.log(`${LOG} Ollama fresh: fetched snippets for ${hit}/${deduped.length} tab(s) in ${Math.round(performance.now() - t0)}ms`);
+    const snippets = await readTabSnippets(deduped, "Ollama fresh", runContext);
 
     const prompt = buildFreshPrompt(deduped, snippets);
     const r = await ollamaGenerateJson(host, model, prompt);
