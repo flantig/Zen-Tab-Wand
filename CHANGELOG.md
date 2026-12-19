@@ -1,5 +1,34 @@
 # Changelog
 
+## 1.0.8 - 2026-12-19
+
+### Added
+- **Progress indicator styles and inline color picker.** Added a Look & Feel Progress indicator dropdown (`Accent Shimmer fill`, `Solid separator line fill`, and `Stop square with progress ring`) with an inline color swatch for shimmer/solid modes and automatic per-workspace contrast for the ring indicator.
+- **Single-flight click-to-cancel and live progress wiring.** Clicking the wand while a run is active cancels it cleanly (after a 400ms double-click guard, with a toast when cancelling a run from another workspace), and metadata, embedding, naming, and Ollama phases now drive live progress updates.
+- **Per-workspace transactional Undo.** Added layout-only undo via the tab and wand right-click menus (**Undo last organize**) and `Ctrl+Alt+Z` (`Cmd+Option+Z` on macOS) to restore tab order, groups, collapsed state, and group styling without reverting saved rule changes.
+- **Automated JS and Go test suites.** Added `node --test` unit and fake-`gBrowser` integration tests along with a zero-dependency Go Zen E2E animation recorder under `tools/zen-e2e/`.
+
+### Changed
+- **Zero-network local page metadata.** Replaced background HTTP snippet fetches with local metadata extraction from loaded tabs and Firefox's Places history cache, never waking unloaded tabs or sending requests to destination sites.
+- **Unified AI engine state.** Made `ai-engine` the single source of truth across runtime and settings visibility/behavior rules.
+
+### Fixed
+- **Zen 1.27b workspace, group, and split-view safety.** Hardened split-view container handling, Glance tab exclusion, uncolored group color restoration, strict-mode ejection, and `<browser>` focus guards for the undo shortcut.
+
+## 1.0.7.1 - 2026-12-18
+
+### Fixed
+- **Pinned-tabs separator and wand fade on Zen 1.26b.** Collapsed and faded the wand slot cleanly while keeping the separator line continuous across themes with `!important` overrides beating Zen author CSS.
+
+## 1.0.7 - 2026-12-07
+
+### Added
+- **Follow Group Rules order.** Enabled rule-order sorting (on by default) to arrange rule-matched groups by Group Rules row order and tabs within each group by chip order.
+- **Support button.** Added a subtle PayPal support button in the settings dialog header and README.
+
+### Fixed
+- **Settings dialog scrolling and split-view guards.** Scrolled the settings dialog into view when opening dropdowns or revealing AI fields, with improved split-view guards and RTL/focus polish.
+
 ## 1.0.2 — 2026-06-01
 
 ### Added

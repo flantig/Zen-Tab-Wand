@@ -7,15 +7,28 @@
 // applyPass2's `newGroups` can be non-empty from this engine too — callers must not
 // assume local-engine new-group creation is a no-op.
 
-import { CONFIG, LOG, PRESET_COLORS } from "./config.mjs";
+import { CONFIG, LOG, PRESET_COLORS, closestFolderGroup, isZenColorName } from "./config.mjs";
 import {
+  readRulesPref,
   writeRulesPref,
   getAIExistingBehavior,
   getAINewGroupBehavior,
   getLocalAIBatchSize,
 } from "./rules.mjs";
-import { getTabTitle, fetchPageSnippet } from "./tabs.mjs";
-import { findExistingGroup, expandIfCollapsed, applyGroupColor, findSafeInsertAnchor } from "./groups.mjs";
+import {
+  DEFAULT_AI_EXISTING_BEHAVIOR,
+  DEFAULT_AI_NEW_GROUP_BEHAVIOR,
+} from "./ai-engine-fields.mjs";
+import { getTabTitle, isEligibleTabElement, isTabStillEligible } from "./tabs.mjs";
+import { extractTabSnippets, selectHostnameRepresentatives } from "./page-meta.mjs";
+import {
+  findGroupByLabel,
+  getWorkspaceFolderGroups,
+  expandIfCollapsed,
+  collapseGroup,
+  applyGroupColor,
+  findSafeInsertAnchor,
+} from "./groups.mjs";
 import { showToast } from "./ui-toast.mjs";
 // Math/naming primitives live in dedupe.mjs — a standalone leaf both this file
 // and ollama.mjs depend on, avoiding a circular import. See docs/module-dedupe.md.
@@ -132,36 +145,79 @@ const embed = async (input) => {
   }
 };
 
+export const PROGRESS_PHASE = {
+  METADATA: "metadata",
+  OLLAMA: "ollama",
+  MODEL_LOAD: "model-load",
+  EMBEDDING: "embedding",
+  NAMING: "naming",
+};
+
+/**
+ * Safely invoke an optional progress callback so listener errors never abort
+ * tab classification or hide real pipeline failures.
+ */
+export const emitProgress = (onProgress, payload) => {
+  try {
+    onProgress?.(payload);
+  } catch {
+    // Ignore progress callback failures so sorting continues cleanly.
+  }
+};
+
 // Embed an array of {title, hostname} inputs in chunks. `opts.yieldBetween` inserts
 // an `await setTimeout(0)` between chunks so the event loop stays responsive on the
 // large-workspace path. If a whole chunk comes back dead-port, the cached engine
 // promise is invalidated and the chunk retried once (bounded, to avoid a reload loop
-// if the engine genuinely won't load).
+// if the engine genuinely won't load). Honors `opts.signal` between chunks and
+// reports determinate progress via `opts.onProgress`.
 //
 // Exported for ollama.mjs's post-collision name-dedupe check, which reuses this
 // rather than re-implementing engine loading + dead-port retry.
 export const embedBatch = async (inputs, opts = {}) => {
   const batchSize = opts.batchSize ?? CONFIG.AI_EMBEDDING_BATCH_SIZE;
   const yieldBetween = !!opts.yieldBetween;
+  const signal = opts.signal;
+  const onProgress = opts.onProgress;
+  const progressOffset = Number.isFinite(opts.progressOffset) ? opts.progressOffset : 0;
+  const progressTotal = Number.isFinite(opts.progressTotal) ? opts.progressTotal : inputs.length;
   const out = [];
+  if (signal?.aborted || inputs.length === 0) return out;
+  if (!embeddingEnginePromise) {
+    emitProgress(onProgress, {
+      phase: PROGRESS_PHASE.MODEL_LOAD,
+      indeterminate: true,
+      message: "Loading local AI model...",
+    });
+  }
   let alreadyRecreated = false;
   for (let i = 0; i < inputs.length; i += batchSize) {
+    if (signal?.aborted) return out;
     const chunk = inputs.slice(i, i + batchSize);
     let results = await Promise.all(chunk.map(embed));
+    if (signal?.aborted) return out;
     // A genuinely dead engine yields SENTINEL for every input; empty-input rejections come
     // back as plain null, so require at least one SENTINEL and nothing succeeding.
     const someDead = results.some((r) => r === DEAD_PORT_SENTINEL);
     const allDeadOrNull = results.every((r) => r === DEAD_PORT_SENTINEL || r === null);
     if (someDead && allDeadOrNull && !alreadyRecreated) {
-      console.warn(`${LOG} embedBatch: every embed reported "Port does not exist" — invalidating engine cache and retrying chunk`);
+      console.warn(`${LOG} embedBatch: every embed reported "Port does not exist" - invalidating engine cache and retrying chunk`);
       embeddingEnginePromise = null;
       alreadyRecreated = true;
       results = await Promise.all(chunk.map(embed));
+      if (signal?.aborted) return out;
     }
     // Normalize sentinels back to null for a clean "couldn't embed this one" signal.
     for (const r of results) out.push(r === DEAD_PORT_SENTINEL ? null : r);
+    emitProgress(onProgress, {
+      phase: PROGRESS_PHASE.EMBEDDING,
+      indeterminate: false,
+      completed: Math.min(progressTotal, progressOffset + out.length),
+      total: progressTotal,
+    });
     if (yieldBetween && i + batchSize < inputs.length) {
       await new Promise((resolve) => setTimeout(resolve, 0));
+      if (signal?.aborted) return out;
     }
   }
   return out;
@@ -177,19 +233,21 @@ export const embedBatch = async (inputs, opts = {}) => {
 // AI moved into a group last run under "transient" behavior (so not claimed by the
 // rule) would show up here AND as an unmatched candidate this run, self-matching at
 // cosine 1.0.
-const computeExistingGroupTabEmbeddings = async (workspaceId, rules, excludeTabs = new Set(), opts = {}) => {
-  const { batchSize, yieldBetween } = opts;
+/**
+ * Collect eligible embedding inputs per existing rule-matched group so callers
+ * can compute one combined progress total before Step 1 starts.
+ */
+const collectExistingGroupWork = (workspaceId, rules, excludeTabs = new Set()) => {
   const ruleNames = new Set(rules.map((r) => r.name));
-  const groupEmbeddings = new Map(); // groupName → number[][]
-  const groups = document.querySelectorAll(
-    `tab-group:has(tab[zen-workspace-id="${workspaceId}"])`
-  );
+  const groups = getWorkspaceFolderGroups(workspaceId);
+  const work = [];
+  let totalInputs = 0;
   for (const groupEl of groups) {
     const label = groupEl.getAttribute("label");
     if (!label || !ruleNames.has(label)) continue;
-    const tabsInGroup = Array.from(
-      groupEl.querySelectorAll(`tab[zen-workspace-id="${workspaceId}"]`)
-    ).filter((t) => !excludeTabs.has(t));
+    const tabsInGroup = Array.from(groupEl.querySelectorAll?.("tab") || []).filter(
+      (t) => isEligibleTabElement(t, workspaceId) && !excludeTabs.has(t),
+    );
     if (tabsInGroup.length === 0) continue;
     // Same title+hostname format as the unmatched candidates, so embeddings share a semantic space.
     const inputs = tabsInGroup.map((t) => ({
@@ -200,7 +258,34 @@ const computeExistingGroupTabEmbeddings = async (workspaceId, rules, excludeTabs
       })(),
     })).filter((i) => i.title);
     if (inputs.length === 0) continue;
-    const embs = (await embedBatch(inputs, { batchSize, yieldBetween })).filter((v) => v);
+    work.push({ label, inputs });
+    totalInputs += inputs.length;
+  }
+  return { work, totalInputs };
+};
+
+const computeExistingGroupTabEmbeddings = async (workspaceId, rules, excludeTabs = new Set(), opts = {}) => {
+  const { batchSize, yieldBetween, signal, onProgress, precollectedWork } = opts;
+  const groupEmbeddings = new Map(); // groupName -> number[][]
+  if (signal?.aborted) return groupEmbeddings;
+
+  const { work, totalInputs } = precollectedWork || collectExistingGroupWork(workspaceId, rules, excludeTabs);
+  let progressOffset = Number.isFinite(opts.progressOffset) ? opts.progressOffset : 0;
+  const progressTotal = Number.isFinite(opts.progressTotal) ? opts.progressTotal : totalInputs;
+
+  for (const { label, inputs } of work) {
+    if (signal?.aborted) return new Map();
+    const rawEmbs = await embedBatch(inputs, {
+      batchSize,
+      yieldBetween,
+      signal,
+      onProgress,
+      progressOffset,
+      progressTotal,
+    });
+    if (signal?.aborted) return new Map();
+    progressOffset += inputs.length;
+    const embs = rawEmbs.filter((v) => v);
     if (embs.length === 0) continue;
     groupEmbeddings.set(label, embs);
   }
@@ -277,18 +362,29 @@ const loadTopicEngine = () => {
 
 // Name a fresh cluster with the bundled topic model; fall back to Wand's
 // hostname stitch when the model is unavailable or returns junk.
-const nameClusterWithTopic = async (members) => {
+const nameClusterWithTopic = async (members, opts = {}) => {
+  const { signal, onProgress } = opts;
+  if (signal?.aborted) return "";
   const titles = members.map((m) => m.title).filter(Boolean);
   const fallback = () => nameClusterFromHostnames(members);
   if (titles.length === 0) return fallback();
   try {
     const keywords = extractTidyKeywords(titles);
     const input = `Topic from keywords: ${keywords.join(", ")}. titles:\n${titles.join("\n")}`;
+    if (!topicEnginePromise) {
+      emitProgress(onProgress, {
+        phase: PROGRESS_PHASE.MODEL_LOAD,
+        indeterminate: true,
+        message: "Loading local AI model...",
+      });
+    }
     const engine = await loadTopicEngine();
+    if (signal?.aborted) return "";
     const aiResult = await engine.run({
       args: [input],
       options: { max_new_tokens: 8, temperature: 0.7 },
     });
+    if (signal?.aborted) return "";
     let name = (aiResult[0]?.generated_text || "")
       .split("\n")
       .map((l) => l.trim())
@@ -305,9 +401,18 @@ const nameClusterWithTopic = async (members) => {
     name = titleCaseToken(name).slice(0, 24);
     return name || fallback();
   } catch (e) {
+    if (signal?.aborted) return "";
     console.warn(`${LOG} AI: topic naming failed, hostname fallback:`, e);
     return fallback();
   }
+};
+
+/**
+ * Clear cached local ML engine promises for deterministic test isolation.
+ */
+export const resetEnginesForTests = () => {
+  embeddingEnginePromise = null;
+  topicEnginePromise = null;
 };
 
 // ─── Public API ───────────────────────────────────────────────────────────────
@@ -315,71 +420,94 @@ const nameClusterWithTopic = async (members) => {
 /**
  * Run Pass 2 AI sorting over the Pass-1-unmatched tabs.
  *
- * @param {Array} unmatched   — tab info objects from runPass1 result
- * @param {Array} rules       — current rules (read by caller)
+ * @param {Array} unmatched    - tab info objects from runPass1 result
+ * @param {Array} rules        - current rules (read by caller)
  * @param {string} workspaceId
+ * @param {Object} [runContext] - optional { workspaceId, signal, onProgress }
  * @returns {Promise<{
  *   assignedToExisting: { tabInfo, groupName, similarity }[],
  *   newGroups: { name, tabs[] }[],
  *   skipped: tabInfo[],
+ *   aborted?: boolean,
  *   failed?: string,
  * }>}
  */
-export const runPass2 = async (unmatched, rules, workspaceId) => {
+export const runPass2 = async (unmatched, rules, workspaceId, runContext = {}) => {
+  const { signal, onProgress } = runContext || {};
   const empty = { assignedToExisting: [], newGroups: [], skipped: [] };
   if (!unmatched || unmatched.length === 0) return empty;
+  if (signal?.aborted) return { ...empty, aborted: true };
 
   // Above CONFIG.AI_LOCAL_CHUNK_THRESHOLD unmatched tabs, switch to hostname-deduped
-  // embedding (one representative per unique hostname, e.g. 50 amazon.com tabs → 1
+  // embedding (one representative per unique hostname, e.g. 50 amazon.com tabs -> 1
   // embed) with yielding between batches, to avoid freezing the browser.
   const useChunking = unmatched.length > CONFIG.AI_LOCAL_CHUNK_THRESHOLD;
   const batchSize = useChunking ? getLocalAIBatchSize() : CONFIG.AI_EMBEDDING_BATCH_SIZE;
 
+  // Pre-collect existing rule-group inputs before Step 1 so unmatched tabs and
+  // existing-group tabs share one monotonically increasing embedding progress total.
+  const excludeSet = new Set(unmatched.map((t) => t._tab).filter((t) => t));
+  const existingWork = collectExistingGroupWork(workspaceId, rules, excludeSet);
+
   // Resolve a per-tab embedding: without chunking, `tabEmbeddings[i]`; with chunking,
   // the embedding for the tab's hostname.
   let getEmbeddingForTab;
+  let unmatchedInputCount = 0;
+  let progressTotal = 0;
 
   try {
     if (useChunking) {
       // First tab encountered per hostname becomes the representative; siblings share
       // its embedding. Guard truthy hostname so hostless tabs (about:*, chrome://,
-      // file://) don't all collapse onto one rep — they fall through to skipped.
+      // file://) don't all collapse onto one rep - they fall through to skipped.
       const repByHostname = new Map();
       for (const t of unmatched) {
         if (t.hostname && !repByHostname.has(t.hostname)) repByHostname.set(t.hostname, t);
       }
       const reps = [...repByHostname.values()];
-      console.log(`${LOG} AI: large workspace (${unmatched.length} > ${CONFIG.AI_LOCAL_CHUNK_THRESHOLD}) — chunking on, deduped to ${reps.length} unique hostname(s), batchSize=${batchSize}`);
+      unmatchedInputCount = reps.length;
+      progressTotal = unmatchedInputCount + existingWork.totalInputs;
+      console.log(`${LOG} AI: large workspace (${unmatched.length} > ${CONFIG.AI_LOCAL_CHUNK_THRESHOLD}) - chunking on, deduped to ${reps.length} unique hostname(s), batchSize=${batchSize}`);
 
       const repEmbeddings = await embedBatch(
         reps.map((t) => ({ title: t.title, hostname: t.hostname })),
-        { batchSize, yieldBetween: true },
+        { batchSize, yieldBetween: true, signal, onProgress, progressOffset: 0, progressTotal },
       );
+      if (signal?.aborted) return { ...empty, aborted: true };
       const hostToEmb = new Map();
       reps.forEach((t, i) => {
         if (repEmbeddings[i]) hostToEmb.set(t.hostname, repEmbeddings[i]);
       });
       getEmbeddingForTab = (tabInfo) => hostToEmb.get(tabInfo.hostname);
     } else {
+      unmatchedInputCount = unmatched.length;
+      progressTotal = unmatchedInputCount + existingWork.totalInputs;
       const tabEmbeddings = await embedBatch(
         unmatched.map((t) => ({ title: t.title, hostname: t.hostname })),
-        { batchSize },
+        { batchSize, signal, onProgress, progressOffset: 0, progressTotal },
       );
+      if (signal?.aborted) return { ...empty, aborted: true };
       getEmbeddingForTab = (_tabInfo, idx) => tabEmbeddings[idx];
     }
   } catch (e) {
+    if (signal?.aborted) return { ...empty, aborted: true };
     console.error(`${LOG} AI: failed to load embedding engine:`, e);
-    showToast("AI sorting unavailable — embedding model failed to load");
+    showToast("AI sorting unavailable - embedding model failed to load");
     return { ...empty, failed: "embedding engine load failed" };
   }
 
   // 2. Collect per-tab embeddings for existing rule-matched groups (excludes the
-  //    unmatched tabs themselves — see computeExistingGroupTabEmbeddings).
-  const excludeSet = new Set(unmatched.map((t) => t._tab).filter((t) => t));
+  //    unmatched tabs themselves - see computeExistingGroupTabEmbeddings).
   const groupTabEmbeddings = await computeExistingGroupTabEmbeddings(workspaceId, rules, excludeSet, {
     batchSize: useChunking ? batchSize : undefined,
     yieldBetween: useChunking,
+    signal,
+    onProgress,
+    precollectedWork: existingWork,
+    progressOffset: unmatchedInputCount,
+    progressTotal,
   });
+  if (signal?.aborted) return { ...empty, aborted: true };
   console.log(`${LOG} AI: collected per-tab embeddings for ${groupTabEmbeddings.size} existing group(s): ${[...groupTabEmbeddings.keys()].map((n) => `${n}(${groupTabEmbeddings.get(n).length})`).join(", ") || "(none)"}`);
 
   // 3. Slot each unmatched tab into an existing group using MAX similarity against
@@ -448,14 +576,25 @@ export const runPass2 = async (unmatched, rules, workspaceId) => {
     // Defensive: track what's actually covered so a partitioning bug degrades to "tab
     // reported as skipped" rather than silently vanishing from the Pass-2 result.
     const covered = new Set();
+    const toNameTotal = consolidatedIdxGroups.filter((idx) => idx.length >= 2).length;
+    let namedCount = 0;
     for (const idx of consolidatedIdxGroups) {
+      if (signal?.aborted) return { ...empty, aborted: true };
       idx.forEach((k) => covered.add(k));
       if (idx.length < 2) {
         idx.forEach((k) => skipped.push(remainder[k].info));
         continue;
       }
       const members = idx.map((k) => remainder[k].info);
-      const name = await nameClusterWithTopic(members);
+      const name = await nameClusterWithTopic(members, { signal, onProgress });
+      if (signal?.aborted) return { ...empty, aborted: true };
+      namedCount++;
+      emitProgress(onProgress, {
+        phase: PROGRESS_PHASE.NAMING,
+        indeterminate: false,
+        completed: namedCount,
+        total: toNameTotal,
+      });
       // `_centroid` is internal bookkeeping for the name-collision dedupe pass below;
       // stripped before this function returns.
       const centroid = l2Normalize(averageVectors(idx.map((k) => remainder[k].embedding)));
@@ -666,39 +805,34 @@ const nameClusterFromSignals = (tabs, snippetByHostname) => {
  * Returns the same shape as `runPass2Ollama`/`runPass2OllamaFresh` so the
  * caller can treat them uniformly.
  *
- * @param {Array} tabs — all eligible tab info objects (Pass 2 fresh-like input)
+ * @param {Array} tabs - all eligible tab info objects (Pass 2 fresh-like input)
+ * @param {Object} [runContext] - optional { workspaceId, signal, onProgress }
  */
-export const runPass2Fresh = async (tabs) => {
+export const runPass2Fresh = async (tabs, runContext = {}) => {
   const empty = { assignedToExisting: [], newGroups: [], skipped: [] };
   if (!tabs || tabs.length === 0) return empty;
+  if (runContext?.signal?.aborted) return { ...empty, aborted: true };
 
-  // Hostname-dedupe + chunked embed (same infra as runPass2's chunked path).
-  const repByHostname = new Map();
-  for (const t of tabs) {
-    if (t.hostname && !repByHostname.has(t.hostname)) repByHostname.set(t.hostname, t);
-  }
-  const reps = [...repByHostname.values()];
+  // Hostname-dedupe preferring loaded tabs so Tier 1 PageInfo metadata is
+  // available whenever any sibling tab for that hostname is awake.
+  const reps = selectHostnameRepresentatives(tabs);
   const useChunking = tabs.length > CONFIG.AI_LOCAL_CHUNK_THRESHOLD;
   const batchSize = useChunking ? getLocalAIBatchSize() : CONFIG.AI_EMBEDDING_BATCH_SIZE;
   console.log(
     `${LOG} Local Fresh: ${tabs.length} tab(s) → ${reps.length} unique hostname(s), batchSize=${batchSize}, chunking=${useChunking}`
   );
 
-  // Fetch page snippets (og:type, og:site_name, h1, description) so the embedder gets
-  // real page context, not just the bare title. fetchPageSnippet has its own 3s
-  // timeout per request; fired in parallel, slow ones drop to "" silently.
+  // Read local page metadata (og:type, og:site_name, og:title, description)
+  // from loaded tabs and Places history with zero network requests.
   const snippetT0 = performance.now();
-  const snippets = await Promise.all(reps.map((t) => {
-    const url = t.url || "";
-    // Only fetch the tab's actual http(s) URL. Non-http(s) tabs (about:*, chrome://, file://,
-    // javascript:, data:, blob:) have no real-world snippet — falling back to a synthetic
-    // https://hostname/ URL would fetch the wrong page (someone else's homepage).
-    if (!url.startsWith("http://") && !url.startsWith("https://")) return "";
-    return fetchPageSnippet(url);
-  }));
+  const snippets = await extractTabSnippets(reps, {
+    signal: runContext?.signal,
+    onProgress: runContext?.onProgress,
+  });
+  if (runContext?.signal?.aborted) return { ...empty, aborted: true };
   const hitCount = snippets.filter((s) => s).length;
   console.log(
-    `${LOG} Local Fresh: fetched page snippets for ${hitCount}/${reps.length} tab(s) in ${Math.round(performance.now() - snippetT0)}ms`
+    `${LOG} Local Fresh: read local page metadata for ${hitCount}/${reps.length} tab(s) in ${Math.round(performance.now() - snippetT0)}ms`
   );
   // Index by hostname so nameClusterFromSignals can look up og:type when
   // picking an intent-style name later.
@@ -719,14 +853,21 @@ export const runPass2Fresh = async (tabs) => {
       if (snippets[i]) parts.push(snippets[i]);
       return parts.join(" ").trim() || t.hostname || t.title || "";
     });
-    const repEmbeddings = await embedBatch(repInputs, { batchSize, yieldBetween: useChunking });
+    const repEmbeddings = await embedBatch(repInputs, {
+      batchSize,
+      yieldBetween: useChunking,
+      signal: runContext?.signal,
+      onProgress: runContext?.onProgress,
+    });
+    if (runContext?.signal?.aborted) return { ...empty, aborted: true };
     hostToEmb = new Map();
     reps.forEach((t, i) => {
       if (repEmbeddings[i]) hostToEmb.set(t.hostname, repEmbeddings[i]);
     });
   } catch (e) {
+    if (runContext?.signal?.aborted) return { ...empty, aborted: true };
     console.error(`${LOG} Local Fresh: embedding engine failed:`, e);
-    showToast("Local clustering unavailable — embedding model failed to load");
+    showToast("Local clustering unavailable - embedding model failed to load");
     return { ...empty, skipped: tabs, failed: "embedding engine load failed" };
   }
 
@@ -849,9 +990,20 @@ export const runPass2Fresh = async (tabs) => {
 
 // ─── Apply the AI decisions ───────────────────────────────────────────────────
 
+const cloneRule = (rule) => {
+  const copy = { ...rule };
+  copy.domains = Array.isArray(rule?.domains) ? [...rule.domains] : [];
+  if (Array.isArray(rule?.titleTerms)) copy.titleTerms = [...rule.titleTerms];
+  if (Array.isArray(rule?.matchOrder)) {
+    copy.matchOrder = rule.matchOrder.map((entry) => ({ ...entry }));
+  }
+  return copy;
+};
+
 const addDomainToRule = (ruleName, hostname, rules) => {
   const rule = rules.find((r) => r.name === ruleName);
   if (!rule) return false;
+  if (!Array.isArray(rule.domains)) rule.domains = [];
   if (!hostname || rule.domains.includes(hostname)) return false;
   rule.domains.push(hostname);
   return true;
@@ -919,36 +1071,82 @@ export const applyPass2 = (pass2Result, workspaceId, rules) => {
   let newGroupsCreated = 0;
   let newRulesCreated = 0;
   const rulePatches = Array.isArray(pass2Result.rulePatches) ? pass2Result.rulePatches : [];
+  const isAutoAdd = newGroupBehavior === DEFAULT_AI_NEW_GROUP_BEHAVIOR;
+  const domainAdditions = [];
+  const newRuleAdditions = [];
 
   // Seed the in-use color set from existing rules so new AI groups don't
   // duplicate them. Updated as each new group is created within this batch.
   const usedColors = new Set(
-    rules.map((r) => r.color).filter((c) => typeof c === "string" && c.length > 0)
+    (Array.isArray(rules) ? rules : [])
+      .map((r) => r.color)
+      .filter((c) => typeof c === "string" && c.length > 0)
   );
 
-  // 1. Move tabs into existing rule-matched groups.
-  for (const a of pass2Result.assignedToExisting) {
-    const groupEl = findExistingGroup(a.groupName, workspaceId);
+  // 1. Move tabs into existing rule-matched groups. Track every group that was
+  // collapsed before any move so repeated assignments to the same collapsed
+  // group all run while expanded and re-collapse once at the end.
+  const previouslyCollapsedGroups = new Set();
+  for (const a of pass2Result.assignedToExisting || []) {
+    const groupEl = findGroupByLabel(a.groupName, workspaceId);
     if (!groupEl?.isConnected) continue;
+    const tab = a.tabInfo?._tab;
+    if (!isTabStillEligible(tab, workspaceId, a.tabInfo?.url)) continue;
     try {
-      expandIfCollapsed(groupEl);
-      const tab = a.tabInfo._tab;
-      if (tab?.isConnected && tab.closest("tab-group") !== groupEl) {
+      if (expandIfCollapsed(groupEl)) {
+        previouslyCollapsedGroups.add(groupEl);
+      }
+      if (closestFolderGroup(tab) !== groupEl) {
         gBrowser.moveTabToExistingGroup(tab, groupEl);
         movedToExisting++;
       }
-      if (existingBehavior === "always-add") {
-        if (addDomainToRule(a.groupName, a.tabInfo.hostname, rules)) rulesGrown++;
+      if (existingBehavior === DEFAULT_AI_EXISTING_BEHAVIOR && a.tabInfo?.hostname) {
+        domainAdditions.push({ groupName: a.groupName, hostname: a.tabInfo.hostname });
       }
     } catch (e) {
       console.error(`${LOG} AI: failed to move tab into "${a.groupName}":`, e);
     }
   }
+  for (const groupEl of previouslyCollapsedGroups) {
+    collapseGroup(groupEl);
+  }
 
-  // 2. Create new groups from each cluster.
-  for (const cluster of pass2Result.newGroups) {
-    const tabs = cluster.tabs.map((t) => t._tab).filter((t) => t?.isConnected);
-    if (tabs.length === 0) continue;
+  // 2. Create new groups from each cluster, or merge into a matching group that
+  // the user created mid-flight in the same workspace.
+  for (const cluster of pass2Result.newGroups || []) {
+    const survivingEntries = (cluster.tabs || []).filter((t) =>
+      isTabStillEligible(t?._tab, workspaceId, t?.url)
+    );
+    if (survivingEntries.length === 0) continue;
+    const tabs = survivingEntries.map((t) => t._tab);
+    const hostnames = [...new Set(survivingEntries.map((t) => t.hostname).filter(Boolean))];
+
+    const existingGroup = findGroupByLabel(cluster.name, workspaceId);
+    if (existingGroup?.isConnected) {
+      try {
+        const wasCollapsed = expandIfCollapsed(existingGroup);
+        for (const tab of tabs) {
+          if (closestFolderGroup(tab) !== existingGroup) {
+            gBrowser.moveTabToExistingGroup(tab, existingGroup);
+            movedToExisting++;
+          }
+        }
+        if (wasCollapsed) collapseGroup(existingGroup);
+        if (isAutoAdd && hostnames.length > 0) {
+          const existingColor = isZenColorName(existingGroup.color) ? existingGroup.color : null;
+          newRuleAdditions.push({ name: cluster.name, hostnames, color: existingColor });
+        }
+      } catch (e) {
+        console.error(`${LOG} AI: failed to merge cluster into existing group "${cluster.name}":`, e);
+      }
+      continue;
+    }
+
+    const insertBefore = findSafeInsertAnchor(workspaceId);
+    if (!insertBefore) {
+      console.warn(`${LOG} AI: no safe insert anchor in workspace ${workspaceId} for "${cluster.name}"`);
+      continue;
+    }
 
     const color = pickAvailableColor(usedColors);
 
@@ -956,9 +1154,9 @@ export const applyPass2 = (pass2Result, workspaceId, rules) => {
       const newGroup = gBrowser.addTabGroup(tabs, {
         label: cluster.name,
         // Must anchor OUTSIDE any enclosing tab-group, or Zen nests the new group
-        // inside the old one — common in fresh-categories mode where tabs[0] is
+        // inside the old one - common in fresh-categories mode where tabs[0] is
         // usually already grouped under a rule.
-        insertBefore: findSafeInsertAnchor(),
+        insertBefore,
         color,
       });
       if (!newGroup) continue;
@@ -967,44 +1165,71 @@ export const applyPass2 = (pass2Result, workspaceId, rules) => {
       // Defensive: Zen's addTabGroup may ignore the color option on older APIs.
       applyGroupColor(newGroup, color);
 
-      if (newGroupBehavior === "auto-add") {
+      if (isAutoAdd && hostnames.length > 0) {
         // Include the chosen color so syncAllGroupColors keeps it on future tidy-clicks.
-        const hostnames = [...new Set(cluster.tabs.map((t) => t.hostname).filter((h) => h))];
-        if (hostnames.length > 0 && !rules.some((r) => r.name === cluster.name)) {
-          rules.push({
-            name: cluster.name,
-            domains: hostnames,
-            color,
-          });
-          newRulesCreated++;
-        }
+        newRuleAdditions.push({ name: cluster.name, hostnames, color });
       } else if (newGroupBehavior === "prompt") {
         openZenEditModalForGroup(newGroup);
         // Persisting the renamed group as a rule requires the tab's "Add to Rule…" submenu.
       }
-      // "transient" — group exists in sidebar (with color) but rules aren't touched.
+      // "transient" - group exists in sidebar (with color) but rules aren't touched.
     } catch (e) {
       console.error(`${LOG} AI: failed to create new group "${cluster.name}":`, e);
     }
   }
 
-  // 3. Apply reviewed title-learning patches independently from tab/domain
-  // grouping. These can grow existing rules or create title-only rules.
-  for (const patch of rulePatches) {
-    const name = String(patch.groupName || "").trim();
-    const titleTerms = titleTermsFromPatch(patch);
-    if (!name || titleTerms.length === 0) continue;
-    let rule = rules.find((r) => String(r.name || "").toLocaleLowerCase() === name.toLocaleLowerCase());
-    if (!rule) {
-      const color = pickAvailableColor(usedColors);
-      rule = { name, domains: [], titleTerms: [], color };
-      rules.push(rule);
-      newRulesCreated++;
-    }
-    titleTermsGrown += addTitleTermsToRule(rule.name, titleTerms, rules);
-  }
+  // 3. Apply incremental rule patches against a fresh pref snapshot so edits
+  // and incomplete draft rows made in Settings mid-flight are preserved, and
+  // caller-owned arrays (including DEFAULT_RULES) are never mutated.
+  if (domainAdditions.length > 0 || newRuleAdditions.length > 0 || rulePatches.length > 0) {
+    const freshFromPref = readRulesPref({ keepIncomplete: true });
+    const freshRules = freshFromPref
+      ? freshFromPref.map(cloneRule)
+      : (Array.isArray(rules) ? rules.map(cloneRule) : []);
+    const freshUsedColors = new Set(
+      freshRules
+        .map((r) => r.color)
+        .filter((c) => typeof c === "string" && c.length > 0)
+    );
 
-  if (rulesGrown > 0 || titleTermsGrown > 0 || newRulesCreated > 0) writeRulesPref(rules);
+    for (const { groupName, hostname } of domainAdditions) {
+      if (addDomainToRule(groupName, hostname, freshRules)) rulesGrown++;
+    }
+
+    for (const { name, hostnames, color } of newRuleAdditions) {
+      const existingRule = freshRules.find((r) => r.name === name);
+      if (!existingRule) {
+        const chosenColor = color || pickAvailableColor(freshUsedColors);
+        freshUsedColors.add(chosenColor);
+        freshRules.push({ name, domains: [...hostnames], color: chosenColor });
+        newRulesCreated++;
+      } else {
+        for (const hostname of hostnames) {
+          if (addDomainToRule(name, hostname, freshRules)) rulesGrown++;
+        }
+      }
+    }
+
+    // Apply reviewed title-learning patches independently from tab/domain
+    // grouping. These can grow existing rules or create title-only rules.
+    for (const patch of rulePatches) {
+      const name = String(patch.groupName || "").trim();
+      const titleTerms = titleTermsFromPatch(patch);
+      if (!name || titleTerms.length === 0) continue;
+      let rule = freshRules.find((r) => String(r.name || "").toLocaleLowerCase() === name.toLocaleLowerCase());
+      if (!rule) {
+        const color = pickAvailableColor(freshUsedColors);
+        rule = { name, domains: [], titleTerms: [], color };
+        freshRules.push(rule);
+        newRulesCreated++;
+      }
+      titleTermsGrown += addTitleTermsToRule(rule.name, titleTerms, freshRules);
+    }
+
+    if (rulesGrown > 0 || titleTermsGrown > 0 || newRulesCreated > 0) {
+      writeRulesPref(freshRules);
+    }
+  }
 
   return { movedToExisting, rulesGrown, titleTermsGrown, newGroupsCreated, newRulesCreated };
 };

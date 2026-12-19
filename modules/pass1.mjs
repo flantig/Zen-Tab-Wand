@@ -5,6 +5,7 @@ import { LOG, closestFolderGroup } from "./config.mjs";
 import { findExistingGroup, expandIfCollapsed, collapseGroup, applyGroupAppearance, findSafeInsertAnchor } from "./groups.mjs";
 import { getMatchMode } from "./rules.mjs";
 import { matchesDomain, matchesTitle } from "./ordering.mjs";
+import { isTabStillEligible } from "./tabs.mjs";
 
 export { matchesDomain, matchesTitle };
 
@@ -91,12 +92,9 @@ export const applyPass1 = (byGroup, workspaceId, rules) => {
     // field set by runPass1) because the DOM may have changed between planning and
     // applying — e.g. the user dragged a tab, or the consolidate/dissolve passes ran.
     const tabsForGroup = items
+      .filter((item) => isTabStillEligible(item?._tab, workspaceId, item?.url))
       .map((item) => item._tab)
-      .filter((t) => {
-        if (!t?.isConnected) return false;
-        const currentGroupName = closestFolderGroup(t)?.getAttribute("label");
-        return currentGroupName !== groupName;
-      });
+      .filter((t) => closestFolderGroup(t)?.getAttribute("label") !== groupName);
 
     if (tabsForGroup.length === 0) continue;
 
@@ -131,11 +129,17 @@ export const applyPass1 = (byGroup, workspaceId, rules) => {
     } else {
       console.log(`${LOG} creating new group "${groupName}" (${tabsForGroup.length} tab(s))`);
       try {
+        const insertBefore = findSafeInsertAnchor(workspaceId);
+        if (!insertBefore) {
+          console.warn(`${LOG} no safe insert anchor in workspace ${workspaceId} for "${groupName}"`);
+          errors.push({ group: groupName, error: "no safe insert anchor" });
+          continue;
+        }
         const newGroup = gBrowser.addTabGroup(tabsForGroup, {
           label: groupName,
           // Anchor at a DOM position OUTSIDE any enclosing tab-group; otherwise
           // Zen creates the new group as a child of the old one (nesting bug).
-          insertBefore: findSafeInsertAnchor(),
+          insertBefore,
         });
         if (newGroup) {
           createdGroups++;

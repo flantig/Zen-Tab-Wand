@@ -5,12 +5,23 @@
 import {
   CONFIG,
   DEFAULT_GRADIENT_STYLE,
+  DEFAULT_PROGRESS_COLOR,
+  DEFAULT_PROGRESS_STYLE,
   DEFAULT_RULES,
   GRADIENT_STYLES,
   LOG,
+  PROGRESS_COLOR_PREF,
+  PROGRESS_STYLE_PREF,
   ZEN_COLOR_NAMES,
   isValidHex,
+  isValidProgressStyle,
 } from "./config.mjs";
+import {
+  DEFAULT_AI_EXISTING_BEHAVIOR,
+  DEFAULT_AI_NEW_GROUP_BEHAVIOR,
+  TRANSIENT_AI_BEHAVIOR,
+  getEffectiveNewGroupBehavior,
+} from "./ai-engine-fields.mjs";
 
 const cleanStringList = (value) =>
   Array.isArray(value)
@@ -260,6 +271,42 @@ export const getGradientStyle = () => {
   return DEFAULT_GRADIENT_STYLE;
 };
 
+/**
+ * Read the selected sidebar progress indicator style from prefs.
+ * Checks own keys of `PROGRESS_STYLES` so prototype names (e.g. "toString")
+ * or unknown values fall back to `DEFAULT_PROGRESS_STYLE`.
+ */
+export const getProgressStyle = () => {
+  try {
+    const style = Services.prefs.getStringPref(PROGRESS_STYLE_PREF, DEFAULT_PROGRESS_STYLE);
+    if (isValidProgressStyle(style)) return style;
+  } catch {}
+  return DEFAULT_PROGRESS_STYLE;
+};
+
+/**
+ * Read the sidebar progress indicator hex color from prefs.
+ * Trims surrounding whitespace and validates strictly via `isValidHex`;
+ * invalid or missing values fall back to `DEFAULT_PROGRESS_COLOR`.
+ */
+export const getProgressColor = () => {
+  try {
+    const value = Services.prefs.getStringPref(PROGRESS_COLOR_PREF, DEFAULT_PROGRESS_COLOR).trim();
+    if (isValidHex(value)) return value;
+  } catch {}
+  return DEFAULT_PROGRESS_COLOR;
+};
+
+/**
+ * Return whether the progress color picker row applies to `style`.
+ * Normalizes unknown or missing values to `DEFAULT_PROGRESS_STYLE`, hiding
+ * the color row only in `"ring"` mode where the ring follows the workspace foreground color.
+ */
+export const isProgressColorVisible = (style) => {
+  const normalized = isValidProgressStyle(style) ? style : DEFAULT_PROGRESS_STYLE;
+  return normalized !== "ring";
+};
+
 // Returns "off" | "local" | "ollama" — Sine's "None" option stores "" here, which maps to "off".
 export const getAIEngine = () => {
   try {
@@ -344,21 +391,30 @@ export const getLocalAIBatchSize = () => {
 export const getAIExistingBehavior = () => {
   try {
     if (getAIEngine() === "local") {
-      return getAINewGroupBehavior() === "auto-add" ? "always-add" : "transient";
+      return getAINewGroupBehavior() === DEFAULT_AI_NEW_GROUP_BEHAVIOR
+        ? DEFAULT_AI_EXISTING_BEHAVIOR
+        : TRANSIENT_AI_BEHAVIOR;
     }
-    return Services.prefs.getStringPref(CONFIG.AI_EXISTING_BEHAVIOR_PREF, "always-add");
+    return Services.prefs.getStringPref(CONFIG.AI_EXISTING_BEHAVIOR_PREF, DEFAULT_AI_EXISTING_BEHAVIOR);
   } catch {
-    return "always-add";
+    return DEFAULT_AI_EXISTING_BEHAVIOR;
   }
 };
 
-// "auto-add" creates the group and a matching rule (default); "transient"
-// creates the group without saving a rule; "prompt" also opens Zen's edit
-// modal to confirm.
+/**
+ * Read the effective new-group behavior for the active AI engine.
+ * Applies non-destructive read-time coercion via `getEffectiveNewGroupBehavior`
+ * so Ollama-only values ("prompt", "identify-only") act as "auto-add" under
+ * Local while staying intact in prefs if the user switches back to Ollama.
+ */
 export const getAINewGroupBehavior = () => {
   try {
-    return Services.prefs.getStringPref(CONFIG.AI_NEW_GROUP_BEHAVIOR_PREF, "auto-add");
+    const stored = Services.prefs.getStringPref(
+      CONFIG.AI_NEW_GROUP_BEHAVIOR_PREF,
+      DEFAULT_AI_NEW_GROUP_BEHAVIOR,
+    );
+    return getEffectiveNewGroupBehavior(getAIEngine(), stored);
   } catch {
-    return "auto-add";
+    return DEFAULT_AI_NEW_GROUP_BEHAVIOR;
   }
 };

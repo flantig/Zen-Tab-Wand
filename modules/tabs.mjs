@@ -32,141 +32,88 @@ export const getHostname = (url) => {
   }
 };
 
-// ─── Page snippet for AI classification context ──────────────────────────────
-//
-// Fetches a tab's URL and extracts a structured signal block for the AI
-// classifier: page type (article/video/product/profile/...), site brand,
-// main heading, and description. The page TYPE is the strongest signal for
-// Arc-style intent-driven groupings ("Articles I'm reading" vs "Shopping").
-//
-// Fetches happen from chrome-privileged code with the user's cookie jar
-// (credentials: "include"), so authed pages return the real content rather
-// than a login wall. CORS doesn't apply at chrome scope.
+export const WORKSPACE_ID_ATTR = "zen-workspace-id";
+export const TAB_GROUP_TAG = "tab-group";
+export const ARIA_HIDDEN_ATTR = "aria-hidden";
+export const EMPTY_TAB_ATTR = "zen-empty-tab";
+export const COLLAPSED_ATTR = "collapsed"; // dupe:allow Zen/XUL boolean attribute name
+export const SPLIT_VIEW_SELECTOR = "tab-split-view-wrapper, tab-group[split-view-group]";
 
-const SNIPPET_MAX_CHARS = 400;
-const SNIPPET_FETCH_TIMEOUT_MS = 3000;
+/**
+ * Return true when `el` is inside a Zen or Firefox split-view container.
+ * Uses `closest()` so both standalone and nested split views are detected
+ * without matching regular folder `<tab-group>` elements.
+ */
+export const isInsideSplitView = (el) =>
+  Boolean(el?.closest?.(SPLIT_VIEW_SELECTOR));
 
-// Minimal HTML entity decoder — covers the entities that appear in meta tags.
-const decodeHtmlEntities = (s) => s
-  .replace(/&amp;/g, "&")
-  .replace(/&lt;/g, "<")
-  .replace(/&gt;/g, ">")
-  .replace(/&quot;/g, '"')
-  .replace(/&#39;/g, "'")
-  .replace(/&apos;/g, "'")
-  .replace(/&#x27;/g, "'")
-  .replace(/&nbsp;/g, " ");
+/**
+ * Return true when `el` is a connected, non-closing, non-pinned, non-essential,
+ * non-empty, non-glance `<tab>` in `workspaceId`. Excludes split-view tabs by
+ * default; callers that move split containers as a unit pass `allowSplitView`.
+ */
+export const isEligibleTabElement = (
+  el,
+  workspaceId,
+  { allowSplitView = false } = {},
+) =>
+  Boolean(
+    el?.isConnected &&
+      workspaceId &&
+      el.tagName?.toLowerCase() === "tab" &&
+      !el.closing &&
+      el.getAttribute?.(WORKSPACE_ID_ATTR) === workspaceId &&
+      !el.pinned &&
+      !el.hasAttribute?.(EMPTY_TAB_ATTR) &&
+      !el.hasAttribute?.("zen-glance-tab") &&
+      !el.hasAttribute?.("zen-essential") &&
+      (allowSplitView || !isInsideSplitView(el)),
+  );
 
-const extractMetaContent = (html, name) => {
-  // Match either name="..." or property="..." with content before OR after,
-  // so we work for both `<meta name="x" content="y">` and the reversed order.
-  const patterns = [
-    new RegExp(`<meta[^>]+(?:name|property)=["']${name}["'][^>]+content=["']([^"']*)["']`, "i"),
-    new RegExp(`<meta[^>]+content=["']([^"']*)["'][^>]+(?:name|property)=["']${name}["']`, "i"),
-  ];
-  for (const re of patterns) {
-    const m = html.match(re);
-    if (m?.[1]) return decodeHtmlEntities(m[1]).trim();
-  }
-  return "";
-};
-
-// First <h1> — usually the page's main topic. Strip any nested tags from the
-// captured content. Returns "" if no h1 present (e.g. SPAs that hydrate later,
-// or sites that use h1 for the site logo / navigation only).
-const extractFirstH1 = (html) => {
-  const m = html.match(/<h1[^>]*>([\s\S]*?)<\/h1>/i);
-  if (!m?.[1]) return "";
-  return decodeHtmlEntities(m[1].replace(/<[^>]+>/g, "")).replace(/\s+/g, " ").trim();
-};
-
-// Pull a structured signal block instead of just the meta description. Each
-// element is tagged ([type: ...], [site: ...], [topic: ...]) so the LLM can
-// see them as distinct features rather than one blurry sentence. Empty
-// strings drop out — small sites with no OG metadata still get whatever's
-// available.
-const extractSnippetFromHtml = (html) => {
-  const desc =
-    extractMetaContent(html, "description") ||
-    extractMetaContent(html, "og:description") ||
-    extractMetaContent(html, "twitter:description");
-  const ogType = extractMetaContent(html, "og:type");
-  const ogSiteName = extractMetaContent(html, "og:site_name");
-  const h1 = extractFirstH1(html);
-
-  const parts = [];
-  if (ogType) parts.push(`[type: ${ogType.slice(0, 30)}]`);
-  if (ogSiteName) parts.push(`[site: ${ogSiteName.slice(0, 40)}]`);
-  if (h1 && h1.toLowerCase() !== desc.toLowerCase()) {
-    parts.push(`[topic: ${h1.slice(0, 100)}]`);
-  }
-  if (desc) parts.push(desc.slice(0, 250));
-
-  if (parts.length === 0) return "";
-  return parts.join(" ").replace(/\s+/g, " ").slice(0, SNIPPET_MAX_CHARS).trim();
-};
-
-// Returns "" on any failure (404, timeout, network error, non-HTML response,
-// no usable meta tag). Caller treats empty as "no snippet, fall back to title".
-export const fetchPageSnippet = async (url) => {
-  if (!url) return "";
-  if (!url.startsWith("http://") && !url.startsWith("https://")) return "";
-
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), SNIPPET_FETCH_TIMEOUT_MS);
-  try {
-    const res = await fetch(url, {
-      signal: controller.signal,
-      credentials: "include", // send the user's cookies so authed pages return real content
-      headers: { Accept: "text/html,application/xhtml+xml" },
-    });
-    if (!res.ok) return "";
-    const ct = (res.headers.get("content-type") || "").toLowerCase();
-    if (!ct.includes("html")) return "";
-    const html = await res.text();
-    return extractSnippetFromHtml(html);
-  } catch {
-    return "";
-  } finally {
-    clearTimeout(timer);
-  }
+/**
+ * Re-validate a snapshotted tab element right before mutating it or saving its
+ * hostname to rules. Checks live connectivity, workspace ownership, pin/essential
+ * flags, split-view exclusion, and that its current hostname/URL still matches
+ * `expectedUrl` when provided.
+ */
+export const isTabStillEligible = (tab, workspaceId, expectedUrl) => {
+  if (!isEligibleTabElement(tab, workspaceId)) return false;
+  if (expectedUrl === undefined || expectedUrl === null) return true;
+  const currentUrl = getTabUrl(tab);
+  const expectedHost = getHostname(expectedUrl);
+  if (expectedHost) return getHostname(currentUrl) === expectedHost;
+  return currentUrl === expectedUrl;
 };
 
 /**
- * Snapshot eligible tabs in the active workspace.
+ * Snapshot eligible tabs in the specified workspace (defaulting to the active
+ * workspace only when `workspaceId` is omitted).
  *
  * @returns { workspaceId, tabs } where each tab is:
  *   {
- *     id: number,           // positional index within this snapshot — NOT a stable tab id
+ *     id: number,           // positional index within this snapshot - NOT a stable tab id
  *     title: string,
  *     url: string,
  *     hostname: string,     // www.-stripped; "" for about:* URLs
  *     currentGroup: string | null,  // label of the tab-group it's currently in, or null
  *     _tab: <tab>           // live DOM element. underscore convention: "internal/not-serializable"
- *                           //   — callers may mutate via gBrowser.* APIs but should never
+ *                           //   - callers may mutate via gBrowser.* APIs but should never
  *                           //     JSON.stringify a tab info object directly.
  *   }
  *
- * Grouped tabs ARE included — Pass 1 may want to move them between groups when their
- * current placement disagrees with the rules. Filters out: pinned, empty (placeholder),
- * glance, essential, and tabs from other workspaces.
+ * Grouped tabs ARE included - Pass 1 may want to move them between groups when their
+ * current placement disagrees with the rules. Filters out: pinned, closing, empty
+ * (placeholder), glance, essential, split-view tabs, and tabs from other workspaces.
  */
-export const getEligibleTabs = () => {
-  const workspaceId = window.gZenWorkspaces?.activeWorkspace;
+export const getEligibleTabs = (
+  workspaceId = globalThis.window?.gZenWorkspaces?.activeWorkspace,
+) => {
   if (!workspaceId || typeof gBrowser === "undefined" || !gBrowser.tabs) {
     return { workspaceId: null, tabs: [] };
   }
 
   const tabs = Array.from(gBrowser.tabs)
-    .filter((tab) => {
-      if (!tab?.isConnected) return false;
-      if (tab.getAttribute("zen-workspace-id") !== workspaceId) return false;
-      if (tab.pinned) return false;
-      if (tab.hasAttribute("zen-empty-tab")) return false;
-      if (tab.hasAttribute("zen-glance-tab")) return false;
-      if (tab.hasAttribute("zen-essential")) return false;
-      return true;
-    })
+    .filter((tab) => isEligibleTabElement(tab, workspaceId))
     .map((tab, idx) => {
       const url = getTabUrl(tab);
       const currentGroupEl = closestFolderGroup(tab);

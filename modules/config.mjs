@@ -13,7 +13,22 @@
 export const LOG = "[ZenTabWand]";
 
 // +tag.N suffix (dev builds only) flags a stale module-cache load in the Browser Console.
-export const BUILD_VERSION = "1.0.7.1";
+export const BUILD_VERSION = "1.0.8";
+
+export const PROGRESS_STYLE_PREF = "extensions.zen-auto-organize.progress-style";
+export const PROGRESS_COLOR_PREF = "extensions.zen-auto-organize.progress-color";
+export const DEFAULT_PROGRESS_STYLE = "shimmer";
+export const DEFAULT_PROGRESS_COLOR = "#7aa2f7";
+export const PROGRESS_STYLES = {
+  shimmer: "Accent Shimmer fill",
+  solid: "Solid separator line fill",
+  ring: "Stop square with progress ring",
+};
+export const ARIA_INVALID_ATTR = "aria-invalid";
+export const ARIA_LABEL_ATTR = "aria-label";
+export const DIALOG_SELECTOR = ".sineItemPreferenceDialog";
+export const isValidProgressStyle = (style) =>
+  typeof style === "string" && Object.prototype.hasOwnProperty.call(PROGRESS_STYLES, style);
 
 export const CONFIG = {
   MAX_INIT_CHECKS: 50,
@@ -44,6 +59,8 @@ export const CONFIG = {
   SORT_BY_RULE_ORDER_PREF: "extensions.zen-auto-organize.sort-by-rule-order",
   MATCH_MODE_PREF: "extensions.zen-auto-organize.match-mode",
   GRADIENT_STYLE_PREF: "extensions.zen-auto-organize.gradient-style",
+  PROGRESS_STYLE_PREF,
+  PROGRESS_COLOR_PREF,
 
   // AI_ENGINE_PREF values: "off" | "local" (modules/ai.mjs) | "ollama" (modules/ollama.mjs).
   AI_ENGINE_PREF: "extensions.zen-auto-organize.ai-engine",

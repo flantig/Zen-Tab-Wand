@@ -3,8 +3,34 @@
 // after the "Group Rules" separator. Also injects our stylesheet (Sine's chrome CSS
 // pipeline doesn't reach about:preferences scope).
 
-import { CONFIG, LOG, DEFAULT_RULES, BUILD_VERSION, h } from "./config.mjs";
-import { readRulesPref, writeRulesPref, getAIEngine } from "./rules.mjs";
+import {
+  ARIA_LABEL_ATTR,
+  CONFIG,
+  LOG,
+  DEFAULT_RULES,
+  DEFAULT_PROGRESS_COLOR,
+  DEFAULT_PROGRESS_STYLE,
+  DIALOG_SELECTOR,
+  PROGRESS_STYLES,
+  BUILD_VERSION,
+  h,
+  isValidHex,
+} from "./config.mjs";
+import {
+  readRulesPref,
+  writeRulesPref,
+  getAIEngine,
+  getProgressColor,
+  getProgressStyle,
+  isProgressColorVisible,
+} from "./rules.mjs";
+import {
+  applyAIEngineFieldVisibility,
+  DEFAULT_AI_EXISTING_BEHAVIOR,
+  DEFAULT_AI_NEW_GROUP_BEHAVIOR,
+  getAllowedNewGroupOptions,
+  getEffectiveNewGroupBehavior,
+} from "./ai-engine-fields.mjs";
 import {
   buildRulesEditor,
   buildSkipDomainsEditor,
@@ -13,9 +39,16 @@ import {
   teardownRulesPrefObserver,
   teardownSkipPrefObserver,
 } from "./widget.mjs";
-import { fetchZenColorsFromBrowser } from "./color-picker.mjs";
+import {
+  fetchZenColorsFromBrowser,
+  openSingleColorPopover,
+  updateSwatchAppearance,
+} from "./color-picker.mjs";
 
 console.log(`[ZenTabWand] prefs-ui.mjs loaded — v${BUILD_VERSION}`);
+
+const PREF_HIDDEN_CLASS = "zao-pref-hidden";
+const PREF_CHANGED_TOPIC = "nsPref:changed";
 
 let settingsObserver = null;
 
@@ -134,6 +167,8 @@ const CONTROL_ROW_PREFS = [
   CONFIG.SORT_BY_RULE_ORDER_PREF,
   CONFIG.MATCH_MODE_PREF,
   CONFIG.GRADIENT_STYLE_PREF,
+  CONFIG.PROGRESS_STYLE_PREF,
+  CONFIG.PROGRESS_COLOR_PREF,
   CONFIG.AI_ENGINE_PREF,
   CONFIG.AI_TITLE_LEARNING_PREF,
   CONFIG.AI_EXISTING_BEHAVIOR_PREF,
@@ -147,6 +182,7 @@ const CONTROL_ROW_PREFS = [
 const DROPDOWN_PREFS = [
   CONFIG.MATCH_MODE_PREF,
   CONFIG.GRADIENT_STYLE_PREF,
+  CONFIG.PROGRESS_STYLE_PREF,
   CONFIG.AI_ENGINE_PREF,
   CONFIG.AI_TITLE_LEARNING_PREF,
   CONFIG.AI_EXISTING_BEHAVIOR_PREF,
@@ -175,6 +211,10 @@ const DROPDOWN_CONFIGS = {
       ["radial", "Radial"],
     ],
   },
+  [CONFIG.PROGRESS_STYLE_PREF]: {
+    defaultValue: DEFAULT_PROGRESS_STYLE,
+    options: Object.entries(PROGRESS_STYLES),
+  },
   [CONFIG.AI_ENGINE_PREF]: {
     defaultValue: "off",
     options: [
@@ -192,14 +232,14 @@ const DROPDOWN_CONFIGS = {
     ],
   },
   [CONFIG.AI_EXISTING_BEHAVIOR_PREF]: {
-    defaultValue: "always-add",
+    defaultValue: DEFAULT_AI_EXISTING_BEHAVIOR,
     options: [
       ["always-add", "Move + Save Domain — Move the tab and add its domain to the matched rule"],
       ["transient", "Move Once — Move the tab now; do not update saved rules"],
     ],
   },
   [CONFIG.AI_NEW_GROUP_BEHAVIOR_PREF]: {
-    defaultValue: "auto-add",
+    defaultValue: DEFAULT_AI_NEW_GROUP_BEHAVIOR,
     options: [
       ["auto-add", "Preview + Save Rule — Review first; kept groups become saved rules"],
       ["transient", "Group Once — Create groups now; do not save rules"],
@@ -243,20 +283,6 @@ const alignSettingRows = (dialog) => {
       }
     }
   }
-};
-
-const setupAIEngineChangeFallback = (dialog) => {
-  const row = findPrefRow(dialog, CONFIG.AI_ENGINE_PREF);
-  if (!row || row._zaoAIEngineFallback) return;
-  row._zaoAIEngineFallback = true;
-  const refresh = () => {
-    setTimeout(() => updateConditionalFields(dialog), 0);
-    setTimeout(() => updateConditionalFields(dialog), 100);
-  };
-  row.addEventListener("change", refresh);
-  row.addEventListener("input", refresh);
-  row.addEventListener("command", refresh);
-  row.addEventListener("click", refresh);
 };
 
 const shortOptionLabel = (label) =>
@@ -366,7 +392,7 @@ const scrollRevealedAIFieldsIntoView = (dialog) => {
   let lastVisible = null;
   for (const pref of CONDITIONAL_AI_PREF_ORDER) {
     const row = findPrefRow(dialog, pref);
-    if (row && !row.classList.contains("zao-pref-hidden")) lastVisible = row;
+    if (row && !row.classList.contains(PREF_HIDDEN_CLASS)) lastVisible = row;
   }
   if (lastVisible) nextFrame(() => scrollRangeNow(dialog, engineRow, lastVisible));
 };
@@ -382,13 +408,22 @@ const updateCustomDropdownMenuWidth = (wrap) => {
   wrap.style.setProperty("--zao-dropdown-menu-ch", String(Math.min(longest, 92)));
 };
 
-const syncCustomDropdown = (dialog, prefName) => {
+/**
+ * Sync the custom dropdown button and option states from `Services.prefs`.
+ * When syncing `AI_NEW_GROUP_BEHAVIOR_PREF`, coerces the displayed choice via
+ * `getEffectiveNewGroupBehavior` using `engine` (or `getAIEngine()`) without
+ * mutating the stored pref value.
+ */
+const syncCustomDropdown = (dialog, prefName, engine) => {
   const row = findPrefRow(dialog, prefName);
   const wrap = row?.querySelector(".zao-custom-dropdown");
   const config = dropdownConfig(prefName);
   if (!row || !wrap || !config) return;
 
-  const value = readStringPref(prefName, config.defaultValue);
+  const rawValue = readStringPref(prefName, config.defaultValue);
+  const value = prefName === CONFIG.AI_NEW_GROUP_BEHAVIOR_PREF
+    ? getEffectiveNewGroupBehavior(engine ?? getAIEngine(), rawValue)
+    : rawValue;
   const selected = selectedDropdownOption(config, value);
   const button = wrap.querySelector(".zao-custom-dropdown-button");
   const label = selected?.[1] || "";
@@ -432,15 +467,10 @@ const installCustomDropdown = (dialog, prefName) => {
     item.setAttribute("role", "option");
     item.addEventListener("click", (e) => {
       e.stopPropagation();
-      const prevValue = readStringPref(prefName, config.defaultValue);
       writeStringPref(prefName, value);
       closeCustomDropdowns(dialog);
       syncCustomDropdown(dialog, prefName);
-      // Changing AI_ENGINE_PREF synchronously triggers enginePrefObserver ->
-      // updateConditionalFields(dialog); avoid a redundant second pass.
-      if (prefName !== CONFIG.AI_ENGINE_PREF || prevValue === value) {
-        updateConditionalFields(dialog);
-      }
+      updateConditionalFields(dialog);
       if (prefName === CONFIG.AI_ENGINE_PREF && (value === "local" || value === "ollama")) {
         scrollRevealedAIFieldsIntoView(dialog);
       }
@@ -503,81 +533,37 @@ const installCustomDropdowns = (dialog) => {
   for (const prefName of DROPDOWN_PREFS) installCustomDropdown(dialog, prefName);
 };
 
-const normalizeAIEngineValue = (value) => {
-  const v = String(value || "").toLocaleLowerCase();
-  if (v === "") return "";
-  if (v === "off") return "off";
-  if (v === "local") return "local";
-  if (v === "ollama") return "ollama";
-  const hasLocal = v.includes("local");
-  const hasOllama = v.includes("ollama");
-  if (hasLocal && !hasOllama) return "local";
-  if (hasOllama && !hasLocal) return "ollama";
-  if (v === "none") return "off";
-  return "";
-};
-
-const readSelectedAIEngineFromDialog = (dialog) => {
-  const row = findPrefRow(dialog, CONFIG.AI_ENGINE_PREF);
-  if (!row) return "";
-
-  const customValue = normalizeAIEngineValue(row.querySelector(".zao-custom-dropdown-button")?.dataset.value);
-  if (customValue) return customValue;
-
-  for (const control of row.querySelectorAll("select, menulist, button, input")) {
-    const value = normalizeAIEngineValue(control.value || control.getAttribute?.("value"));
-    if (value) return value;
-    const label = normalizeAIEngineValue(control.label || control.getAttribute?.("label"));
-    if (label) return label;
-    const text = normalizeAIEngineValue(control.textContent);
-    if (text) return text;
-  }
-
-  const selected = row.querySelector(
-    "option:checked, [selected], [aria-selected='true'], [data-selected='true']"
-  );
-  const selectedValue = normalizeAIEngineValue(
-    selected?.getAttribute?.("value") ||
-    selected?.getAttribute?.("data-value") ||
-    selected?.textContent
-  );
-  if (selectedValue) return selectedValue;
-
-  return "";
-};
-
-const AI_NEW_GROUP_OPTIONS = {
-  local: new Set(["auto-add", "transient", "fresh-categories"]),
-  ollama: new Set(["auto-add", "transient", "prompt", "fresh-categories", "identify-only"]),
-};
-
 const optionValue = (option) =>
   option?.value || option?.getAttribute?.("value") || option?.getAttribute?.("data-value") || "";
 
+/**
+ * Hide and disable disallowed native and custom new-group options for `engine`,
+ * and sync native `<select>`/`<menulist>` DOM values to the effective behavior.
+ * Non-destructive: never mutates `Services.prefs`; custom dropdown syncing is
+ * handled separately by `updateConditionalFields`.
+ */
 const setNewGroupOptionsForEngine = (dialog, engine) => {
   const row = findPrefRow(dialog, CONFIG.AI_NEW_GROUP_BEHAVIOR_PREF);
   if (!row) return;
-  const allowed = AI_NEW_GROUP_OPTIONS[engine];
+  const allowed = getAllowedNewGroupOptions(engine);
   if (!allowed) return;
 
-  try {
-    const stored = Services.prefs.getStringPref(CONFIG.AI_NEW_GROUP_BEHAVIOR_PREF, "auto-add");
-    if (!allowed.has(stored)) Services.prefs.setStringPref(CONFIG.AI_NEW_GROUP_BEHAVIOR_PREF, "auto-add");
-  } catch {}
+  const effective = getEffectiveNewGroupBehavior(
+    engine,
+    readStringPref(CONFIG.AI_NEW_GROUP_BEHAVIOR_PREF, DEFAULT_AI_NEW_GROUP_BEHAVIOR),
+  );
 
   for (const option of row.querySelectorAll("option, menuitem")) {
     const value = optionValue(option);
-    const hidden = value && !allowed.has(value);
+    const hidden = Boolean(value && !allowed.has(value));
     option.hidden = hidden;
     option.disabled = hidden;
     option.setAttribute("aria-hidden", hidden ? "true" : "false");
   }
 
   for (const control of row.querySelectorAll("select, menulist")) {
-    const value = optionValue(control);
-    if (value && !allowed.has(value)) {
-      control.value = "auto-add";
-      try { Services.prefs.setStringPref(CONFIG.AI_NEW_GROUP_BEHAVIOR_PREF, "auto-add"); } catch {}
+    if (control.value !== effective) {
+      control.value = effective;
     }
   }
 
@@ -589,32 +575,96 @@ const setNewGroupOptionsForEngine = (dialog, engine) => {
       item.disabled = hidden;
       item.setAttribute("aria-hidden", hidden ? "true" : "false");
     }
-    updateCustomDropdownMenuWidth(custom);
-    syncCustomDropdown(dialog, CONFIG.AI_NEW_GROUP_BEHAVIOR_PREF);
   }
 };
 
-const updateConditionalFields = (dialog) => {
-  // Prefer the visible control because Sine may update the UI before the pref
-  // observer sees the committed value. Fall back to the stored pref on reopen.
-  const uiEngine = readSelectedAIEngineFromDialog(dialog);
-  const prefEngine = getAIEngine();
-  const engine = uiEngine || prefEngine;
-  const isLocalOrOllama = engine === "local" || engine === "ollama";
+/**
+ * Sync the inline progress color swatch appearance and tooltip from `Services.prefs`.
+ */
+const syncProgressColorControl = (dialog) => {
+  const styleRow = findPrefRow(dialog, CONFIG.PROGRESS_STYLE_PREF);
+  const swatch = styleRow?.querySelector?.(".zao-progress-color-swatch");
+  if (!swatch) return;
+  updateSwatchAppearance(swatch, getProgressColor(), "");
+};
 
-  const setHidden = (row, hidden) => {
-    if (!row) return;
-    row.classList.toggle("zao-pref-hidden", hidden);
-  };
+/**
+ * Mount a compact progress color swatch inline to the right of the
+ * `progress-style` custom dropdown inside a `.zao-progress-style-control` flex
+ * wrapper so the 2-column `.zao-control-row` grid stays aligned. Always hides
+ * the separate `progress-color` pref row and is idempotent on repeat calls.
+ */
+export const installProgressColorControl = (dialog) => {
+  const colorRow = findPrefRow(dialog, CONFIG.PROGRESS_COLOR_PREF);
+  colorRow?.classList?.add(PREF_HIDDEN_CLASS);
 
-  // Ollama: shows BOTH the existing-behavior and new-group-behavior rows
-  //   (they govern different parts of the unified classifier).
-  // Local: ONE row only — new-group-behavior.
-  //   Existing-behavior is hidden because Local unifies both decisions into
-  //   the single dropdown (auto-add = grow rules; transient = don't; fresh =
-  //   re-cluster ignoring rules entirely).
+  const styleRow = findPrefRow(dialog, CONFIG.PROGRESS_STYLE_PREF);
+  if (!styleRow) return;
+
+  const existing = styleRow.querySelector?.(".zao-progress-color-swatch");
+  if (styleRow._zaoProgressColorControl || existing) {
+    existing?.classList?.toggle(PREF_HIDDEN_CLASS, !isProgressColorVisible(getProgressStyle()));
+    syncProgressColorControl(dialog);
+    return;
+  }
+  styleRow._zaoProgressColorControl = true;
+
+  const dropdown = styleRow.querySelector?.(".zao-custom-dropdown");
+  const controlWrap =
+    styleRow.querySelector?.(".zao-progress-style-control") ||
+    h("div", { class: "zao-progress-style-control" });
+
+  if (dropdown && dropdown.parentNode !== controlWrap) {
+    const parent = dropdown.parentNode;
+    if (parent?.insertBefore) {
+      parent.insertBefore(controlWrap, dropdown);
+    } else {
+      styleRow.appendChild(controlWrap);
+    }
+    controlWrap.appendChild(dropdown);
+  } else if (controlWrap.parentNode !== styleRow) {
+    styleRow.appendChild(controlWrap);
+  }
+
+  const swatch = h("button", { class: "zao-swatch zao-progress-color-swatch" });
+  swatch.type = "button";
+  swatch.setAttribute(ARIA_LABEL_ATTR, "Progress indicator color");
+  swatch.addEventListener("click", (e) => {
+    e.stopPropagation();
+    closeCustomDropdowns(dialog);
+    openSingleColorPopover(
+      getProgressColor(),
+      swatch,
+      (hex) => {
+        if (!isValidHex(hex)) return;
+        writeStringPref(CONFIG.PROGRESS_COLOR_PREF, hex);
+        updateSwatchAppearance(swatch, hex, "");
+      },
+      {
+        placeholder: DEFAULT_PROGRESS_COLOR,
+        ariaLabel: "Progress indicator color hex value",
+      },
+    );
+  });
+
+  controlWrap.appendChild(swatch);
+  swatch.classList.toggle(PREF_HIDDEN_CLASS, !isProgressColorVisible(getProgressStyle()));
+  syncProgressColorControl(dialog);
+};
+
+/**
+ * Recompute conditional AI row visibility, allowed new-group options, custom
+ * dropdown labels/selections, progress color visibility/value, and row
+ * alignment using prefs as the single source of truth. Never mutates prefs.
+ */
+export const updateConditionalFields = (dialog) => {
+  const engine = getAIEngine();
+
+  // Ollama shows both existing-behavior and new-group-behavior rows.
+  // Local hides existing-behavior because it unifies both decisions into the
+  // single new-group-behavior dropdown, and is the only engine that reads
+  // localBatchSize.
   const rows = {
-    engine: findPrefRow(dialog, CONFIG.AI_ENGINE_PREF),
     titleLearning: findPrefRow(dialog, CONFIG.AI_TITLE_LEARNING_PREF),
     existingBehavior: findPrefRow(dialog, CONFIG.AI_EXISTING_BEHAVIOR_PREF),
     newGroupBehavior: findPrefRow(dialog, CONFIG.AI_NEW_GROUP_BEHAVIOR_PREF),
@@ -624,15 +674,19 @@ const updateConditionalFields = (dialog) => {
     localBatchSize: findPrefRow(dialog, CONFIG.AI_LOCAL_BATCH_SIZE_PREF),
   };
 
-  setHidden(rows.existingBehavior, engine !== "ollama");
-  setHidden(rows.titleLearning, engine !== "ollama");
-  setHidden(rows.newGroupBehavior, !isLocalOrOllama);
-  setHidden(rows.ollamaHost,        engine !== "ollama");
-  setHidden(rows.ollamaModel,       engine !== "ollama");
-  setHidden(rows.ollamaWarmup,      engine !== "ollama");
-  setHidden(rows.localBatchSize,    !isLocalOrOllama);
+  applyAIEngineFieldVisibility(rows, engine);
   setNewGroupOptionsForEngine(dialog, engine);
-  for (const prefName of DROPDOWN_PREFS) syncCustomDropdown(dialog, prefName);
+
+  const progressColorRow = findPrefRow(dialog, CONFIG.PROGRESS_COLOR_PREF);
+  progressColorRow?.classList?.add(PREF_HIDDEN_CLASS);
+  const progressStyleRow = findPrefRow(dialog, CONFIG.PROGRESS_STYLE_PREF);
+  const progressSwatch = progressStyleRow?.querySelector?.(".zao-progress-color-swatch");
+  progressSwatch?.classList?.toggle(PREF_HIDDEN_CLASS, !isProgressColorVisible(getProgressStyle()));
+  syncProgressColorControl(dialog);
+
+  for (const prefName of DROPDOWN_PREFS) {
+    syncCustomDropdown(dialog, prefName, engine);
+  }
   alignSettingRows(dialog);
 };
 
@@ -786,34 +840,45 @@ const maybeShowLocalWarning = () => {
   });
 };
 
-// Re-run the show/hide pass whenever the engine pref flips. One observer per
-// preferences-window context, torn down with the rest on window unload.
+// Re-run conditional row sync whenever the AI engine or progress appearance
+// prefs change. AI warning modals stay gated strictly on `AI_ENGINE_PREF` so
+// progress style or color updates never trigger them.
+const OBSERVED_PREFS = [
+  CONFIG.AI_ENGINE_PREF,
+  CONFIG.PROGRESS_STYLE_PREF,
+  CONFIG.PROGRESS_COLOR_PREF,
+];
 let enginePrefObserver = null;
 const setupEnginePrefObserver = () => {
   if (enginePrefObserver) return;
   enginePrefObserver = {
     observe(_subject, topic, data) {
-      if (topic !== "nsPref:changed") return;
-      if (data !== CONFIG.AI_ENGINE_PREF) return;
-      const engine = getAIEngine();
-      for (const d of document.querySelectorAll(".sineItemPreferenceDialog")) {
+      if (topic !== PREF_CHANGED_TOPIC || !OBSERVED_PREFS.includes(data)) return;
+      for (const d of document.querySelectorAll(DIALOG_SELECTOR)) {
         if (isOurDialog(d)) {
           updateConditionalFields(d);
-          // First-time engine warning. Each engine has its own one-shot
-          // acknowledgement pref; neither modal re-fires once acknowledged.
-          if (engine === "ollama") maybeShowOllamaWarning();
-          else if (engine === "local") maybeShowLocalWarning();
+          if (data === CONFIG.AI_ENGINE_PREF) {
+            const engine = getAIEngine();
+            // First-time engine warning. Each engine has its own one-shot
+            // acknowledgement pref; neither modal re-fires once acknowledged.
+            if (engine === "ollama") maybeShowOllamaWarning();
+            else if (engine === "local") maybeShowLocalWarning();
+          }
           break;
         }
       }
     },
   };
-  Services.prefs.addObserver(CONFIG.AI_ENGINE_PREF, enginePrefObserver);
+  for (const prefName of OBSERVED_PREFS) {
+    Services.prefs.addObserver(prefName, enginePrefObserver);
+  }
 };
 
 const teardownEnginePrefObserver = () => {
   if (!enginePrefObserver) return;
-  try { Services.prefs.removeObserver(CONFIG.AI_ENGINE_PREF, enginePrefObserver); } catch {}
+  for (const prefName of OBSERVED_PREFS) {
+    try { Services.prefs.removeObserver(prefName, enginePrefObserver); } catch {}
+  }
   enginePrefObserver = null;
 };
 
@@ -913,9 +978,9 @@ const performInject = (dialog) => {
   injectSectionDescriptions(dialog);
   injectSupportButton(dialog);
   installCustomDropdowns(dialog);
+  installProgressColorControl(dialog);
   setupEnginePrefObserver();
   updateConditionalFields(dialog);
-  setupAIEngineChangeFallback(dialog);
   console.log(`${LOG} injected rules + skip + backup sections into Sine settings dialog`);
 };
 
@@ -991,8 +1056,8 @@ export const setupSettingsObserver = () => {
   const scanForOurDialog = (root) => {
     if (!root || root.nodeType !== 1) return;
     const dialogs = [];
-    if (root.matches?.(".sineItemPreferenceDialog")) dialogs.push(root);
-    root.querySelectorAll?.(".sineItemPreferenceDialog").forEach((d) => dialogs.push(d));
+    if (root.matches?.(DIALOG_SELECTOR)) dialogs.push(root);
+    root.querySelectorAll?.(DIALOG_SELECTOR).forEach((d) => dialogs.push(d));
     for (const d of dialogs) {
       if (isOurDialog(d)) onOurDialogFound(d);
     }
@@ -1006,7 +1071,7 @@ export const setupSettingsObserver = () => {
       // Also: a child separator-label may be added LATER to an existing dialog
       // (Sine's loadPrefs is async). Re-check the dialog the mutation happened in.
       if (m.target?.closest) {
-        const dialog = m.target.closest(".sineItemPreferenceDialog");
+        const dialog = m.target.closest(DIALOG_SELECTOR);
         if (dialog && isOurDialog(dialog)) onOurDialogFound(dialog);
       }
     }
@@ -1014,7 +1079,7 @@ export const setupSettingsObserver = () => {
   settingsObserver.observe(document.body, { childList: true, subtree: true });
 
   // Catch any dialog already in the DOM at init time.
-  document.querySelectorAll(".sineItemPreferenceDialog").forEach((d) => {
+  document.querySelectorAll(DIALOG_SELECTOR).forEach((d) => {
     if (isOurDialog(d)) onOurDialogFound(d);
   });
   console.log(`${LOG} settings observer installed`);

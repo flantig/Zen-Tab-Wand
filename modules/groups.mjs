@@ -14,57 +14,154 @@ import {
   isValidHex,
 } from "./config.mjs";
 import { findCustomIcon, readCustomIconsPref } from "./custom-icons.mjs";
-import { getGradientStyle, getMatchMode, isMinimalStyle } from "./rules.mjs";
-import { getHostname, getTabTitle, getTabUrl } from "./tabs.mjs";
+import {
+  getGradientStyle,
+  getMatchMode,
+  isMinimalStyle,
+  readCollapsedGroupsPref,
+  writeCollapsedGroupsPref,
+} from "./rules.mjs";
+import {
+  ARIA_HIDDEN_ATTR,
+  COLLAPSED_ATTR,
+  EMPTY_TAB_ATTR,
+  SPLIT_VIEW_SELECTOR,
+  TAB_GROUP_TAG,
+  getHostname,
+  getTabTitle,
+  getTabUrl,
+  isEligibleTabElement,
+  isInsideSplitView,
+} from "./tabs.mjs";
 import { partitionGroupsForRules, sortTabsForRule } from "./ordering.mjs";
 
 const escapeAttrValue = (value) =>
   String(value).replace(/\\/g, "\\\\").replace(/"/g, '\\"');
 
-const isMovableGroupTab = (el, workspaceId) =>
-  Boolean(
-    el?.isConnected &&
-    el.tagName?.toLowerCase() === "tab" &&
-    el.getAttribute("zen-workspace-id") === workspaceId &&
-    !el.pinned &&
-    !el.hasAttribute("zen-empty-tab") &&
-    !el.hasAttribute("zen-glance-tab") &&
-    !el.hasAttribute("zen-essential")
+const isMovableGroupTab = (el, workspaceId, opts) =>
+  isEligibleTabElement(el, workspaceId, opts);
+
+/**
+ * Return true when `el` is a Zen or Firefox split-view wrapper container.
+ * Distinguishes split-view `<tab-group split-view-group>` nodes from folder groups.
+ */
+export const isSplitViewContainer = (el) => {
+  const tag = el?.tagName?.toLowerCase();
+  return (
+    tag === "tab-split-view-wrapper" ||
+    (tag === TAB_GROUP_TAG && Boolean(el.hasAttribute?.("split-view-group")))
   );
+};
+
+const isFolderGroup = (el) =>
+  el?.tagName?.toLowerCase() === TAB_GROUP_TAG &&
+  !el.hasAttribute?.("split-view-group");
+
+/**
+ * Return the element holding a folder group's member tabs and nested split
+ * views, preferring Zen's `.tab-group-container` wrapper over flat fallback markup.
+ */
+export const getGroupBodyContainer = (groupEl) =>
+  groupEl.groupContainer ||
+  groupEl.querySelector?.(":scope > .tab-group-container") ||
+  groupEl;
+
+const isGroupOrSplitContainer = (el) =>
+  isFolderGroup(el) || isSplitViewContainer(el);
+
+/**
+ * Resolve the `<zen-workspace>` element for `workspaceId`.
+ * Uses `gZenWorkspaces.workspaceElement(id)` with `document.getElementById(id)`
+ * fallback when `workspaceId` is non-empty, and falls back to
+ * `activeWorkspaceElement` only when `workspaceId` is omitted.
+ */
+export const getWorkspaceElement = (workspaceId) => {
+  const ws = globalThis.window?.gZenWorkspaces;
+  if (workspaceId) {
+    try {
+      const el = ws?.workspaceElement?.(workspaceId);
+      if (el) return el;
+    } catch {}
+    const byId = globalThis.document?.getElementById?.(workspaceId);
+    if (byId) return byId;
+    return null;
+  }
+  return ws?.activeWorkspaceElement || null;
+};
+
+/**
+ * Resolve the `tabsContainer` element for `workspaceId` via `getWorkspaceElement`.
+ * Returns `null` when an explicit `workspaceId` cannot be resolved so callers
+ * never mutate a different workspace's container by mistake.
+ */
+export const getWorkspaceTabsContainer = (workspaceId) =>
+  getWorkspaceElement(workspaceId)?.tabsContainer || null;
+
+/**
+ * Return direct folder `<tab-group>` children of `workspaceId`'s `tabsContainer`.
+ * Excludes split-view groups and avoids cross-workspace `:has()` queries.
+ */
+export const getWorkspaceFolderGroups = (workspaceId) => {
+  const tabsContainer = getWorkspaceTabsContainer(workspaceId);
+  if (!tabsContainer) return [];
+  const groups = [];
+  for (const child of Array.from(tabsContainer.children || [])) {
+    if (child?.isConnected && isFolderGroup(child)) {
+      groups.push(child);
+    }
+  }
+  return groups;
+};
+
+/**
+ * Collect movable items inside a folder `<tab-group>` belonging to `workspaceId`.
+ * Nested split-view containers are returned once as whole units rather than as
+ * individual inner tabs so dissolve/consolidate passes never break split views.
+ */
+export const collectGroupMoveUnits = (groupEl, workspaceId) => {
+  if (!groupEl || !workspaceId) return [];
+  const units = [];
+  const seen = new Set();
+  for (const tab of Array.from(groupEl.querySelectorAll?.("tab") || [])) {
+    if (!isEligibleTabElement(tab, workspaceId, { allowSplitView: true })) continue;
+    const splitEl = tab.closest?.(SPLIT_VIEW_SELECTOR);
+    if (splitEl && splitEl !== groupEl && groupEl.contains?.(splitEl)) {
+      if (!seen.has(splitEl)) {
+        seen.add(splitEl);
+        units.push(splitEl);
+      }
+      continue;
+    }
+    if (!seen.has(tab)) {
+      seen.add(tab);
+      units.push(tab);
+    }
+  }
+  return units;
+};
 
 // Top-level ungrouped split view in Zen (<tab-group split-view-group="true">)
 // or Firefox (<tab-split-view-wrapper>): visually an ungrouped tab pair, not a
 // named group folder, so it stays at the top alongside ungrouped <tab>s.
 const isUngroupedSplitView = (el, workspaceId, escapedWs) => {
   if (!el?.isConnected || el.pinned) return false;
-  const tag = el.tagName?.toLowerCase();
-  if (tag !== "tab-split-view-wrapper" && !(tag === "tab-group" && el.hasAttribute("split-view-group"))) {
-    return false;
-  }
+  if (!isSplitViewContainer(el)) return false;
   return Array.from(el.querySelectorAll(`tab[zen-workspace-id="${escapedWs}"]`)).some((t) =>
-    isMovableGroupTab(t, workspaceId)
+    isMovableGroupTab(t, workspaceId, { allowSplitView: true })
   );
 };
 
-// Find an existing tab-group with the given label in the given workspace.
-// Tries direct attribute match first (which doesn't always work because Zen doesn't
-// reliably set zen-workspace-id on the tab-group itself), then falls back to label-only
-// + verifying a child tab is in the workspace.
+/**
+ * Find an existing folder `<tab-group>` with `label === name` strictly inside
+ * `workspaceId`'s `tabsContainer`. Avoids cross-workspace label collisions and
+ * never matches split-view groups.
+ */
 export const findExistingGroup = (name, workspaceId) => {
   if (!name || !workspaceId) return null;
-  const escapedName = escapeAttrValue(name);
-  const escapedWs = escapeAttrValue(workspaceId);
   try {
-    const direct = document.querySelector(
-      `${FOLDER_GROUP_SELECTOR}[label="${escapedName}"][zen-workspace-id="${escapedWs}"]`
-    );
-    if (direct?.isConnected) return direct;
-
-    const candidates = document.querySelectorAll(`${FOLDER_GROUP_SELECTOR}[label="${escapedName}"]`);
-    for (const candidate of candidates) {
-      if (!candidate.isConnected) continue;
-      if (candidate.querySelector(`tab[zen-workspace-id="${escapedWs}"]`)) {
-        return candidate;
+    for (const groupEl of getWorkspaceFolderGroups(workspaceId)) {
+      if (groupEl.getAttribute("label") === name) {
+        return groupEl;
       }
     }
     return null;
@@ -73,6 +170,8 @@ export const findExistingGroup = (name, workspaceId) => {
     return null;
   }
 };
+
+export { findExistingGroup as findGroupByLabel };
 
 // Zen toggles the `collapsed` attribute as an HTML boolean: present (with
 // empty-string value) = collapsed, absent = expanded. The previous check
@@ -92,8 +191,8 @@ export const expandIfCollapsed = (groupEl) => {
     try { groupEl.removeAttribute("collapsed"); } catch {}
     // Property setter wasn't available; manually clear aria-hidden so the
     // newly-visible tabs don't stay invisibly hidden by our CSS rule.
-    for (const tab of groupEl.querySelectorAll("tab[aria-hidden]")) {
-      try { tab.removeAttribute("aria-hidden"); } catch {}
+    for (const tab of groupEl.querySelectorAll(`tab[${ARIA_HIDDEN_ATTR}]`)) {
+      try { tab.removeAttribute(ARIA_HIDDEN_ATTR); } catch {}
     }
   }
   const labelEl = groupEl.querySelector(".tab-group-label");
@@ -113,10 +212,67 @@ export const collapseGroup = (groupEl) => {
     // Fallback aria-hidden if property setter wasn't available
     for (const tab of groupEl.querySelectorAll("tab")) {
       if (!tab.hasAttribute("selected")) {
-        try { tab.setAttribute("aria-hidden", "true"); } catch {}
+        try { tab.setAttribute(ARIA_HIDDEN_ATTR, "true"); } catch {}
       }
     }
   }
+};
+
+/**
+ * Native CSS custom properties written onto `<tab-group>` by Zen 1.27b's
+ * `MozTabbrowserTabGroup.color` setter. Shared so clearing never relies on
+ * `groupEl.color = ""` (which writes invalid `var(--tab-group-)` values).
+ */
+export const NATIVE_TAB_GROUP_COLOR_PROPS = Object.freeze([
+  "--tab-group-color",
+  "--tab-group-color-invert",
+  "--tab-group-color-pale",
+  "--tab-group-background-color",
+  "--tab-group-text-color",
+  "--tab-group-text-color-invert",
+  "--tab-group-background-color-hover",
+]);
+
+/**
+ * Custom CSS property and class names shared by appearance syncing and Undo
+ * snapshotting so neither module drifts or repeats raw strings.
+ */
+export const GROUP_STYLE_PROPS = Object.freeze({
+  color: "--tab-group-color",
+  gradient: "--zao-tab-group-gradient",
+  icon: "--zao-tab-group-icon",
+  iconUrl: "--zao-tab-group-icon-url",
+});
+
+export const GROUP_STYLE_CLASSES = Object.freeze({
+  hasGradient: "zao-has-gradient",
+  hasIcon: "zao-has-icon",
+  hasCustomIcon: "zao-has-custom-icon",
+  minimal: "zao-minimal",
+});
+
+const removeNativeColorProps = (groupEl) => {
+  for (const prop of NATIVE_TAB_GROUP_COLOR_PROPS) {
+    groupEl.style.removeProperty(prop);
+  }
+  groupEl.style.removeProperty("--tab-group-line-color");
+};
+
+/**
+ * Sync a folder group's current `collapsed` attribute into
+ * `CONFIG.COLLAPSED_GROUPS_PREF` when the stored set disagrees.
+ * Skips unnamed groups and avoids unnecessary pref writes on no-ops.
+ */
+export const persistGroupCollapsedState = (groupEl) => {
+  const label = groupEl?.getAttribute?.("label");
+  if (!label) return;
+  const isCollapsed = Boolean(groupEl.hasAttribute?.(COLLAPSED_ATTR));
+  const set = readCollapsedGroupsPref();
+  const had = set.has(label);
+  if (isCollapsed && !had) set.add(label);
+  else if (!isCollapsed && had) set.delete(label);
+  else return;
+  writeCollapsedGroupsPref(set);
 };
 
 // Apply a color to a Zen tab-group. Two paths:
@@ -129,10 +285,7 @@ export const applyGroupColor = (groupEl, color) => {
 
   if (isZenColorName(color)) {
     try {
-      groupEl.style.removeProperty("--tab-group-color");
-      groupEl.style.removeProperty("--tab-group-color-invert");
-      groupEl.style.removeProperty("--tab-group-color-pale");
-      groupEl.style.removeProperty("--tab-group-line-color");
+      removeNativeColorProps(groupEl);
       groupEl.color = color;
       console.debug(`${LOG} colored "${groupEl.getAttribute("label")}" → ${color} (named)`);
     } catch (e) {
@@ -168,33 +321,33 @@ const gradientFor = (color1, color2) =>
 const applyGroupIcon = (groupEl, icon, customIcons = readCustomIconsPref()) => {
   const value = typeof icon === "string" ? icon.trim() : "";
   if (!value) {
-    groupEl.style.removeProperty("--zao-tab-group-icon");
-    groupEl.style.removeProperty("--zao-tab-group-icon-url");
-    groupEl.classList.remove("zao-has-icon");
-    groupEl.classList.remove("zao-has-custom-icon");
+    groupEl.style.removeProperty(GROUP_STYLE_PROPS.icon);
+    groupEl.style.removeProperty(GROUP_STYLE_PROPS.iconUrl);
+    groupEl.classList.remove(GROUP_STYLE_CLASSES.hasIcon);
+    groupEl.classList.remove(GROUP_STYLE_CLASSES.hasCustomIcon);
     return;
   }
 
   const custom = findCustomIcon(value, customIcons);
   if (value.startsWith("custom:") && !custom) {
-    groupEl.style.removeProperty("--zao-tab-group-icon");
-    groupEl.style.removeProperty("--zao-tab-group-icon-url");
-    groupEl.classList.remove("zao-has-icon");
-    groupEl.classList.remove("zao-has-custom-icon");
+    groupEl.style.removeProperty(GROUP_STYLE_PROPS.icon);
+    groupEl.style.removeProperty(GROUP_STYLE_PROPS.iconUrl);
+    groupEl.classList.remove(GROUP_STYLE_CLASSES.hasIcon);
+    groupEl.classList.remove(GROUP_STYLE_CLASSES.hasCustomIcon);
     return;
   }
 
-  groupEl.classList.add("zao-has-icon");
+  groupEl.classList.add(GROUP_STYLE_CLASSES.hasIcon);
   if (custom) {
-    groupEl.style.removeProperty("--zao-tab-group-icon");
-    groupEl.style.setProperty("--zao-tab-group-icon-url", `url("${custom.dataUrl.replace(/"/g, '\\"')}")`);
-    groupEl.classList.add("zao-has-custom-icon");
+    groupEl.style.removeProperty(GROUP_STYLE_PROPS.icon);
+    groupEl.style.setProperty(GROUP_STYLE_PROPS.iconUrl, `url("${custom.dataUrl.replace(/"/g, '\\"')}")`);
+    groupEl.classList.add(GROUP_STYLE_CLASSES.hasCustomIcon);
     return;
   }
 
-  groupEl.style.setProperty("--zao-tab-group-icon", JSON.stringify(value));
-  groupEl.style.removeProperty("--zao-tab-group-icon-url");
-  groupEl.classList.remove("zao-has-custom-icon");
+  groupEl.style.setProperty(GROUP_STYLE_PROPS.icon, JSON.stringify(value));
+  groupEl.style.removeProperty(GROUP_STYLE_PROPS.iconUrl);
+  groupEl.classList.remove(GROUP_STYLE_CLASSES.hasCustomIcon);
 };
 
 export const applyGroupAppearance = (groupEl, rule) => {
@@ -208,11 +361,11 @@ export const applyGroupAppearance = (groupEl, rule) => {
     const color1 = cssColorFor(rule.color);
     const color2 = cssColorFor(rule.color2);
     if (color1 && color2) {
-      groupEl.style.setProperty("--zao-tab-group-gradient", gradientFor(color1, color2));
-      groupEl.classList.add("zao-has-gradient");
+      groupEl.style.setProperty(GROUP_STYLE_PROPS.gradient, gradientFor(color1, color2));
+      groupEl.classList.add(GROUP_STYLE_CLASSES.hasGradient);
     } else {
-      groupEl.style.removeProperty("--zao-tab-group-gradient");
-      groupEl.classList.remove("zao-has-gradient");
+      groupEl.style.removeProperty(GROUP_STYLE_PROPS.gradient);
+      groupEl.classList.remove(GROUP_STYLE_CLASSES.hasGradient);
     }
 
     applyGroupIcon(groupEl, rule.icon, customIcons);
@@ -221,21 +374,19 @@ export const applyGroupAppearance = (groupEl, rule) => {
   }
 };
 
-// Strip our custom color overrides (used when minimal style is on, or when a rule's
-// color is cleared).
+// Strip custom and native color overrides without assigning `groupEl.color = ""`
+// (which writes invalid `var(--tab-group-)` inline styles in Zen 1.27b).
 export const clearGroupColor = (groupEl) => {
   if (!groupEl?.isConnected) return;
   try {
-    groupEl.style.removeProperty("--tab-group-color");
-    groupEl.style.removeProperty("--tab-group-color-invert");
-    groupEl.style.removeProperty("--tab-group-color-pale");
-    groupEl.style.removeProperty("--tab-group-line-color");
-    groupEl.style.removeProperty("--zao-tab-group-gradient");
-    groupEl.classList.remove("zao-has-gradient");
-    groupEl.style.removeProperty("--zao-tab-group-icon");
-    groupEl.style.removeProperty("--zao-tab-group-icon-url");
-    groupEl.classList.remove("zao-has-icon");
-    groupEl.classList.remove("zao-has-custom-icon");
+    groupEl.removeAttribute?.("color");
+    removeNativeColorProps(groupEl);
+    groupEl.style.removeProperty(GROUP_STYLE_PROPS.gradient);
+    groupEl.classList.remove(GROUP_STYLE_CLASSES.hasGradient);
+    groupEl.style.removeProperty(GROUP_STYLE_PROPS.icon);
+    groupEl.style.removeProperty(GROUP_STYLE_PROPS.iconUrl);
+    groupEl.classList.remove(GROUP_STYLE_CLASSES.hasIcon);
+    groupEl.classList.remove(GROUP_STYLE_CLASSES.hasCustomIcon);
   } catch (e) {
     console.error(`${LOG} clearGroupColor failed:`, e);
   }
@@ -258,20 +409,19 @@ export const syncAllGroupColors = (workspaceId, rules, root = document) => {
   const ruleNames = new Set(rules.map((r) => r.name));
 
   let touched = 0;
-  const selector = workspaceId
-    ? `${FOLDER_GROUP_SELECTOR}:has(tab[zen-workspace-id="${escapeAttrValue(workspaceId)}"])`
-    : FOLDER_GROUP_SELECTOR;
-  const groups = root.querySelectorAll(selector);
+  const groups = workspaceId
+    ? getWorkspaceFolderGroups(workspaceId)
+    : root.querySelectorAll(FOLDER_GROUP_SELECTOR);
   for (const groupEl of groups) {
     const label = groupEl.getAttribute("label");
     if (!label || !ruleNames.has(label)) continue;
 
     if (minimal) {
-      groupEl.classList.add("zao-minimal");
+      groupEl.classList.add(GROUP_STYLE_CLASSES.minimal);
       clearGroupColor(groupEl);
       applyGroupIcon(groupEl, ruleByName.get(label)?.icon, customIcons);
     } else {
-      groupEl.classList.remove("zao-minimal");
+      groupEl.classList.remove(GROUP_STYLE_CLASSES.minimal);
       if (ruleByName.has(label)) applyGroupAppearance(groupEl, ruleByName.get(label));
       else clearGroupColor(groupEl);
     }
@@ -280,18 +430,45 @@ export const syncAllGroupColors = (workspaceId, rules, root = document) => {
   return touched;
 };
 
-// Eject specific tabs out of whatever group they're in and park them at the top
-// of the workspace's tab list. Used for skip-domain matches before Pass 1, so
-// those tabs become ungrouped and stay ungrouped for the rest of the pipeline.
-// Returns the number of tabs moved.
+/**
+ * Clear stale `aria-hidden` attributes on tabs nested inside a split-view container
+ * after moving that container out of a collapsed folder group.
+ * Zen's observer skips nested split-view tabs during reparenting.
+ */
+export const clearHiddenAttrsOnSplitTabs = (splitEl) => {
+  for (const tab of splitEl.querySelectorAll?.(`tab[${ARIA_HIDDEN_ATTR}]`) || []) {
+    try { tab.removeAttribute(ARIA_HIDDEN_ATTR); } catch {}
+  }
+};
+
+/**
+ * Resync Zen's empty-tab sentinel and Firefox's cached tab indices after raw
+ * DOM moves so `gBrowser.handleTabMove` snapshots accurate previous indices and
+ * first-attempt tab drags stay reliable.
+ */
+export const settleTabList = (stage = "tab-list settle") => {
+  try {
+    window.gZenWorkspaces?.makeSureEmptyTabIsFirst?.();
+    window.gBrowser?.tabContainer?._invalidateCachedTabs?.();
+    window.gZenWorkspaces?.updateTabsContainers?.();
+    void window.gBrowser?.tabs?.length;
+  } catch (e) {
+    console.warn(`${LOG} ${stage} failed (non-fatal):`, e);
+  }
+};
+
+// Eject specific tabs or split-view containers out of whatever folder group
+// they're in and park them at the top of `workspaceId`'s tab list. Individual
+// tabs nested inside a split view are skipped so split views never get broken.
+// Returns the number of items moved.
 export const moveTabsToTop = (tabs, workspaceId) => {
   if (!workspaceId || !tabs?.length) {
-    console.log(`${LOG} moveTabsToTop: short-circuit — workspaceId=${workspaceId}, tabs=${tabs?.length}`);
+    console.log(`${LOG} moveTabsToTop: short-circuit - workspaceId=${workspaceId}, tabs=${tabs?.length}`);
     return 0;
   }
-  const tabsContainer = window.gZenWorkspaces?.activeWorkspaceElement?.tabsContainer;
+  const tabsContainer = getWorkspaceTabsContainer(workspaceId);
   if (!tabsContainer) {
-    console.log(`${LOG} moveTabsToTop: tabsContainer not found on activeWorkspaceElement`);
+    console.log(`${LOG} moveTabsToTop: tabsContainer not found for workspace ${workspaceId}`);
     return 0;
   }
   // gBrowser.ungroupTab is Firefox's "remove tab from group" API. Without it,
@@ -301,19 +478,24 @@ export const moveTabsToTop = (tabs, workspaceId) => {
   const ungroupApi = typeof gBrowser?.ungroupTab === "function" ? gBrowser.ungroupTab.bind(gBrowser) : null;
   const topAnchor = tabsContainer.firstChild;
   let moved = 0;
-  for (const tab of tabs) {
-    if (!tab?.isConnected) continue;
+  for (const item of tabs) {
+    if (!item?.isConnected) continue;
+    const isSplit = isSplitViewContainer(item);
+    if (!isSplit && isInsideSplitView(item)) continue;
     try {
-      if (ungroupApi && closestFolderGroup(tab)) {
-        try { ungroupApi(tab); } catch (e) {
+      const anchor = topAnchor && topAnchor.parentNode === tabsContainer ? topAnchor : tabsContainer.firstChild;
+      if (isSplit) {
+        performTabTreeMove(item, () => tabsContainer.insertBefore(item, anchor));
+        clearHiddenAttrsOnSplitTabs(item);
+        moved++;
+        continue;
+      }
+      if (ungroupApi && closestFolderGroup(item)) {
+        try { ungroupApi(item); } catch (e) {
           console.warn(`${LOG} moveTabsToTop: ungroupTab failed for tab, continuing with DOM move:`, e);
         }
       }
-      if (topAnchor && topAnchor.isConnected) {
-        tabsContainer.insertBefore(tab, topAnchor);
-      } else {
-        tabsContainer.insertBefore(tab, tabsContainer.firstChild);
-      }
+      tabsContainer.insertBefore(item, anchor);
       moved++;
     } catch (e) {
       console.error(`${LOG} moveTabsToTop: failed:`, e);
@@ -326,7 +508,7 @@ export const moveTabsToTop = (tabs, workspaceId) => {
 // workspace's tab list (preserving relative DOM order).
 export const moveUngroupedToTop = (workspaceId) => {
   if (!workspaceId) return 0;
-  const tabsContainer = window.gZenWorkspaces?.activeWorkspaceElement?.tabsContainer;
+  const tabsContainer = getWorkspaceTabsContainer(workspaceId);
   if (!tabsContainer) return 0;
 
   const escapedWs = escapeAttrValue(workspaceId);
@@ -340,7 +522,7 @@ export const moveUngroupedToTop = (workspaceId) => {
 
   // Keep Zen's leading zen-empty-tab sentinel at index 0 and skip items that
   // are already in position so no-op clicks report 0 moves.
-  let cursor = tabsContainer.firstChild?.hasAttribute?.("zen-empty-tab")
+  let cursor = tabsContainer.firstChild?.hasAttribute?.(EMPTY_TAB_ATTR)
     ? tabsContainer.firstChild
     : null;
   let moved = 0;
@@ -361,120 +543,107 @@ export const moveUngroupedToTop = (workspaceId) => {
 };
 
 /**
- * Move every tab out of any tab-group whose label isn't in the current rule set
- * to the top of the workspace's tab list, then remove the now-empty group.
- * Runs BEFORE Pass 1 so Pass 1 sees clean state and can regroup the freed tabs.
+ * Move every tab (or nested split-view unit) out of any folder tab-group in
+ * `workspaceId` whose label isn't in the current rule set to the top of the
+ * workspace's tab list, then remove the now-empty group.
  *
  * @returns {{ dissolved, ungrouped }} where:
- *   dissolved — number of stale groups whose <tab-group> element was removed
- *   ungrouped — number of tabs that were moved out of stale groups (NOT a count of
- *               previously-ungrouped tabs in the workspace)
+ *   dissolved - number of stale groups whose <tab-group> element was removed
+ *   ungrouped - number of units (tabs or split-view containers) moved out
  */
 export const dissolveStaleGroups = (workspaceId, rules) => {
   if (!workspaceId) return { dissolved: 0, ungrouped: 0 };
 
   const ruleNames = new Set(rules.map((r) => r.name));
-  const tabsContainer = window.gZenWorkspaces?.activeWorkspaceElement?.tabsContainer;
+  const tabsContainer = getWorkspaceTabsContainer(workspaceId);
   if (!tabsContainer) {
     console.warn(`${LOG} dissolveStaleGroups: workspace tabsContainer not found`);
     return { dissolved: 0, ungrouped: 0 };
   }
 
-  const escapedWs = escapeAttrValue(workspaceId);
-  const groups = document.querySelectorAll(
-    `${FOLDER_GROUP_SELECTOR}:has(tab[zen-workspace-id="${escapedWs}"])`
-  );
-
+  const groups = getWorkspaceFolderGroups(workspaceId);
   let dissolved = 0;
   let ungrouped = 0;
-  // Snapshot of the workspace's first child BEFORE we start moving tabs in.
-  // Inserting before this same anchor on every iteration places the freed tabs
-  // at the top of the list in the order we discovered them.
-  const topAnchor = tabsContainer.firstChild;
 
   for (const groupEl of groups) {
     if (!groupEl.isConnected) continue;
     const label = groupEl.getAttribute("label");
     if (isUnsetLabel(label) || ruleNames.has(label)) continue;
 
-    const tabsInGroup = Array.from(
-      groupEl.querySelectorAll(`tab[zen-workspace-id="${escapedWs}"]`)
-    );
-
-    // Tell Zen the tabs are leaving their group via the real API before
-    // DOM-reparenting, so Zen's tab-group bookkeeping stays in sync.
-    const ungroupApi = typeof gBrowser?.ungroupTab === "function" ? gBrowser.ungroupTab.bind(gBrowser) : null;
-    for (const tab of tabsInGroup) {
-      if (!tab.isConnected) continue;
-      try {
-        if (ungroupApi) {
-          try { ungroupApi(tab); } catch (e) {
-            console.warn(`${LOG} dissolveStaleGroups: ungroupTab failed, continuing with DOM move:`, e);
-          }
-        }
-        if (topAnchor && topAnchor.isConnected) {
-          tabsContainer.insertBefore(tab, topAnchor);
-        } else {
-          tabsContainer.insertBefore(tab, tabsContainer.firstChild);
-        }
-        ungrouped++;
-      } catch (e) {
-        console.error(`${LOG} error ungrouping tab from stale group "${label}":`, e);
-      }
-    }
+    const units = collectGroupMoveUnits(groupEl, workspaceId);
+    const wasCollapsed = units.length > 0 && expandIfCollapsed(groupEl);
+    ungrouped += moveTabsToTop(units, workspaceId);
 
     if (groupEl.isConnected && !groupEl.querySelector("tab")) {
       try {
         groupEl.remove();
         dissolved++;
-        console.log(`${LOG} dissolved stale group "${label}" (${tabsInGroup.length} tab(s) → top of list)`);
+        console.log(`${LOG} dissolved stale group "${label}" (${units.length} item(s) -> top of list)`);
       } catch (e) {
         console.error(`${LOG} error removing stale group "${label}":`, e);
       }
+    } else if (wasCollapsed && groupEl.isConnected) {
+      collapseGroup(groupEl);
     }
   }
 
   return { dissolved, ungrouped };
 };
 
+const unwrapToDirectChild = (container, node) => {
+  let cur = node;
+  while (cur && cur.parentNode && cur.parentNode !== container) {
+    cur = cur.parentNode;
+  }
+  return cur && cur.parentNode === container ? cur : null;
+};
+
 /**
- * Remove any tab-group element with zero tabs. Useful after operations that
- * yank tabs out of their groups (Phase 4c "Fresh Rebuild" Arc-Tidy mode
- * is the main caller) — Zen sometimes auto-collapses empties but not always,
- * so this is a defensive cleanup.
+ * Find a DOM-safe `insertBefore` direct child of `workspaceId`'s `tabsContainer`
+ * for `gBrowser.addTabGroup`.
  *
- * NOTE: this walks ALL tab-groups in the DOM, not just one workspace — empty
- * groups in other workspaces are equally invalid. workspaceId parameter is
- * accepted only for log consistency with the other dissolve helpers.
- *
- * @returns number — count of group elements removed.
- */
-/**
- * Find a DOM-safe `insertBefore` anchor for gBrowser.addTabGroup.
- *
- * Bug context: passing any element that's INSIDE a <tab-group> as
- * `insertBefore` causes Zen to nest the new group inside the existing one
- * (the "subgroups" bug). Even passing the tab-group ELEMENT itself does this
- * — Zen treats `insertBefore: aTabGroup` as "create me INSIDE that group."
- *
- * Workaround: always anchor at the workspace's tabsContainer.firstChild,
- * which is guaranteed to be at workspace top-level (sibling of all groups,
- * not inside any). New groups thus appear at the top of the workspace —
- * an acceptable tradeoff vs the alternative of broken nested groups.
- *
- * The `tab` parameter is ignored in the current implementation but retained
- * for API compatibility with callers that pass `tabs[0]` for documentation.
+ * Zen 1.27b calls `insertBefore.before(group)` unconditionally (throwing
+ * TypeError on `null`) and does not unwrap `insertBefore` if it lives inside a
+ * group or split view. Unwraps an optional `candidate`, prefers a non-group
+ * direct child (such as `zen-empty-tab`, an ungrouped tab, or periphery), and
+ * returns `null` only when `tabsContainer` is missing or completely empty.
  *
  * @returns {Element|null}
  */
-export const findSafeInsertAnchor = () => {
-  const tabsContainer = window.gZenWorkspaces?.activeWorkspaceElement?.tabsContainer;
-  return tabsContainer?.firstChild || null;
+export const findSafeInsertAnchor = (workspaceId, candidate = null) => {
+  const tabsContainer = getWorkspaceTabsContainer(workspaceId);
+  if (!tabsContainer) return null;
+
+  if (candidate) {
+    const unwrapped = unwrapToDirectChild(tabsContainer, candidate);
+    if (unwrapped && !isGroupOrSplitContainer(unwrapped)) return unwrapped;
+  }
+
+  const children = Array.from(tabsContainer.children || []);
+  const topNonGroup = children.find((el) => !isGroupOrSplitContainer(el));
+  if (topNonGroup) return topNonGroup;
+
+  return (
+    tabsContainer.firstChild ||
+    tabsContainer.lastChild ||
+    tabsContainer.querySelector?.("#tabbrowser-arrowscrollbox-periphery") ||
+    null
+  );
 };
 
-export const dissolveEmptyGroups = () => {
+/**
+ * Remove empty folder `<tab-group>` elements. When `workspaceId` is provided,
+ * walks only direct folder children of that workspace's `tabsContainer`; never
+ * removes split-view containers.
+ *
+ * @returns {number} count of group elements removed.
+ */
+export const dissolveEmptyGroups = (workspaceId) => {
+  const groups = workspaceId
+    ? getWorkspaceFolderGroups(workspaceId)
+    : Array.from(document.querySelectorAll(FOLDER_GROUP_SELECTOR));
   let removed = 0;
-  for (const groupEl of document.querySelectorAll("tab-group")) {
+  for (const groupEl of groups) {
     if (!groupEl.isConnected) continue;
     if (groupEl.querySelector("tab")) continue;
     const label = groupEl.getAttribute("label") || "(unnamed)";
@@ -490,22 +659,17 @@ export const dissolveEmptyGroups = () => {
 };
 
 /**
- * Merge tab-groups in the current workspace that share a label.
- * First DOM-order occurrence is the "canonical" winner; tabs from later duplicates
- * move into it, then the empty duplicate is removed.
+ * Merge folder tab-groups in `workspaceId` that share a label.
+ * First DOM-order occurrence is the canonical winner; tabs and nested
+ * split-view containers from later duplicates move into it (split views move
+ * intact as whole units), then empty duplicates are removed.
  *
- * @returns {{ mergedLabels, tabsMoved }} where:
- *   mergedLabels — number of labels that had duplicates (count of dedupe operations)
- *   tabsMoved    — total tabs migrated from duplicates into their canonical group
+ * @returns {{ mergedLabels, tabsMoved }}
  */
 export const consolidateDuplicateGroups = (workspaceId) => {
   if (!workspaceId) return { mergedLabels: 0, tabsMoved: 0 };
 
-  const escapedWs = escapeAttrValue(workspaceId);
-  const groups = document.querySelectorAll(
-    `${FOLDER_GROUP_SELECTOR}:has(tab[zen-workspace-id="${escapedWs}"])`
-  );
-
+  const groups = getWorkspaceFolderGroups(workspaceId);
   const byLabel = new Map();
   for (const groupEl of groups) {
     if (!groupEl.isConnected) continue;
@@ -522,20 +686,25 @@ export const consolidateDuplicateGroups = (workspaceId) => {
     if (groupEls.length < 2) continue;
 
     const canonical = groupEls[0];
-    expandIfCollapsed(canonical);
+    const canonicalContainer = getGroupBodyContainer(canonical);
+    const wasCollapsed = expandIfCollapsed(canonical);
     let movedThisLabel = 0;
 
     for (let i = 1; i < groupEls.length; i++) {
       const dup = groupEls[i];
       if (!dup.isConnected) continue;
 
-      const dupTabs = Array.from(
-        dup.querySelectorAll(`tab[zen-workspace-id="${escapedWs}"]`)
-      );
-      for (const tab of dupTabs) {
-        if (!tab.isConnected) continue;
+      const dupUnits = collectGroupMoveUnits(dup, workspaceId);
+      const dupWasCollapsed = dupUnits.length > 0 && expandIfCollapsed(dup);
+      for (const unit of dupUnits) {
+        if (!unit.isConnected) continue;
         try {
-          gBrowser.moveTabToExistingGroup(tab, canonical);
+          if (isSplitViewContainer(unit)) {
+            performTabTreeMove(unit, () => canonicalContainer.appendChild(unit));
+            if (!wasCollapsed) clearHiddenAttrsOnSplitTabs(unit);
+          } else {
+            gBrowser.moveTabToExistingGroup(unit, canonical);
+          }
           movedThisLabel++;
         } catch (e) {
           console.error(`${LOG} error merging tab into "${label}":`, e);
@@ -546,22 +715,27 @@ export const consolidateDuplicateGroups = (workspaceId) => {
         try { dup.remove(); } catch (e) {
           console.error(`${LOG} error removing empty duplicate "${label}":`, e);
         }
+      } else if (dupWasCollapsed && dup.isConnected) {
+        collapseGroup(dup);
       }
     }
 
+    if (wasCollapsed) collapseGroup(canonical);
     mergedLabels++;
     totalTabsMoved += movedThisLabel;
-    console.log(`${LOG} consolidated ${groupEls.length} "${label}" groups → 1 (moved ${movedThisLabel} tab(s))`);
+    console.log(`${LOG} consolidated ${groupEls.length} "${label}" groups -> 1 (moved ${movedThisLabel} item(s))`);
   }
 
   return { mergedLabels, tabsMoved: totalTabsMoved };
 };
 
-// Wrap DOM moves in Firefox/Zen's handleTabMove when available so SessionStore
-// and ZenWindowSync see TabMove/TabGroupMoved even when no tab changed groups.
-// Guard against empty <tab-group> / <tab-split-view-wrapper> containers because
-// Tabbrowser.#handleTabMove reads previousTabStates[0].tabIndex unconditionally.
-const performTabTreeMove = (element, domMoveFn) => {
+/**
+ * Wrap DOM moves in Firefox/Zen's `handleTabMove` when available so SessionStore
+ * and ZenWindowSync observe `TabMove`/`TabGroupMoved` even without group changes.
+ * Skips the wrapper for empty containers because `Tabbrowser.#handleTabMove`
+ * reads `previousTabStates[0].tabIndex` unconditionally.
+ */
+export const performTabTreeMove = (element, domMoveFn) => {
   const browser = globalThis.gBrowser;
   const moveApi =
     typeof browser?.handleTabMove === "function"
@@ -588,11 +762,12 @@ const isWorkspaceFolderGroup = (el, escapedWs) =>
     el.querySelector(`tab[zen-workspace-id="${escapedWs}"]`)
   );
 
-// Walk `orderedEls` right-to-left, placing each out-of-place element directly
-// before `nextAnchor` (starting at `endAnchor`). Only advances `nextAnchor` if
-// the element actually ends up in position, so a thrown move never drags earlier
-// siblings to the wrong part of `parent`.
-const reorderChildrenBeforeAnchor = (parent, orderedEls, endAnchor, move, describeError) => {
+/**
+ * Walk `orderedEls` right-to-left, moving each out-of-place element directly
+ * before `nextAnchor` (starting at `endAnchor`). Advances `nextAnchor` only when
+ * `el` lands in place so a thrown move never drags earlier siblings off course.
+ */
+export const reorderChildrenBeforeAnchor = (parent, orderedEls, endAnchor, move, describeError) => {
   let moved = 0;
   let nextAnchor = endAnchor;
   for (let i = orderedEls.length - 1; i >= 0; i--) {
@@ -629,8 +804,7 @@ const reorderChildrenBeforeAnchor = (parent, orderedEls, endAnchor, move, descri
  * @returns {number} count of `<tab-group>` DOM moves performed.
  */
 export const sortRuleGroupsInSidebar = (workspaceId, rules, opts = {}) => {
-  const tabsContainer =
-    opts.tabsContainer ?? globalThis.window?.gZenWorkspaces?.activeWorkspaceElement?.tabsContainer;
+  const tabsContainer = opts.tabsContainer ?? getWorkspaceTabsContainer(workspaceId);
   if (!workspaceId || !tabsContainer || !Array.isArray(rules) || rules.length === 0) return 0;
 
   const move = opts.moveNode ?? performTabTreeMove;
@@ -682,13 +856,10 @@ const collectMovableGroupItems = (container, workspaceId, escapedWs) => {
         el,
         tabInfos: [{ hostname: getHostname(getTabUrl(el)), title: getTabTitle(el) }],
       });
-    } else if (
-      tag === "tab-split-view-wrapper" ||
-      (tag === "tab-group" && el.hasAttribute("split-view-group"))
-    ) {
+    } else if (isSplitViewContainer(el)) {
       const innerTabs = Array.from(
         el.querySelectorAll(`tab[zen-workspace-id="${escapedWs}"]`)
-      ).filter((t) => isMovableGroupTab(t, workspaceId));
+      ).filter((t) => isMovableGroupTab(t, workspaceId, { allowSplitView: true }));
       if (innerTabs.length === 0) continue;
       items.push({
         el,
@@ -712,8 +883,7 @@ const collectMovableGroupItems = (container, workspaceId, escapedWs) => {
  * @returns {{ groupsSorted: number, tabsMoved: number }}
  */
 export const sortTabsInRuleGroups = (workspaceId, rules, opts = {}) => {
-  const tabsContainer =
-    opts.tabsContainer ?? globalThis.window?.gZenWorkspaces?.activeWorkspaceElement?.tabsContainer;
+  const tabsContainer = opts.tabsContainer ?? getWorkspaceTabsContainer(workspaceId);
   if (!workspaceId || !tabsContainer || !Array.isArray(rules) || rules.length === 0) {
     return { groupsSorted: 0, tabsMoved: 0 };
   }
@@ -738,10 +908,7 @@ export const sortTabsInRuleGroups = (workspaceId, rules, opts = {}) => {
     const matchingRules = rulesByName.get(label);
     if (!matchingRules) continue;
 
-    const container =
-      groupEl.groupContainer ||
-      groupEl.querySelector?.(":scope > .tab-group-container") ||
-      groupEl;
+    const container = getGroupBodyContainer(groupEl);
     const movable = collectMovableGroupItems(container, workspaceId, escapedWs);
     if (movable.length < 2) continue;
 
