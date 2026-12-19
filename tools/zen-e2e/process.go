@@ -1,3 +1,5 @@
+//go:build linux
+
 package main
 
 import (
@@ -5,6 +7,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"runtime"
 	"strings"
 	"sync"
 	"syscall"
@@ -78,7 +81,8 @@ type ZenProcess struct {
 }
 
 // StartZen spawns Zen with MOZ_NO_REMOTE=1, Marionette enabled, and system access allowed.
-// It uses Setpgid and Pdeathsig so child content processes cannot outlive this runner.
+// It uses Setpgid and Pdeathsig on a locked OS thread kept alive until Wait returns so
+// child content processes cannot outlive this runner or receive spurious death signals.
 func StartZen(cfg ZenConfig) (*ZenProcess, error) {
 	args := []string{
 		"--new-instance",
@@ -112,14 +116,32 @@ func StartZen(cfg ZenConfig) (*ZenProcess, error) {
 	// Bound Wait() after process exit so a surviving child holding stderr cannot hang shutdown.
 	cmd.WaitDelay = time.Second
 
-	if err := cmd.Start(); err != nil {
-		return nil, fmt.Errorf("start zen (%s): %w", cfg.Binary, err)
+	type startResult struct {
+		pid int
+		err error
 	}
-	proc.pid = cmd.Process.Pid
+	started := make(chan startResult, 1)
 	go func() {
+		runtime.LockOSThread()
+		defer runtime.UnlockOSThread()
+
+		if err := cmd.Start(); err != nil {
+			started <- startResult{err: err}
+			return
+		}
+		pid := cmd.Process.Pid
+		started <- startResult{pid: pid}
+		// Keep this OS thread alive for the child's lifetime so Linux Pdeathsig
+		// only fires when this runner actually exits.
 		defer close(proc.done)
 		_ = cmd.Wait()
 	}()
+
+	res := <-started
+	if res.err != nil {
+		return nil, fmt.Errorf("start zen (%s): %w", cfg.Binary, res.err)
+	}
+	proc.pid = res.pid
 	return proc, nil
 }
 

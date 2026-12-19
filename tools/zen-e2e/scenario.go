@@ -224,7 +224,7 @@ func runWandFade(ctx context.Context, c *MarionetteClient, profile *Profile, out
 		return report, fmt.Errorf("open local tabs: %w", err)
 	}
 
-	safeX := max(st.ToolboxRect.X+st.ToolboxRect.Width+safeAreaOffsetPx, st.WindowWidth-150)
+	safeX := neutralHoverX(st.ToolboxRect, st.WindowWidth)
 	safeY := max(st.ToolboxRect.Y+st.ToolboxRect.Height*0.5, 300)
 	hoverMethod := "performActions"
 	if err := movePointer(ctx, c, safeX, safeY, &hoverMethod); err != nil {
@@ -257,8 +257,9 @@ func runWandFade(ctx context.Context, c *MarionetteClient, profile *Profile, out
 			return report, err
 		}
 		if p.label == "idle" {
-			bgOK := st.BackgroundSize == "100% 1px"
-			report.record("separator_background_size", bgOK, fmt.Sprintf("background-size=%q (want %q)", st.BackgroundSize, "100% 1px"))
+			wantBG := expectedSeparatorBackgroundSize(st.ShowClearTabsPref)
+			bgOK := st.BackgroundSize == wantBG
+			report.record("separator_background_size", bgOK, fmt.Sprintf("background-size=%q (want %q, showClearTabs=%v)", st.BackgroundSize, wantBG, st.ShowClearTabsPref))
 			if !bgOK {
 				saveFailureShot()
 			}
@@ -272,10 +273,10 @@ func runWandFade(ctx context.Context, c *MarionetteClient, profile *Profile, out
 		report.FrameCount = len(rec.Frames)
 		report.DurationMs = rec.Frames[len(rec.Frames)-1].TMs - rec.Frames[0].TMs
 		if err := AssembleMP4(ctx, rec.Frames, report.VideoPath); err != nil {
-			return report, err
+			return report, errors.Join(stopErr, err)
 		}
 		if err := BuildContactSheet(ctx, rec.Frames, report.SheetPath); err != nil {
-			return report, err
+			return report, errors.Join(stopErr, err)
 		}
 	}
 	if stopErr != nil {
@@ -383,8 +384,13 @@ func observePhase(
 		return st, err
 	}
 	sleepWithContext(ctx, p.hold, nil)
+	if err := ctx.Err(); err != nil {
+		return st, err
+	}
 	if settled, err := readWandState(ctx, c); err == nil {
 		st = settled
+	} else if ctxErr := ctx.Err(); ctxErr != nil {
+		return st, ctxErr
 	}
 	passed := p.match(st)
 	report.record(p.assertion, passed, p.detail(st, *hoverMethod))
@@ -392,6 +398,45 @@ func observePhase(
 		onFail()
 	}
 	return st, nil
+}
+
+// expectedSeparatorBackgroundSize returns the CSS background-size expected for
+// #tab-wand-button based on zen.view.show-clear-tabs-button (see userChrome.css).
+func expectedSeparatorBackgroundSize(showClearTabs bool) string {
+	if showClearTabs {
+		return "100% 1px"
+	}
+	return "calc(100% - 4px) 1px"
+}
+
+// neutralHoverX chooses a viewport-clamped X coordinate outside toolboxRect so the
+// pointer rests in content space for both left-side and right-side vertical sidebars.
+// On narrow viewports it stays within [hoverAvoidMarginPx, windowWidth-hoverAvoidMarginPx]
+// or centers if the viewport is too narrow for margins.
+func neutralHoverX(tb domRect, windowWidth float64) float64 {
+	if windowWidth <= hoverAvoidMarginPx*2 {
+		return windowWidth * 0.5
+	}
+	minX := hoverAvoidMarginPx
+	maxX := windowWidth - hoverAvoidMarginPx
+	clamp := func(x float64) float64 {
+		return min(max(x, minX), maxX)
+	}
+
+	tbCenter := tb.X + tb.Width*0.5
+	if tbCenter > windowWidth*0.5 {
+		x := clamp(min(tb.X-safeAreaOffsetPx, 150.0))
+		if tb.contains(x, tb.Y+tb.Height*0.5, hoverAvoidMarginPx) {
+			return minX
+		}
+		return x
+	}
+
+	x := clamp(max(tb.X+tb.Width+safeAreaOffsetPx, windowWidth-150.0))
+	if tb.contains(x, tb.Y+tb.Height*0.5, hoverAvoidMarginPx) {
+		return maxX
+	}
+	return x
 }
 
 // toolboxHoverPoint returns coordinates inside #navigator-toolbox guaranteed outside buttonRect.

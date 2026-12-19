@@ -60,7 +60,6 @@ if (action === "start") {
         inflight: null,
         index: 0,
         frames: [],
-        pendingWrites: [],
         captureError: null,
       };
 
@@ -100,10 +99,8 @@ if (action === "start") {
           if (state.stopped) return;
           const fileName = "frame-" + String(state.index++).padStart(4, "0") + ".png";
           const filePath = PathUtils.join(state.framesDir, fileName);
-          const writePromise = IOUtils.write(filePath, bytes);
-          state.pendingWrites.push(writePromise);
+          await IOUtils.write(filePath, bytes);
           state.frames.push({ file: filePath, tMs, phase });
-          await writePromise;
         } finally {
           if (bitmap && bitmap.close) {
             bitmap.close();
@@ -145,7 +142,6 @@ if (action === "start") {
         if (state.inflight) {
           await state.inflight.catch(() => {});
         }
-        await Promise.allSettled(state.pendingWrites);
         return {
           frames: state.frames,
           captureError: state.captureError,

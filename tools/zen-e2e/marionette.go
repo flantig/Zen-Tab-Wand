@@ -237,11 +237,6 @@ func (c *MarionetteClient) sendCommand(ctx context.Context, method string, param
 	}
 
 	conn := c.conn
-	stopCancel := context.AfterFunc(ctx, func() {
-		_ = conn.SetDeadline(time.Now())
-	})
-	defer stopCancel()
-
 	cmdTimeout := marionetteDefaultTimeout
 	if c.scriptTimeoutMs > 0 {
 		cmdTimeout = max(cmdTimeout, time.Duration(c.scriptTimeoutMs)*time.Millisecond+marionetteTimeoutMargin)
@@ -252,8 +247,19 @@ func (c *MarionetteClient) sendCommand(ctx context.Context, method string, param
 		deadline = ctxDeadline
 		usedCtxDeadline = true
 	}
+	// Apply deadline and schedule its clear before registering AfterFunc so LIFO defers
+	// run stopCancel first and an already-canceled ctx triggers AfterFunc after SetDeadline.
 	_ = conn.SetDeadline(deadline)
 	defer func() { _ = conn.SetDeadline(time.Time{}) }()
+
+	stopCancel := context.AfterFunc(ctx, func() {
+		_ = conn.SetDeadline(time.Now())
+	})
+	defer stopCancel()
+
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 
 	if _, err := conn.Write(encodeFrame(reqBytes)); err != nil {
 		return nil, c.failIO(ctx, usedCtxDeadline, "write", method, err)

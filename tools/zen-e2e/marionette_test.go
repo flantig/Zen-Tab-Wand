@@ -219,6 +219,47 @@ func TestSendCommandContextCancelUnblocksRead(t *testing.T) {
 	}
 }
 
+func TestSendCommandAlreadyCanceledLeavesClientUsable(t *testing.T) {
+	client, server := newPipeClient(t)
+	go func() {
+		r := bufio.NewReader(server)
+		raw, err := decodeFrame(r)
+		if err != nil {
+			return
+		}
+		var env []json.RawMessage
+		if err := json.Unmarshal(raw, &env); err != nil {
+			return
+		}
+		// Reply with the received msgID so the follow-up call succeeds only if
+		// the already-canceled call never wrote to the wire.
+		_, _ = server.Write(encodeFrame([]byte(`[1,` + string(env[1]) + `,null,{"value":"ok"}]`)))
+	}()
+
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	start := time.Now()
+	_, err := client.sendCommand(canceledCtx, "Test:Canceled", nil)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled, got %v", err)
+	}
+	if time.Since(start) > 250*time.Millisecond {
+		t.Fatalf("already-canceled sendCommand took too long: %s", time.Since(start))
+	}
+	if client.conn == nil || client.stickyErr != nil {
+		t.Fatalf("already-canceled sendCommand should leave client usable (conn=%v, stickyErr=%v)", client.conn, client.stickyErr)
+	}
+
+	raw, err := client.ExecuteScript(context.Background(), "return 'ok';", nil)
+	if err != nil {
+		t.Fatalf("follow-up command after already-canceled ctx failed: %v", err)
+	}
+	if string(raw) != `"ok"` {
+		t.Fatalf("got %s, want \"ok\"", string(raw))
+	}
+}
+
 func TestDialMarionetteFailsFastWhenExitedCloses(t *testing.T) {
 	port, err := PickFreePort()
 	if err != nil {
@@ -374,6 +415,76 @@ func TestToolboxHoverPointAvoidsButton(t *testing.T) {
 	}
 	if btn.contains(x, y, 0) {
 		t.Fatalf("point (%.1f, %.1f) unexpectedly inside button %+v", x, y, btn)
+	}
+}
+
+func TestExpectedSeparatorBackgroundSize(t *testing.T) {
+	if got := expectedSeparatorBackgroundSize(true); got != "100% 1px" {
+		t.Fatalf("showClearTabs=true: got %q, want %q", got, "100% 1px")
+	}
+	if got := expectedSeparatorBackgroundSize(false); got != "calc(100% - 4px) 1px" {
+		t.Fatalf("showClearTabs=false: got %q, want %q", got, "calc(100% - 4px) 1px")
+	}
+}
+
+func TestNeutralHoverX(t *testing.T) {
+	cases := []struct {
+		name        string
+		tb          domRect
+		windowWidth float64
+		wantMin     float64
+		wantMax     float64
+		avoidTB     bool
+	}{
+		{
+			name:        "left sidebar wide",
+			tb:          domRect{X: 0, Y: 0, Width: 220, Height: 800},
+			windowWidth: 1280,
+			wantMin:     460,
+			wantMax:     1260,
+			avoidTB:     true,
+		},
+		{
+			name:        "right sidebar wide",
+			tb:          domRect{X: 1060, Y: 0, Width: 220, Height: 800},
+			windowWidth: 1280,
+			wantMin:     20,
+			wantMax:     820,
+			avoidTB:     true,
+		},
+		{
+			name:        "left sidebar narrow",
+			tb:          domRect{X: 0, Y: 0, Width: 220, Height: 800},
+			windowWidth: 360,
+			wantMin:     20,
+			wantMax:     340,
+			avoidTB:     true,
+		},
+		{
+			name:        "right sidebar narrow",
+			tb:          domRect{X: 140, Y: 0, Width: 220, Height: 800},
+			windowWidth: 360,
+			wantMin:     20,
+			wantMax:     340,
+			avoidTB:     true,
+		},
+		{
+			name:        "tiny viewport",
+			tb:          domRect{X: 0, Y: 0, Width: 20, Height: 800},
+			windowWidth: 30,
+			wantMin:     0,
+			wantMax:     30,
+			avoidTB:     false,
+		},
+	}
+	for _, tc := range cases {
+		x := neutralHoverX(tc.tb, tc.windowWidth)
+		if x < tc.wantMin || x > tc.wantMax {
+			t.Errorf("%s: neutralHoverX()=%.1f outside [%.1f, %.1f]", tc.name, x, tc.wantMin, tc.wantMax)
+		}
+		if tc.avoidTB && tc.tb.contains(x, tc.tb.Y+tc.tb.Height*0.5, hoverAvoidMarginPx) {
+			t.Errorf("%s: neutralHoverX()=%.1f inside toolbox %+v (margin %.1f)", tc.name, x, tc.tb, hoverAvoidMarginPx)
+		}
 	}
 }
 
