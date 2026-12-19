@@ -37,31 +37,91 @@ export const normalizeOllamaHost = (host) => {
   return h.replace(/\/+$/, "");
 };
 
-// AbortController-based timeout — without this a fetch to a down daemon
-// would hang until the OS TCP timeout (often 60s+), blocking the tidy click.
-const fetchWithTimeout = async (url, opts = {}, timeoutMs = PING_TIMEOUT_MS) => {
+const abortedResult = () => ({
+  ok: false,
+  aborted: true,
+  errorType: "aborted",
+  error: "Cancelled by user",
+});
+
+/**
+ * Combine a timeout timer with an optional caller AbortSignal using explicit
+ * event listeners so cancellation works identically in Gecko and Node 20.
+ * Always call `cleanup()` in a `finally` block to clear the timer and listener.
+ */
+const createTimeoutAbort = (timeoutMs, externalSignal) => {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  let timer = null;
+
+  const onExternalAbort = () => controller.abort();
+
+  if (externalSignal?.aborted) {
+    controller.abort();
+  } else {
+    externalSignal?.addEventListener?.("abort", onExternalAbort, { once: true });
+    timer = setTimeout(() => controller.abort(), timeoutMs);
+  }
+
+  return {
+    signal: controller.signal,
+    cleanup() {
+      if (timer !== null) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      externalSignal?.removeEventListener?.("abort", onExternalAbort);
+    },
+  };
+};
+
+/**
+ * Run an async fetch+body operation under one combined timeout and caller
+ * AbortSignal so body-stream stalls abort cleanly alongside HTTP headers.
+ * Cleans up the timer and abort listener once `fn` settles.
+ */
+const withTimeoutAbort = async (timeoutMs, externalSignal, fn) => {
+  if (externalSignal?.aborted) {
+    const err = new Error("Cancelled by user");
+    err.name = "AbortError";
+    throw err;
+  }
+  const combined = createTimeoutAbort(timeoutMs, externalSignal);
   try {
-    return await fetch(url, { ...opts, signal: controller.signal });
+    return await fn(combined.signal);
   } finally {
-    clearTimeout(timer);
+    combined.cleanup();
   }
 };
 
-// GET /api/tags — Ollama's "list models" endpoint. Cheap, no model load.
-const pingOllama = async (host) => {
+// AbortController-based timeout combined with an optional caller signal so a
+// down daemon cannot hang the click handler and Stop cancels promptly.
+const fetchWithTimeout = (url, opts = {}, timeoutMs = PING_TIMEOUT_MS, externalSignal) => {
+  const callerSignal = externalSignal ?? opts.signal;
+  return withTimeoutAbort(timeoutMs, callerSignal, (fetchSignal) =>
+    fetch(url, { ...opts, signal: fetchSignal })
+  );
+};
+
+// GET /api/tags - Ollama's "list models" endpoint. Cheap, no model load.
+const pingOllama = async (host, signal) => {
+  if (signal?.aborted) return abortedResult();
   const base = normalizeOllamaHost(host);
   try {
-    const res = await fetchWithTimeout(`${base}/api/tags`, { cache: "no-store" });
-    if (!res.ok) return { ok: false, error: `HTTP ${res.status}` };
-    const data = await res.json();
-    const models = Array.isArray(data?.models) ? data.models : [];
-    return { ok: true, models };
+    return await withTimeoutAbort(PING_TIMEOUT_MS, signal, async (fetchSignal) => {
+      const res = await fetch(`${base}/api/tags`, { cache: "no-store", signal: fetchSignal });
+      if (signal?.aborted) return abortedResult();
+      // dupe:allow standard HTTP status label
+      if (!res.ok) return { ok: false, error: `HTTP ${res.status}` };
+      const data = await res.json();
+      if (signal?.aborted) return abortedResult();
+      const models = Array.isArray(data?.models) ? data.models : [];
+      return { ok: true, models };
+    });
   } catch (e) {
+    if (signal?.aborted) return abortedResult();
     return {
       ok: false,
-      error: e.name === "AbortError" ? `timeout after ${PING_TIMEOUT_MS}ms` : (e.message || String(e)),
+      error: e?.name === "AbortError" ? `timeout after ${PING_TIMEOUT_MS}ms` : (e?.message || String(e)),
     };
   }
 };
@@ -73,8 +133,14 @@ const pingOllama = async (host) => {
 // Match strategy: Ollama's `name` field is the full tag (e.g. "qwen2.5:1.5b").
 // We accept either an exact match or a "family + any tag" match so users who
 // configured "qwen2.5" still resolve to "qwen2.5:1.5b" being pulled.
-export const checkOllamaReady = async (host, model) => {
-  const ping = await pingOllama(host);
+export const checkOllamaReady = async (host, model, signal) => {
+  if (signal?.aborted) {
+    return { ok: false, reachable: false, modelAvailable: false, aborted: true, error: "Cancelled by user" };
+  }
+  const ping = await pingOllama(host, signal);
+  if (ping.aborted || signal?.aborted) {
+    return { ok: false, reachable: false, modelAvailable: false, aborted: true, error: "Cancelled by user" };
+  }
   if (!ping.ok) {
     return { reachable: false, modelAvailable: false, error: ping.error };
   }
@@ -88,23 +154,23 @@ export const checkOllamaReady = async (host, model) => {
 /**
  * POST /api/generate with format=json and parse the response into a JS object.
  *
- * This wraps the 5-step boilerplate (fetch with timeout → HTTP status check →
- * read body → JSON parse → empty/shape sanity) into one call. Each classifier
- * in ollama.mjs used to duplicate this; one place to fix bugs now.
+ * This wraps the 5-step boilerplate (fetch with timeout -> HTTP status check ->
+ * read body -> JSON parse -> empty/shape sanity) into one call. Caller-driven
+ * aborts via `signal` return `{ ok: false, aborted: true, errorType: "aborted",
+ * error: "Cancelled by user" }` so callers never confuse Stop with a timeout.
  *
  * Result shape:
  *   { ok: true,  parsed }
- *   { ok: false, error, errorType: "network"|"http"|"empty"|"parse" }
+ *   { ok: false, error, errorType: "aborted"|"network"|"http"|"empty"|"parse", aborted? }
  *
  * The caller decides whether `parsed` is the right shape (object vs array).
  */
-export const ollamaGenerateJson = async (host, model, prompt) => {
+export const ollamaGenerateJson = async (host, model, prompt, signal) => {
+  if (signal?.aborted) return abortedResult();
   const base = normalizeOllamaHost(host);
-  let res;
   try {
-    res = await fetchWithTimeout(
-      `${base}/api/generate`,
-      {
+    return await withTimeoutAbort(GENERATE_TIMEOUT_MS, signal, async (fetchSignal) => {
+      const res = await fetch(`${base}/api/generate`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -115,29 +181,36 @@ export const ollamaGenerateJson = async (host, model, prompt) => {
           options: { temperature: 0, seed: 42 },
           ...withKeepAlive(),
         }),
-      },
-      GENERATE_TIMEOUT_MS
-    );
+        signal: fetchSignal,
+      });
+      if (signal?.aborted) return abortedResult();
+      if (!res.ok) {
+        const body = await res.text().catch(() => "");
+        if (signal?.aborted) return abortedResult();
+        return { ok: false, errorType: "http", error: `HTTP ${res.status}: ${body.slice(0, 200)}` };
+      }
+      const data = await res.json();
+      if (signal?.aborted) return abortedResult();
+      const text = (data?.response || "").trim();
+      if (!text) {
+        return { ok: false, errorType: "empty", error: "Ollama returned empty response" };
+      }
+      try {
+        return { ok: true, parsed: JSON.parse(text) };
+      } catch {
+        return { ok: false, errorType: "parse", error: `Invalid JSON: ${text.slice(0, 200)}` };
+      }
+    });
   } catch (e) {
+    if (signal?.aborted) return abortedResult();
+    if (e instanceof SyntaxError) {
+      return { ok: false, errorType: "parse", error: `Invalid response JSON: ${e.message}` };
+    }
     return {
       ok: false,
       errorType: "network",
-      error: e.name === "AbortError" ? `timeout after ${GENERATE_TIMEOUT_MS}ms` : (e.message || String(e)),
+      error: e?.name === "AbortError" ? `timeout after ${GENERATE_TIMEOUT_MS}ms` : (e?.message || String(e)),
     };
-  }
-  if (!res.ok) {
-    const body = await res.text().catch(() => "");
-    return { ok: false, errorType: "http", error: `HTTP ${res.status}: ${body.slice(0, 200)}` };
-  }
-  const data = await res.json();
-  const text = (data?.response || "").trim();
-  if (!text) {
-    return { ok: false, errorType: "empty", error: "Ollama returned empty response" };
-  }
-  try {
-    return { ok: true, parsed: JSON.parse(text) };
-  } catch {
-    return { ok: false, errorType: "parse", error: `Invalid JSON: ${text.slice(0, 200)}` };
   }
 };
 
@@ -174,9 +247,10 @@ export const warmupOllama = async (host, model) => {
   }
 };
 
-// User-facing error surfacing — toast + console.warn. Pass the result of
-// checkOllamaReady. No-op when the status is fully healthy.
+// User-facing error surfacing - toast + console.warn. Pass the result of
+// checkOllamaReady or ollamaGenerateJson. No-op when healthy or user-aborted.
 export const reportOllamaError = (host, model, status) => {
+  if (!status || status.aborted || status.errorType === "aborted") return;
   const base = normalizeOllamaHost(host);
   if (!status.reachable) {
     const msg = `Ollama not reachable at ${base} (${status.error || "unknown error"})`;
