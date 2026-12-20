@@ -145,6 +145,13 @@ let aiPrefObserver = null;
 let isWritingPrefs = false;
 const activeSyncListeners = new Set();
 
+const setText = (el, next) => {
+  const text = String(next ?? "");
+  if (el && el.textContent !== text) {
+    el.textContent = text;
+  }
+};
+
 const readStringPref = (prefName, fallback = "") => {
   try {
     return Services.prefs.getStringPref(prefName, fallback);
@@ -611,12 +618,12 @@ export const buildAIPanel = (dialog, { findPrefRow } = {}) => {
       row.classList.toggle(PREF_HIDDEN_CLASS, !isLocal);
     }
     if (isOllama) {
-      drawerTitle.textContent = "Connection & model";
+      setText(drawerTitle, "Connection & model");
       const warmth = isOllamaWarmupEnabled() ? "Keep warm" : "Load on demand";
-      drawerMeta.textContent = `${getOllamaModel()} \u00b7 ${warmth}`;
+      setText(drawerMeta, `${getOllamaModel()} \u00b7 ${warmth}`);
     } else if (isLocal) {
-      drawerTitle.textContent = "Performance";
-      drawerMeta.textContent = `Batch ${getLocalAIBatchSize()} (>75 tabs)`;
+      setText(drawerTitle, "Performance");
+      setText(drawerMeta, `Batch ${getLocalAIBatchSize()} (>75 tabs)`);
     }
   };
 
@@ -641,7 +648,7 @@ export const buildAIPanel = (dialog, { findPrefRow } = {}) => {
     const isPrompt = effectiveNewGroup === "prompt";
 
     setSegState(engineSeg.buttons, engine);
-    engineBlock.caption.textContent = ENGINE_SUBTITLES.get(engine) || "";
+    setText(engineBlock.caption, ENGINE_SUBTITLES.get(engine) || "");
 
     offNotice.hidden = !isOff;
     activeWrap.hidden = isOff;
@@ -650,7 +657,7 @@ export const buildAIPanel = (dialog, { findPrefRow } = {}) => {
       const selected = card.id === preset;
       btn.setAttribute("aria-checked", selected ? "true" : "false");
       btn.classList.toggle("is-selected", selected);
-      descEl.textContent = card.desc(engine);
+      setText(descEl, card.desc(engine));
     }
 
     const showPreviewSwitch =
@@ -662,32 +669,44 @@ export const buildAIPanel = (dialog, { findPrefRow } = {}) => {
     previewRow.row.hidden = !showPreviewSwitch;
     const previewOn = effectiveNewGroup === "identify-only";
     previewSwitchBtn.setAttribute("aria-checked", previewOn ? "true" : "false");
-    previewRow.desc.textContent = previewOn
-      ? "Opens the preview modal so you can rename or adjust groups before tabs move."
-      : "Rearranges tabs immediately and dissolves empty groups; saved rules stay untouched.";
+    setText(
+      previewRow.desc,
+      previewOn
+        ? "Opens the preview modal so you can rename or adjust groups before tabs move."
+        : "Rearranges tabs immediately and dissolves empty groups; saved rules stay untouched.",
+    );
 
     scopeRow.row.hidden = !showCustom;
     setSegState(scopeSeg.buttons, isRebuild ? "rebuild" : "unmatched");
-    scopeRow.desc.textContent = isRebuild
-      ? "Like Arc's Tidy: ignores rules and re-sorts every tab."
-      : "Runs your saved Group Rules first, then sends leftovers to AI.";
+    setText(
+      scopeRow.desc,
+      isRebuild
+        ? "Like Arc's Tidy: ignores rules and re-sorts every tab."
+        : "Runs your saved Group Rules first, then sends leftovers to AI.",
+    );
 
     const showExisting = showCustom && isOllama && !isRebuild;
     existingRow.row.hidden = !showExisting;
     existingRow.row.classList.toggle("is-disabled", isPrompt);
     setSegState(existingSeg.buttons, existingBehavior, { disabled: isPrompt });
-    existingRow.desc.textContent = isPrompt
-      ? "Paused in Zen edit dialog mode so domain rules are never written silently."
-      : "Choose whether tabs moved into existing groups save their domain.";
+    setText(
+      existingRow.desc,
+      isPrompt
+        ? "Paused in Zen edit dialog mode so domain rules are never written silently."
+        : "Choose whether tabs moved into existing groups save their domain.",
+    );
 
     const showNewGroup = showCustom && !isRebuild;
     newGroupRow.row.hidden = !showNewGroup;
     setSegState(newGroupSeg.buttons, effectiveNewGroup, {
       hiddenValues: isOllama ? null : new Set(["prompt"]),
     });
-    newGroupRow.desc.textContent = isOllama
-      ? "Choose how brand-new AI groups are handled."
-      : "Built-in AI applies the same save rule to existing matches and new groups.";
+    setText(
+      newGroupRow.desc,
+      isOllama
+        ? "Choose how brand-new AI groups are handled."
+        : "Built-in AI applies the same save rule to existing matches and new groups.",
+    );
 
     titleLearningBlock.block.hidden = !isOllama;
     const pauseReason = getTitleLearningPauseReason({
@@ -699,9 +718,12 @@ export const buildAIPanel = (dialog, { findPrefRow } = {}) => {
     titleLearningBlock.block.classList.toggle("is-disabled", isPaused);
     setSegState(titleLearningSeg.buttons, titleLearning, { disabled: isPaused });
     titleLearningBlock.caption.classList.toggle("is-note", isPaused);
-    titleLearningBlock.caption.textContent = isPaused
-      ? pauseReason
-      : TITLE_LEARNING_CAPTIONS[titleLearning] || TITLE_LEARNING_CAPTIONS.off;
+    setText(
+      titleLearningBlock.caption,
+      isPaused
+        ? pauseReason
+        : TITLE_LEARNING_CAPTIONS[titleLearning] || TITLE_LEARNING_CAPTIONS.off,
+    );
 
     const summary = getWandSummary({
       engine,
@@ -709,9 +731,9 @@ export const buildAIPanel = (dialog, { findPrefRow } = {}) => {
       existingBehavior,
       titleLearning,
     });
-    wandText.textContent = summary.sentence;
+    setText(wandText, summary.sentence);
     wandNote.hidden = !summary.note;
-    wandNote.textContent = summary.note || "";
+    setText(wandNote, summary.note || "");
 
     syncDrawerRows(engine);
   };

@@ -99,7 +99,7 @@ const collectMatching = (root, selector, out = []) => {
   return out;
 };
 
-const createHarness = (t, initialPrefs = {}) => {
+const createHarness = (t, initialPrefs = {}, { queueChildListMutations = false } = {}) => {
   const saved = {
     document: globalThis.document,
     window: globalThis.window,
@@ -109,11 +109,37 @@ const createHarness = (t, initialPrefs = {}) => {
   installStubCSS(t);
 
   const observers = [];
+  let textContentWrites = [];
+  const MAX_OBSERVER_WAVES = 50;
+
   const notifyAttr = (target, attrName) => {
     for (const obs of [...observers]) {
       if (!obs.active || obs.target !== target || !obs.opts?.attributes) continue;
       if (obs.opts.attributeFilter && !obs.opts.attributeFilter.includes(attrName)) continue;
-      obs.cb([{ type: "attributes", target, attributeName: attrName }]);
+      obs.cb([{ type: "attributes", target, attributeName: attrName }], obs);
+    }
+  };
+
+  const notifyChildList = (target, { addedNodes = [], removedNodes = [] } = {}) => {
+    if (!queueChildListMutations) return;
+    for (const obs of [...observers]) {
+      if (!obs.active || !obs.opts?.childList || !obs.target) continue;
+      const matched =
+        obs.target === target || (obs.opts.subtree && obs.target.contains?.(target));
+      if (!matched) continue;
+      obs.queue.push({ type: "childList", target, addedNodes, removedNodes });
+      if (!obs.scheduled) {
+        obs.scheduled = true;
+        queueMicrotask(() => {
+          obs.scheduled = false;
+          if (!obs.active || obs.queue.length === 0) return;
+          if (obs.cbCalls >= MAX_OBSERVER_WAVES) return;
+          const records = obs.queue.splice(0);
+          obs.cbCalls += 1;
+          obs.recordCount += records.length;
+          obs.cb(records, obs);
+        });
+      }
     }
   };
 
@@ -173,8 +199,12 @@ const createHarness = (t, initialPrefs = {}) => {
         return children.length ? children.map((c) => c.textContent || "").join("") : text;
       },
       set textContent(v) {
-        children.length = 0;
+        const removedNodes = children.splice(0, children.length);
+        for (const child of removedNodes) child.parentNode = null;
         text = String(v ?? "");
+        textContentWrites.push({ el, value: text });
+        const addedNodes = text ? [doc.createTextNode(text)] : [];
+        notifyChildList(el, { addedNodes, removedNodes });
       },
       get className() {
         return attrs.getAttribute("class") || "";
@@ -208,6 +238,7 @@ const createHarness = (t, initialPrefs = {}) => {
         child.remove?.();
         child.parentNode = el;
         children.push(child);
+        notifyChildList(el, { addedNodes: [child] });
         return child;
       },
       insertBefore(child, ref) {
@@ -217,18 +248,23 @@ const createHarness = (t, initialPrefs = {}) => {
         const idx = ref ? children.indexOf(ref) : -1;
         if (idx === -1) children.push(child);
         else children.splice(idx, 0, child);
+        notifyChildList(el, { addedNodes: [child] });
         return child;
       },
       remove() {
-        const siblings = el.parentNode?.children;
+        const parent = el.parentNode;
+        const siblings = parent?.children;
         const pos = siblings ? siblings.indexOf(el) : -1;
         if (pos >= 0) siblings.splice(pos, 1);
         el.parentNode = null;
+        if (parent && pos >= 0) notifyChildList(parent, { removedNodes: [el] });
       },
       replaceChildren(...nodes) {
-        children.splice(0, children.length).forEach((child) => {
+        const removedNodes = children.splice(0, children.length);
+        removedNodes.forEach((child) => {
           child.parentNode = null;
         });
+        if (removedNodes.length) notifyChildList(el, { removedNodes });
         nodes.forEach((node) => el.appendChild(node));
       },
       contains: (target) => target === el || children.some((child) => child.contains?.(target)),
@@ -310,6 +346,10 @@ const createHarness = (t, initialPrefs = {}) => {
       this.target = null;
       this.opts = null;
       this.active = false;
+      this.queue = [];
+      this.scheduled = false;
+      this.cbCalls = 0;
+      this.recordCount = 0;
       observers.push(this);
     }
     observe(target, opts) {
@@ -317,8 +357,12 @@ const createHarness = (t, initialPrefs = {}) => {
       this.opts = opts;
       this.active = true;
     }
+    takeRecords() {
+      return this.queue.splice(0);
+    }
     disconnect() {
       this.active = false;
+      this.queue.length = 0;
     }
   }
 
@@ -382,7 +426,7 @@ const createHarness = (t, initialPrefs = {}) => {
     return row;
   };
 
-  const buildFullDialog = ({ warmupKind = "html" } = {}) => {
+  const buildFullDialog = ({ warmupKind = "html", attach = true } = {}) => {
     const dialog = makeEl("dialog");
     dialog.className = "sineItemPreferenceDialog";
     const topBar = makeEl("div");
@@ -417,11 +461,28 @@ const createHarness = (t, initialPrefs = {}) => {
       );
     }
 
-    body.appendChild(dialog);
+    if (attach) body.appendChild(dialog);
     return { dialog, content };
   };
 
-  return { doc, body, prefs, trackedObservers, observers, makeEl, makeSeparator, makePrefRow, buildFullDialog };
+  const resetTextContentWrites = () => {
+    textContentWrites = [];
+  };
+  const getTextContentWrites = () => textContentWrites;
+
+  return {
+    doc,
+    body,
+    prefs,
+    trackedObservers,
+    observers,
+    makeEl,
+    makeSeparator,
+    makePrefRow,
+    buildFullDialog,
+    resetTextContentWrites,
+    getTextContentWrites,
+  };
 };
 
 const tabButtons = (dialog) => dialog.querySelectorAll(".zao-tab-btn");
@@ -785,19 +846,21 @@ describe("buildAIPanel (Proposal B)", () => {
   });
 });
 
+const TABBED_DIALOG_PREFS = {
+  [CONFIG.AI_ENGINE_PREF]: "ollama",
+  [CONFIG.AI_NEW_GROUP_BEHAVIOR_PREF]: "auto-add",
+  [CONFIG.AI_EXISTING_BEHAVIOR_PREF]: "always-add",
+  [CONFIG.GRADIENT_STYLE_PREF]: "none",
+  [CONFIG.GRADIENT_STYLE_MIGRATED_PREF]: true,
+  [CONFIG.LOCAL_ACKNOWLEDGED_PREF]: true,
+  [CONFIG.OLLAMA_ACKNOWLEDGED_PREF]: true,
+  [CONFIG.RULES_PREF]: JSON.stringify([{ name: "Dev", color: "blue", domains: ["github.com"] }]),
+  [CONFIG.SKIP_DOMAINS_PREF]: JSON.stringify(["localhost"]),
+};
+
 describe("Single visibility owner, dual reopen hooks & teardown", () => {
   it("guards updateConditionalFields when tabbed, refreshes on both reopen paths, and leaks no observers", (t) => {
-    const { prefs, trackedObservers, buildFullDialog } = createHarness(t, {
-      [CONFIG.AI_ENGINE_PREF]: "ollama",
-      [CONFIG.AI_NEW_GROUP_BEHAVIOR_PREF]: "auto-add",
-      [CONFIG.AI_EXISTING_BEHAVIOR_PREF]: "always-add",
-      [CONFIG.GRADIENT_STYLE_PREF]: "none",
-      [CONFIG.GRADIENT_STYLE_MIGRATED_PREF]: true,
-      [CONFIG.LOCAL_ACKNOWLEDGED_PREF]: true,
-      [CONFIG.OLLAMA_ACKNOWLEDGED_PREF]: true,
-      [CONFIG.RULES_PREF]: JSON.stringify([{ name: "Dev", color: "blue", domains: ["github.com"] }]),
-      [CONFIG.SKIP_DOMAINS_PREF]: JSON.stringify(["localhost"]),
-    });
+    const { prefs, trackedObservers, buildFullDialog } = createHarness(t, TABBED_DIALOG_PREFS);
     const { dialog } = buildFullDialog({ warmupKind: "xul" });
 
     setupSettingsObserver();
@@ -854,7 +917,7 @@ describe("Single visibility owner, dual reopen hooks & teardown", () => {
   it("re-syncs visible custom dropdowns and rule swatches when prefs change before reopen", (t) => {
     const modeDefault = "url-then-title"; // dupe:allow match-mode contract string under test
     const modeTitle = "title-only"; // dupe:allow match-mode contract string under test
-    const { prefs, buildFullDialog } = createHarness(t, {
+    const { prefs, trackedObservers, buildFullDialog } = createHarness(t, {
       [CONFIG.MATCH_MODE_PREF]: modeDefault,
       [CONFIG.GRADIENT_STYLE_PREF]: "none",
       [CONFIG.MINIMAL_STYLE_PREF]: false,
@@ -879,8 +942,10 @@ describe("Single visibility owner, dual reopen hooks & teardown", () => {
     assert.equal(gradBtn.dataset.value, "none");
     assert.equal(swatch.style.background, bgForName("blue"));
 
-    // Simulate external pref writes while settings observer is torn down (closed dialog).
-    teardownSettingsObserver();
+    // Simulate external pref writes that bypassed live pref observers while the dialog was closed.
+    for (const { domain, observer } of [...trackedObservers]) {
+      prefs.removeObserver(domain, observer);
+    }
     prefs.setStringPref(CONFIG.MATCH_MODE_PREF, modeTitle);
     prefs.setStringPref(CONFIG.GRADIENT_STYLE_PREF, "radial");
     prefs.setBoolPref(CONFIG.MINIMAL_STYLE_PREF, true);
@@ -903,6 +968,107 @@ describe("Single visibility owner, dual reopen hooks & teardown", () => {
       swatch.style.background,
       buildGradientCss([bgForName("blue"), bgForName("purple")], "radial"),
     );
+  });
+
+  it("avoids MutationObserver microtask loops on Gecko childList textContent/DOM mutations", async (t) => {
+    const flushMicrotasks = async () => {
+      for (let i = 0; i < 12; i++) {
+        await Promise.resolve();
+      }
+    };
+
+    const {
+      body,
+      observers,
+      makeEl,
+      buildFullDialog,
+      resetTextContentWrites,
+      getTextContentWrites,
+    } = createHarness(t, TABBED_DIALOG_PREFS, { queueChildListMutations: true });
+
+    setupSettingsObserver();
+    const bodyObserver = observers.find((obs) => obs.target === body && obs.opts?.childList);
+    assert.ok(bodyObserver);
+
+    // Simulate Sine appending an empty dialog first, then populating separators and rows async.
+    const { dialog, content } = buildFullDialog({ attach: false });
+    const detachedContentChildren = content.children.splice(0, content.children.length);
+    for (const child of detachedContentChildren) child.parentNode = null;
+
+    body.appendChild(dialog);
+    await flushMicrotasks();
+    assert.equal(dialog.querySelector(".zao-rules-editor"), null);
+
+    for (const child of detachedContentChildren) {
+      content.appendChild(child);
+    }
+    await flushMicrotasks();
+
+    // Injection ran once and drained self-mutations without entering a microtask storm.
+    assert.equal(dialog.dataset.zaoTabsMounted, "true");
+    assert.equal(dialog.querySelectorAll(".zao-rules-editor").length, 1);
+    assert.equal(dialog.querySelectorAll(".zao-tab-bar").length, 1);
+    assert.equal(bodyObserver.cbCalls, 2);
+
+    const panel = dialog.querySelector(".zao-ai-panel");
+    const rulesEditor = dialog.querySelector(".zao-rules-editor");
+    const aiRefreshCalls = [];
+    const origAiRefresh = panel._zaoRefresh;
+    panel._zaoRefresh = (opts) => {
+      aiRefreshCalls.push(opts);
+      origAiRefresh(opts);
+    };
+    let rulesRefreshCalls = 0;
+    const origRulesRefresh = rulesEditor._zaoRefresh;
+    rulesEditor._zaoRefresh = (...args) => {
+      rulesRefreshCalls += 1;
+      origRulesRefresh(...args);
+    };
+
+    // Clicking Custom and mutating descendant nodes inside an injected dialog must not
+    // re-fire refreshDialogPanels({ reopened: true }) or reset customForced.
+    intentCard(panel, "custom").click();
+    const probe = makeEl("span");
+    probe.textContent = "first";
+    panel.appendChild(probe);
+    probe.textContent = "second";
+    probe.replaceChildren(makeEl("em"));
+    probe.remove();
+    await flushMicrotasks();
+
+    assert.equal(aiRefreshCalls.length, 0);
+    assert.equal(rulesRefreshCalls, 0);
+    assert.equal(intentCard(panel, "custom").getAttribute("aria-checked"), "true");
+    assert.ok(bodyObserver.cbCalls < 10);
+
+    // Repeated no-op syncPanel() calls do not churn unchanged textContent nodes.
+    resetTextContentWrites();
+    origAiRefresh({ reopened: false });
+    assert.equal(getTextContentWrites().length, 0);
+
+    // Reopening via dialog [open] attribute still triggers a single clean refresh
+    // and drains its own childList mutations without looping.
+    const callsBeforeOpen = bodyObserver.cbCalls;
+    dialog.setAttribute("open", "");
+    await flushMicrotasks();
+
+    assert.equal(aiRefreshCalls.length, 1);
+    assert.deepEqual(aiRefreshCalls[0], { reopened: true });
+    assert.equal(rulesRefreshCalls, 1);
+    assert.equal(intentCard(panel, "review-learn").getAttribute("aria-checked"), "true");
+    assert.equal(bodyObserver.cbCalls, callsBeforeOpen);
+
+    // teardownSettingsObserver disconnects and removes _zaoOpenWatcher cleanly.
+    const openWatcher = dialog._zaoOpenWatcher;
+    assert.ok(openWatcher && openWatcher.active);
+    teardownSettingsObserver();
+    assert.equal(openWatcher.active, false);
+    assert.equal(dialog._zaoOpenWatcher, undefined);
+
+    dialog.setAttribute("open", "");
+    await flushMicrotasks();
+    assert.equal(aiRefreshCalls.length, 1);
+    assert.equal(rulesRefreshCalls, 1);
   });
 });
 
