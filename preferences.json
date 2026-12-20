@@ -50,7 +50,7 @@
   },
   {
     "type": "dropdown",
-    "label": "Gradient style - choose how multi-stop group gradients are drawn",
+    "label": "Gradient style - click any rule swatch above to pick up to 3 gradient stops",
     "property": "extensions.zen-auto-organize.gradient-style",
     "defaultValue": "none",
     "options": [
@@ -84,7 +84,7 @@
   },
   {
     "type": "checkbox",
-    "label": "Fill progress by tabs sorted",
+    "label": "Fill progress by tabs sorted - advance the sidebar progress indicator per tab processed",
     "property": "extensions.zen-auto-organize.progress-fill-by-tabs",
     "defaultValue": true
   },

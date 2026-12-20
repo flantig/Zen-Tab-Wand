@@ -166,16 +166,18 @@ export const mountAnchoredPopover = (
     document.body;
   dialog.appendChild(pop);
 
-  // Position above the anchor (fixed coords, relative to viewport), clamped so
-  // the popover never clips off the right or bottom edge on narrow viewports.
+  // Position below the anchor (matches the prototype), flipping above only when
+  // it would clip off the bottom. Fixed coords are clamped to the viewport.
   const r = anchor.getBoundingClientRect();
   const popRect = pop.getBoundingClientRect();
   const gap = CONFIG.POPOVER_GAP_PX;
   const viewW = document.documentElement?.clientWidth || window.innerWidth || 0;
   const maxLeft = viewW > 0 ? Math.max(gap, viewW - popRect.width - gap) : r.left;
   pop.style.left = `${Math.min(Math.max(gap, r.left), maxLeft)}px`;
-  const aboveTop = r.top - popRect.height - gap;
-  pop.style.top = `${aboveTop >= gap ? aboveTop : r.bottom + gap}px`;
+  const viewH = document.documentElement?.clientHeight || window.innerHeight || 0;
+  const belowTop = r.bottom + gap;
+  const fitsBelow = viewH === 0 || belowTop + popRect.height + gap <= viewH;
+  pop.style.top = `${fitsBelow ? belowTop : Math.max(gap, r.top - popRect.height - gap)}px`;
 
   const applyFocus = () => {
     focusEl?.focus?.({ preventScroll: true });

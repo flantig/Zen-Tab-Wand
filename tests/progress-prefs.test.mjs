@@ -758,6 +758,30 @@ describe("mountAnchoredPopover", () => {
   });
 });
 
+describe("mountAnchoredPopover vertical placement", () => {
+  it("opens below the anchor and flips above only when the viewport bottom would clip it", (t) => {
+    const doc = installFakeDocument(t);
+    doc.documentElement.clientHeight = 800;
+    const dialog = makeFakeElement("dialog");
+    dialog.className = "sineItemPreferenceDialog";
+    doc.body.appendChild(dialog);
+    const placeAt = (top) => {
+      const anchor = makeFakeElement("button");
+      anchor.closest = (sel) => (sel === DIALOG_SELECTOR ? dialog : null);
+      anchor.getBoundingClientRect = () => ({ left: 100, top, right: 120, bottom: top + 20, width: 20, height: 20 });
+      dialog.appendChild(anchor);
+      const pop = makeFakeElement("div");
+      pop.getBoundingClientRect = () => ({ width: 200, height: 100 });
+      const { close } = mountAnchoredPopover(pop, anchor);
+      close();
+      return pop.style.top;
+    };
+
+    assert.equal(placeAt(200), `${220 + CONFIG.POPOVER_GAP_PX}px`);
+    assert.equal(placeAt(760), `${760 - 100 - CONFIG.POPOVER_GAP_PX}px`);
+  });
+});
+
 describe("openSingleColorPopover", () => {
   it("handles invalid hex, preset.hex after HEX_BY_NAME mutation, Escape focus restore, and listener cleanup", async (t) => {
     const doc = installFakeDocument(t);
@@ -955,7 +979,7 @@ describe("ring theme foreground CSS contract", () => {
     assert.equal(fillIdx, colorIdx + 1, "progress-fill-by-tabs must follow progress-color");
     assert.deepEqual(prefs[fillIdx], {
       type: "checkbox",
-      label: "Fill progress by tabs sorted",
+      label: "Fill progress by tabs sorted - advance the sidebar progress indicator per tab processed",
       property: PROGRESS_FILL_BY_TABS_PREF,
       defaultValue: true,
     });
