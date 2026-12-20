@@ -1,9 +1,9 @@
 // Zen Tab Wand - tactile toggle switch enhancement & setting row alignment.
 // Enhances native Sine checkboxes without removing or replacing their bindings.
 
-import { ARIA_LABEL_ATTR, CONFIG, h } from "./config.mjs";
+import { ARIA_LABEL_ATTR, CONFIG, DISABLED_ATTR, h } from "./config.mjs";
 
-export const CHECKBOX_RIGHT_PREFS = [
+const CHECKBOX_RIGHT_PREFS = [
   CONFIG.MINIMAL_STYLE_PREF,
   CONFIG.STRICT_RULES_PREF,
   CONFIG.SORT_BY_RULE_ORDER_PREF,
@@ -11,7 +11,7 @@ export const CHECKBOX_RIGHT_PREFS = [
   CONFIG.AI_OLLAMA_WARMUP_PREF,
 ];
 
-export const CONTROL_ROW_PREFS = [
+const CONTROL_ROW_PREFS = [
   CONFIG.MINIMAL_STYLE_PREF,
   CONFIG.STRICT_RULES_PREF,
   CONFIG.SORT_BY_RULE_ORDER_PREF,
@@ -32,7 +32,6 @@ export const CONTROL_ROW_PREFS = [
 
 const NATIVE_CHECKBOX_SELECTOR = 'input[type="checkbox"], checkbox, [role="checkbox"]';
 const SWITCH_ROW_SELECTOR = ".zao-checkbox-right";
-const DISABLED_ATTR = "disabled";
 
 const normalizeMatchModeLabel = (row) => {
   const label = row.querySelector(".sineItemPreferenceLabel") || row.firstElementChild;

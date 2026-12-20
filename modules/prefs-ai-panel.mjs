@@ -4,7 +4,9 @@
 
 import {
   ARIA_LABEL_ATTR,
+  ARIA_PRESSED_ATTR,
   CONFIG,
+  DISABLED_ATTR,
   LOG,
   PREF_HIDDEN_CLASS,
   h,
@@ -19,6 +21,8 @@ import {
   isOllamaWarmupEnabled,
 } from "./rules.mjs";
 import {
+  AI_INTENT_PRESETS,
+  AI_TITLE_LEARNING_MODES,
   DEFAULT_AI_EXISTING_BEHAVIOR,
   DEFAULT_AI_NEW_GROUP_BEHAVIOR,
   TRANSIENT_AI_BEHAVIOR,
@@ -31,20 +35,6 @@ import {
 
 const PREF_CHANGED_TOPIC = "nsPref:changed";
 const COUNTDOWN_SECONDS = 3;
-// dupe:allow shared DOM attribute name across modules (outside T3.2 scope)
-const DISABLED_ATTR = "disabled";
-// dupe:allow shared ARIA attribute name across modules (outside T3.2 scope)
-const ARIA_PRESSED_ATTR = "aria-pressed";
-// dupe:allow canonical preset id shared with ai-engine-fields.mjs (outside T3.2 scope)
-const PRESET_REVIEW_LEARN = "review-learn";
-// dupe:allow canonical preset id shared with ai-engine-fields.mjs (outside T3.2 scope)
-const PRESET_SORT_ONCE = "sort-once";
-// dupe:allow canonical preset id shared with ai-engine-fields.mjs (outside T3.2 scope)
-const PRESET_FRESH_REBUILD = "fresh-rebuild";
-// dupe:allow canonical title-learning pref value shared with rules.mjs (outside T3.2 scope)
-const TL_SIMPLE = "review-save-simple";
-// dupe:allow canonical title-learning pref value shared with rules.mjs and ollama.mjs (outside T3.2 scope)
-const TL_COMPLEX = "review-save-complex";
 const REBUILD_MODES = new Set(["identify-only", "fresh-categories"]);
 const UNMATCHED_MODES = new Set([
   DEFAULT_AI_NEW_GROUP_BEHAVIOR,
@@ -73,7 +63,7 @@ const OFF_STATE_TEXT =
 
 const INTENT_CARDS = [
   {
-    id: PRESET_REVIEW_LEARN,
+    id: AI_INTENT_PRESETS.REVIEW_LEARN,
     title: "Review & Learn",
     desc: (engine) =>
       engine === "local"
@@ -81,19 +71,19 @@ const INTENT_CARDS = [
         : "Preview AI suggestions and save kept groups and domains as reusable rules.",
   },
   {
-    id: PRESET_SORT_ONCE,
+    id: AI_INTENT_PRESETS.SORT_ONCE,
     title: "Sort Once",
     desc: () =>
       "Group unmatched tabs for this run only. Never adds or modifies saved rules.",
   },
   {
-    id: PRESET_FRESH_REBUILD,
+    id: AI_INTENT_PRESETS.FRESH_REBUILD,
     title: "Auto-Tidy",
     desc: () =>
       "Like Arc's Tidy: ignores saved rules and re-sorts every tab into fresh groups.",
   },
   {
-    id: "custom",
+    id: AI_INTENT_PRESETS.CUSTOM,
     title: "Custom",
     desc: () =>
       "Mix separate rules for scope, existing groups, new groups, and previews.",
@@ -117,16 +107,16 @@ const NEW_GROUP_OPTIONS = [
 ];
 
 const TITLE_LEARNING_OPTIONS = [
-  ["off", "Off"],
-  [TL_SIMPLE, "Titles only"],
-  [TL_COMPLEX, "Titles + page descriptions"],
+  [AI_TITLE_LEARNING_MODES.OFF, "Off"],
+  [AI_TITLE_LEARNING_MODES.SIMPLE, "Titles only"],
+  [AI_TITLE_LEARNING_MODES.COMPLEX, "Titles + page descriptions"],
 ];
 
 const TITLE_LEARNING_CAPTIONS = {
-  off: "Does not propose keyword rules from tab titles.",
-  [TL_SIMPLE]:
+  [AI_TITLE_LEARNING_MODES.OFF]: "Does not propose keyword rules from tab titles.",
+  [AI_TITLE_LEARNING_MODES.SIMPLE]:
     "Fast local scan of repeated words in tab titles. Review suggestions in the preview modal.",
-  [TL_COMPLEX]:
+  [AI_TITLE_LEARNING_MODES.COMPLEX]:
     "Zero-network local metadata only: cached page info, history cache, and tab descriptions. Never wakes sleeping tabs.",
 };
 
@@ -663,8 +653,10 @@ export const buildAIPanel = (dialog, { findPrefRow } = {}) => {
       descEl.textContent = card.desc(engine);
     }
 
-    const showPreviewSwitch = preset === PRESET_FRESH_REBUILD || (preset === "custom" && isRebuild);
-    const showCustom = preset === "custom";
+    const showPreviewSwitch =
+      preset === AI_INTENT_PRESETS.FRESH_REBUILD ||
+      (preset === AI_INTENT_PRESETS.CUSTOM && isRebuild);
+    const showCustom = preset === AI_INTENT_PRESETS.CUSTOM;
     subPanel.hidden = !showPreviewSwitch && !showCustom;
 
     previewRow.row.hidden = !showPreviewSwitch;

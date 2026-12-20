@@ -704,11 +704,16 @@ const performInject = (dialog) => {
 
 const refreshDialogPanels = (dialog, reason, { reopened = false } = {}) => {
   dialog.querySelector(RULES_EDITOR_SELECTOR)?._zaoRefresh?.(reason);
+  dialog.querySelector(RULES_EDITOR_SELECTOR)?._zaoSyncSwatches?.();
   dialog.querySelector(BACKUP_SECTION_SELECTOR)?._zaoRefresh?.();
   dialog.querySelector(AI_PANEL_SELECTOR)?._zaoRefresh?.({ reopened });
   syncTactileSwitches(dialog);
   syncProgressColorControl(dialog);
-  if (dialog.dataset?.zaoTabsMounted !== "true") {
+  if (dialog.dataset?.zaoTabsMounted === "true") {
+    for (const prefName of VISIBLE_DROPDOWN_PREFS) {
+      syncCustomDropdown(dialog, prefName);
+    }
+  } else {
     updateConditionalFields(dialog);
   }
 };

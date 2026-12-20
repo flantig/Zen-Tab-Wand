@@ -18,7 +18,7 @@ export const SECTION_LABELS = {
 // Inline section descriptions injected as siblings AFTER a Sine separator.
 // Paragraph-length text breaks Sine's bold separator header layout, so each
 // entry is rendered as a sibling description div: [labelPrefix, description].
-export const SECTION_DESCRIPTIONS = [
+const SECTION_DESCRIPTIONS = [
   [
     SECTION_LABELS.GROUP_RULES,
     "Add groups plus URL-domain and page-title matches below; changes save instantly.",
