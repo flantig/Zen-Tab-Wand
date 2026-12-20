@@ -6,13 +6,13 @@ import {
   CONFIG,
   FOLDER_GROUP_SELECTOR,
   LOG,
-  bgForName,
   buildGradientCss,
   closestFolderGroup,
   getRuleStops,
   isUnsetLabel,
   isZenColorName,
   isValidHex,
+  resolveStopColor,
 } from "./config.mjs";
 import { findCustomIcon, readCustomIconsPref } from "./custom-icons.mjs";
 import {
@@ -310,11 +310,7 @@ export const applyGroupColor = (groupEl, color) => {
   }
 };
 
-const cssColorFor = (color) => {
-  if (isZenColorName(color)) return bgForName(color);
-  if (isValidHex(color)) return color;
-  return "";
-};
+const cssColorFor = (color) => resolveStopColor(color);
 
 const applyGroupIcon = (groupEl, icon, customIcons = readCustomIconsPref()) => {
   const value = typeof icon === "string" ? icon.trim() : "";

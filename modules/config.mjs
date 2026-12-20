@@ -28,6 +28,8 @@ export const PROGRESS_STYLES = {
 };
 export const ARIA_INVALID_ATTR = "aria-invalid";
 export const ARIA_LABEL_ATTR = "aria-label";
+export const ARIA_PRESSED_ATTR = "aria-pressed";
+export const DISABLED_ATTR = "disabled";
 export const DIALOG_SELECTOR = ".sineItemPreferenceDialog";
 export const isValidProgressStyle = (style) =>
   typeof style === "string" && Object.prototype.hasOwnProperty.call(PROGRESS_STYLES, style);
@@ -202,6 +204,18 @@ export const isZenColorName = (s) => typeof s === "string" && ZEN_COLOR_NAMES.ha
 // Falls back to our hex only when the live Zen CSS var isn't defined (e.g. preferences scope).
 export const bgForName = (name) =>
   `var(--tab-group-color-${name}, ${HEX_BY_NAME.get(name) || "transparent"})`;
+
+/**
+ * Resolve a Zen preset name or hex string to a CSS color value.
+ * Trims surrounding whitespace and returns "" for empty or unrecognized inputs.
+ */
+export const resolveStopColor = (raw) => {
+  if (typeof raw !== "string") return "";
+  const color = raw.trim();
+  if (isZenColorName(color)) return bgForName(color);
+  if (isValidHex(color)) return color;
+  return "";
+};
 
 // about:preferences is a XUL-rooted document; elements need this namespace to avoid inheriting chrome theming.
 export const HTML_NS = "http://www.w3.org/1999/xhtml";

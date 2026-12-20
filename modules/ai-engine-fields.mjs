@@ -8,6 +8,19 @@ export const TRANSIENT_AI_BEHAVIOR = "transient";
 const FRESH_CATEGORIES_BEHAVIOR = "fresh-categories";
 const IDENTIFY_ONLY_BEHAVIOR = "identify-only";
 
+export const AI_TITLE_LEARNING_MODES = Object.freeze({
+  OFF: "off",
+  SIMPLE: "review-save-simple",
+  COMPLEX: "review-save-complex",
+});
+
+export const AI_INTENT_PRESETS = Object.freeze({
+  REVIEW_LEARN: "review-learn",
+  SORT_ONCE: "sort-once",
+  FRESH_REBUILD: "fresh-rebuild",
+  CUSTOM: "custom",
+});
+
 export const AI_NEW_GROUP_OPTIONS = {
   local: new Set([
     DEFAULT_AI_NEW_GROUP_BEHAVIOR,
@@ -99,10 +112,8 @@ const LOCAL_WAND_SUMMARIES = {
 };
 
 const TITLE_LEARNING_SUFFIXES = {
-  // dupe:allow canonical title-learning pref value shared with rules.mjs (outside T1.3 scope)
-  "review-save-simple": " It also proposes keyword rules from tab titles.",
-  // dupe:allow canonical title-learning pref value shared with rules.mjs and ollama.mjs (outside T1.3 scope)
-  "review-save-complex":
+  [AI_TITLE_LEARNING_MODES.SIMPLE]: " It also proposes keyword rules from tab titles.",
+  [AI_TITLE_LEARNING_MODES.COMPLEX]:
     " It also proposes keyword rules from cached titles and page descriptions (zero network).",
 };
 
@@ -117,22 +128,24 @@ export const detectAIIntentPreset = ({
   existingBehavior,
   customForced = false,
 } = {}) => {
-  if (customForced) return "custom";
+  if (customForced) return AI_INTENT_PRESETS.CUSTOM;
   const ng = getEffectiveNewGroupBehavior(engine, newGroupBehavior);
-  if (ng === FRESH_CATEGORIES_BEHAVIOR || ng === IDENTIFY_ONLY_BEHAVIOR) return "fresh-rebuild";
+  if (ng === FRESH_CATEGORIES_BEHAVIOR || ng === IDENTIFY_ONLY_BEHAVIOR) {
+    return AI_INTENT_PRESETS.FRESH_REBUILD;
+  }
   if (
     ng === DEFAULT_AI_NEW_GROUP_BEHAVIOR &&
     (engine === "local" || existingBehavior === DEFAULT_AI_EXISTING_BEHAVIOR)
   ) {
-    return "review-learn";
+    return AI_INTENT_PRESETS.REVIEW_LEARN;
   }
   if (
     ng === TRANSIENT_AI_BEHAVIOR &&
     (engine === "local" || existingBehavior === TRANSIENT_AI_BEHAVIOR)
   ) {
-    return "sort-once";
+    return AI_INTENT_PRESETS.SORT_ONCE;
   }
-  return "custom";
+  return AI_INTENT_PRESETS.CUSTOM;
 };
 
 /**
@@ -145,24 +158,24 @@ export const applyAIIntentPreset = (
   { engine, lastRebuildPreview = true } = {},
 ) => {
   switch (preset) {
-    case "review-learn":
+    case AI_INTENT_PRESETS.REVIEW_LEARN:
       return {
         customForced: false,
         newGroupBehavior: DEFAULT_AI_NEW_GROUP_BEHAVIOR,
         ...(engine === "ollama" ? { existingBehavior: DEFAULT_AI_EXISTING_BEHAVIOR } : {}),
       };
-    case "sort-once":
+    case AI_INTENT_PRESETS.SORT_ONCE:
       return {
         customForced: false,
         newGroupBehavior: TRANSIENT_AI_BEHAVIOR,
         ...(engine === "ollama" ? { existingBehavior: TRANSIENT_AI_BEHAVIOR } : {}),
       };
-    case "fresh-rebuild":
+    case AI_INTENT_PRESETS.FRESH_REBUILD:
       return {
         customForced: false,
         newGroupBehavior: lastRebuildPreview ? IDENTIFY_ONLY_BEHAVIOR : FRESH_CATEGORIES_BEHAVIOR,
       };
-    case "custom":
+    case AI_INTENT_PRESETS.CUSTOM:
     default:
       return { customForced: true };
   }
@@ -227,7 +240,10 @@ export const getWandSummary = ({
     newGroupBehavior: ng,
     existingBehavior,
   });
-  const note = paused && titleLearning && titleLearning !== "off" ? `Note: ${paused}` : null;
+  const note =
+    paused && titleLearning && titleLearning !== AI_TITLE_LEARNING_MODES.OFF
+      ? `Note: ${paused}`
+      : null;
   const tlSuffix =
     !paused && Object.prototype.hasOwnProperty.call(TITLE_LEARNING_SUFFIXES, titleLearning)
       ? TITLE_LEARNING_SUFFIXES[titleLearning]

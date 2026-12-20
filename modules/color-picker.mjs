@@ -5,6 +5,7 @@
 import {
   ARIA_INVALID_ATTR,
   ARIA_LABEL_ATTR,
+  ARIA_PRESSED_ATTR,
   CONFIG,
   DEFAULT_PROGRESS_COLOR,
   DIALOG_SELECTOR,
@@ -18,6 +19,7 @@ import {
   getRuleStops,
   isZenColorName,
   isValidHex,
+  resolveStopColor,
 } from "./config.mjs";
 
 const MOUSEDOWN_EVENT = "mousedown";
@@ -57,13 +59,7 @@ export const fetchZenColorsFromBrowser = () => {
  * Resolve a Zen preset name or hex string to a CSS background value.
  * Returns "" for empty or unrecognized inputs.
  */
-export const swatchBackground = (color) => {
-  if (color && isZenColorName(color)) {
-    return bgForName(color);
-  }
-  if (color && isValidHex(color)) return color;
-  return "";
-};
+export const swatchBackground = (color) => resolveStopColor(color);
 
 /**
  * Paint a swatch element from either a rule object/stop array and gradient style
@@ -229,7 +225,7 @@ export const openPopoverShell = (
     presets.querySelectorAll(".zao-preset").forEach((p) => {
       const active = isPresetActive(p.dataset.zaoColor, selectedValue);
       p.classList.toggle("zao-preset-active", active);
-      p.setAttribute("aria-pressed", active ? "true" : "false");
+      p.setAttribute(ARIA_PRESSED_ATTR, active ? "true" : "false");
     });
   };
 
@@ -250,7 +246,7 @@ export const openPopoverShell = (
     dot.dataset.zaoColor = value;
     dot.style.background = getPresetBackground(preset);
     const active = isPresetActive(value);
-    dot.setAttribute("aria-pressed", active ? "true" : "false");
+    dot.setAttribute(ARIA_PRESSED_ATTR, active ? "true" : "false");
     if (active) dot.classList.add("zao-preset-active");
     dot.title = preset.name;
 

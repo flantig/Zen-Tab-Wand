@@ -19,6 +19,7 @@ import {
   isValidProgressStyle,
 } from "./config.mjs";
 import {
+  AI_TITLE_LEARNING_MODES,
   DEFAULT_AI_EXISTING_BEHAVIOR,
   DEFAULT_AI_NEW_GROUP_BEHAVIOR,
   TRANSIENT_AI_BEHAVIOR,
@@ -374,12 +375,17 @@ export const getAIEngine = () => {
 
 export const getAITitleLearning = () => {
   try {
-    const value = Services.prefs.getStringPref(CONFIG.AI_TITLE_LEARNING_PREF, "off");
-    if (value === "review-save" || value === "review-save-simple") return "review-save-simple";
-    if (value === "review-save-complex") return "review-save-complex";
-    return "off";
+    const value = Services.prefs.getStringPref(
+      CONFIG.AI_TITLE_LEARNING_PREF,
+      AI_TITLE_LEARNING_MODES.OFF,
+    );
+    if (value === "review-save" || value === AI_TITLE_LEARNING_MODES.SIMPLE) {
+      return AI_TITLE_LEARNING_MODES.SIMPLE;
+    }
+    if (value === AI_TITLE_LEARNING_MODES.COMPLEX) return AI_TITLE_LEARNING_MODES.COMPLEX;
+    return AI_TITLE_LEARNING_MODES.OFF;
   } catch {
-    return "off";
+    return AI_TITLE_LEARNING_MODES.OFF;
   }
 };
 
