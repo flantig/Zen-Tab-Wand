@@ -8,6 +8,7 @@ import {
   CONFIG,
   LOG,
   DEFAULT_RULES,
+  DEFAULT_GRADIENT_STYLE,
   DEFAULT_PROGRESS_COLOR,
   DEFAULT_PROGRESS_STYLE,
   DIALOG_SELECTOR,
@@ -23,6 +24,7 @@ import {
   getProgressColor,
   getProgressStyle,
   isProgressColorVisible,
+  migrateGradientStylePref,
 } from "./rules.mjs";
 import {
   applyAIEngineFieldVisibility,
@@ -48,6 +50,7 @@ import {
 console.log(`[ZenTabWand] prefs-ui.mjs loaded — v${BUILD_VERSION}`);
 
 const PREF_HIDDEN_CLASS = "zao-pref-hidden";
+const RULES_EDITOR_SELECTOR = ".zao-rules-editor";
 const PREF_CHANGED_TOPIC = "nsPref:changed";
 
 let settingsObserver = null;
@@ -202,8 +205,9 @@ const DROPDOWN_CONFIGS = {
     ],
   },
   [CONFIG.GRADIENT_STYLE_PREF]: {
-    defaultValue: "left-right",
+    defaultValue: DEFAULT_GRADIENT_STYLE,
     options: [
+      ["none", "None (solid colors)"],
       ["left-right", "Left to right"],
       ["right-left", "Right to left"],
       ["top-bottom", "Top to bottom"],
@@ -842,11 +846,13 @@ const maybeShowLocalWarning = () => {
   });
 };
 
-// Re-run conditional row sync whenever the AI engine or progress appearance
-// prefs change. AI warning modals stay gated strictly on `AI_ENGINE_PREF` so
-// progress style or color updates never trigger them.
+// Re-run conditional row sync whenever the AI engine, gradient/minimal style,
+// or progress appearance prefs change. AI warning modals stay gated strictly
+// on `AI_ENGINE_PREF` so appearance updates never trigger them.
 const OBSERVED_PREFS = [
   CONFIG.AI_ENGINE_PREF,
+  CONFIG.GRADIENT_STYLE_PREF,
+  CONFIG.MINIMAL_STYLE_PREF,
   CONFIG.PROGRESS_STYLE_PREF,
   CONFIG.PROGRESS_COLOR_PREF,
 ];
@@ -859,6 +865,12 @@ const setupEnginePrefObserver = () => {
       for (const d of document.querySelectorAll(DIALOG_SELECTOR)) {
         if (isOurDialog(d)) {
           updateConditionalFields(d);
+          if (
+            data === CONFIG.GRADIENT_STYLE_PREF ||
+            data === CONFIG.MINIMAL_STYLE_PREF
+          ) {
+            d.querySelector(RULES_EDITOR_SELECTOR)?._zaoSyncSwatches?.();
+          }
           if (data === CONFIG.AI_ENGINE_PREF) {
             const engine = getAIEngine();
             // First-time engine warning. Each engine has its own one-shot
@@ -946,10 +958,12 @@ const injectSupportButton = (dialog) => {
 };
 
 const performInject = (dialog) => {
-  if (dialog.querySelector(".zao-rules-editor")) return;
+  if (dialog.querySelector(RULES_EDITOR_SELECTOR)) return;
 
   const content = dialog.querySelector(".sineItemPreferenceDialogContent");
   if (!content) return;
+
+  migrateGradientStylePref();
 
   // Seed the rules pref with defaults on first open if currently empty.
   // keepIncomplete: true so a blank row the user added in a previous session
@@ -994,8 +1008,8 @@ const onOurDialogFound = (dialog) => {
   // so we don't restyle SuperPins or any other mod's section headers.
   dialog.classList.add("zao-our-dialog");
 
-  if (dialog.querySelector(".zao-rules-editor")) {
-    const editor = dialog.querySelector(".zao-rules-editor");
+  if (dialog.querySelector(RULES_EDITOR_SELECTOR)) {
+    const editor = dialog.querySelector(RULES_EDITOR_SELECTOR);
     editor?._zaoRefresh?.("dialog reopened");
     return;
   }
@@ -1003,7 +1017,7 @@ const onOurDialogFound = (dialog) => {
   if (!dialog._zaoOpenWatcher) {
     const watcher = new MutationObserver(() => {
       if (dialog.hasAttribute("open")) {
-        const editor = dialog.querySelector(".zao-rules-editor");
+        const editor = dialog.querySelector(RULES_EDITOR_SELECTOR);
         editor?._zaoRefresh?.("dialog open attr");
         // Re-sync visibility — Sine may have re-rendered controls on reopen.
         updateConditionalFields(dialog);
@@ -1020,7 +1034,7 @@ const onOurDialogFound = (dialog) => {
     // If the dialog was removed mid-poll (user closed the prefs page), abandon —
     // querying a detached node burns CPU and pollutes the console with warnings.
     if (!dialog.isConnected) return;
-    if (dialog.querySelector(".zao-rules-editor")) return;
+    if (dialog.querySelector(RULES_EDITOR_SELECTOR)) return;
     let separator = null;
     for (const lbl of dialog.querySelectorAll(".separator-label")) {
       const text = lbl.textContent.trim();

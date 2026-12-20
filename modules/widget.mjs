@@ -1,7 +1,7 @@
 // Zen Tab Wand — rules editor widget. Watches the rules pref so external
 // changes (right-click menu, AI grow, Import) refresh the table live.
 
-import { CONFIG, LOG, h } from "./config.mjs";
+import { ARIA_LABEL_ATTR, CONFIG, LOG, h } from "./config.mjs";
 import {
   readRulesPref,
   sanitizeRules,
@@ -9,12 +9,14 @@ import {
   readSkipDomainsPref,
   writeSkipDomainsPref,
   getOrderedMatches,
+  getGradientStyle,
+  isMinimalStyle,
 } from "./rules.mjs";
 import {
   mountAnchoredPopover,
-  openColorPopover,
   updateSwatchAppearance,
 } from "./color-picker.mjs";
+import { openRuleColorPopover } from "./rule-color-popover.mjs";
 import {
   openEmojiPopover,
   updateIconButtonAppearance,
@@ -29,6 +31,12 @@ import {
 } from "./custom-icons.mjs";
 
 let rulesPrefObserver = null;
+
+const formatCount = (count, singular, plural = `${singular}s`) =>
+  `${count} ${count === 1 ? singular : plural}`;
+
+const hasRuleChips = (rule) =>
+  (rule.domains?.length || 0) + (rule.titleTerms?.length || 0) > 0;
 
 export const syncLiveGroupAppearances = (rules) => {
   try {
@@ -48,6 +56,32 @@ export const buildRulesEditor = (rules) => {
   const persist = () => {
     writeRulesPref(rules);
     syncLiveGroupAppearances(rules);
+  };
+
+  // Pending inline row-delete confirmation state. Tracks a single row at a time
+  // and detaches its temporary document listeners as soon as the confirm closes.
+  let pendingRemove = null;
+  const clearPendingRemove = ({ restoreFocus = false } = {}) => {
+    if (!pendingRemove) return;
+    const { confirmBtn, removeBtn, onDocClick, onDocKeydown } = pendingRemove;
+    pendingRemove = null;
+    document.removeEventListener("click", onDocClick, true);
+    document.removeEventListener("keydown", onDocKeydown, true);
+    if (confirmBtn.parentNode) {
+      confirmBtn.replaceWith(removeBtn);
+      if (restoreFocus) removeBtn.focus?.();
+    }
+  };
+
+  // Repaint every rule swatch in place from the latest gradient pref without
+  // rebuilding the table DOM (preserves focus, open inputs, and scroll).
+  const syncSwatches = () => {
+    const gradientStyle = getGradientStyle();
+    for (const swatch of container.querySelectorAll(".zao-swatch")) {
+      if (swatch._zaoRule) {
+        updateSwatchAppearance(swatch, swatch._zaoRule, gradientStyle);
+      }
+    }
   };
 
   // Hoisted: helpers defined above render() (e.g. renderPill's remove button)
@@ -119,6 +153,8 @@ export const buildRulesEditor = (rules) => {
     return pill;
   };
 
+  const DUP_HINT_MS = 2200;
+
   const renderAddPill = (rule, key) => {
     const isTitle = key === "titleTerms";
     const addBtn = h("button");
@@ -126,27 +162,66 @@ export const buildRulesEditor = (rules) => {
     addBtn.className = `zao-pill-add ${isTitle ? "zao-title-add" : "zao-domain-add"}`;
     addBtn.textContent = isTitle ? "+T" : "+@";
     addBtn.title = isTitle ? "Add title match" : "Add domain";
-    addBtn.setAttribute("aria-label", addBtn.title);
+    addBtn.setAttribute(ARIA_LABEL_ATTR, addBtn.title);
     addBtn.addEventListener("click", () => {
+      clearPendingRemove();
       const input = h("input");
       input.type = "text";
       input.className = "zao-pill-input";
-      input.placeholder = isTitle ? "title contains..." : "host.com or *.host.com";
+      input.placeholder = isTitle ? "Title text" : "example.com";
+      input.setAttribute(ARIA_LABEL_ATTR, addBtn.title);
 
       let done = false;
-      const commit = () => {
+      let dupTimer = null;
+      let dupHint = null;
+
+      const clearDupFeedback = () => {
+        if (dupTimer) {
+          clearTimeout(dupTimer);
+          dupTimer = null;
+        }
+        input.classList.remove("is-dup-pulse");
+        if (dupHint) {
+          dupHint.remove();
+          dupHint = null;
+        }
+      };
+
+      const showDupFeedback = () => {
+        clearDupFeedback();
+        input.classList.add("is-dup-pulse");
+        dupHint = h("span", {
+          class: "zao-dup-hint",
+          text: "Already in this rule",
+        });
+        dupHint.setAttribute("role", "status");
+        if (input.parentNode) {
+          input.parentNode.insertBefore(dupHint, input.nextSibling);
+        }
+        input.select?.();
+        input.focus?.();
+        dupTimer = setTimeout(clearDupFeedback, DUP_HINT_MS);
+      };
+
+      const commit = (fromBlur = false) => {
         if (done) return;
-        done = true;
         const val = input.value.trim();
-        // Duplicate (type, value) pairs would be indistinguishable to the
-        // pill-drag code below, which identifies pills that way.
-        const isDuplicate = val && (isTitle
-          ? (rule.titleTerms || []).some((t) => t.toLocaleLowerCase() === val.toLocaleLowerCase())
-          : (rule.domains || []).includes(val));
+        // Case-insensitive duplicate check keeps (type, value) keys unique for
+        // pill reordering and warns the user instead of silently dropping input.
+        const lowerVal = val.toLocaleLowerCase();
+        const isDuplicate = Boolean(val) && (rule[key] || []).some(
+          (existing) => existing.toLocaleLowerCase() === lowerVal,
+        );
+        if (isDuplicate && !fromBlur) {
+          showDupFeedback();
+          return;
+        }
+        done = true;
+        clearDupFeedback();
         if (val && !isDuplicate) {
           ensureRuleLists(rule);
           rule[key].push(val);
-          // matchOrder is lazily created — only synced if already present.
+          // matchOrder is lazily created: only synced if already present.
           if (Array.isArray(rule.matchOrder)) {
             rule.matchOrder.push({ type: isTitle ? "title" : "domain", value: val });
           }
@@ -157,14 +232,15 @@ export const buildRulesEditor = (rules) => {
       const cancel = () => {
         if (done) return;
         done = true;
+        clearDupFeedback();
         render();
       };
 
       input.addEventListener("keydown", (e) => {
-        if (e.key === "Enter") { e.preventDefault(); commit(); }
+        if (e.key === "Enter") { e.preventDefault(); commit(false); }
         else if (e.key === "Escape") { e.preventDefault(); cancel(); }
       });
-      input.addEventListener("blur", () => setTimeout(commit, 0));
+      input.addEventListener("blur", () => setTimeout(() => commit(true), 0));
 
       addBtn.replaceWith(input);
       input.focus();
@@ -176,15 +252,21 @@ export const buildRulesEditor = (rules) => {
     const cell = h("div");
     cell.className = "zao-color-cell";
 
-    // <div role="button">, not <button> — a real button's chrome theming fights the circle sizing.
+    // <div role="button">, not <button>: a real button's chrome theming fights the circle sizing.
     const swatch = h("div");
     swatch.className = "zao-swatch";
     swatch.setAttribute("role", "button");
     swatch.setAttribute("tabindex", "0");
-    updateSwatchAppearance(swatch, rule.color, rule.color2);
+    swatch._zaoRule = rule;
+    updateSwatchAppearance(swatch, rule, getGradientStyle());
     const open = (e) => {
       e.stopPropagation();
-      openColorPopover(rule, swatch, persist);
+      clearPendingRemove();
+      openRuleColorPopover(rule, swatch, {
+        gradientStyle: getGradientStyle(),
+        minimalStyle: isMinimalStyle(),
+        onChange: persist,
+      });
     };
     swatch.addEventListener("click", open);
     swatch.addEventListener("keydown", (e) => {
@@ -198,6 +280,7 @@ export const buildRulesEditor = (rules) => {
     updateIconButtonAppearance(icon, rule.icon);
     icon.addEventListener("click", (e) => {
       e.stopPropagation();
+      clearPendingRemove();
       openEmojiPopover(rule, icon, persist);
     });
     cell.appendChild(icon);
@@ -275,9 +358,12 @@ export const buildRulesEditor = (rules) => {
 
     // Only the grip is draggable, so drags can't start from the name/domain inputs.
     const grip = h("div", { class: "zao-row-grip", text: "⋮⋮" });
-    grip.title = "Drag to reorder";
+    grip.title = "Drag to reorder (top rules match first)";
+    grip.tabIndex = 0;
+    grip.setAttribute(ARIA_LABEL_ATTR, grip.title);
     grip.setAttribute("draggable", "true");
     grip.addEventListener("dragstart", (e) => {
+      clearPendingRemove();
       e.dataTransfer.effectAllowed = "move";
       e.dataTransfer.setData("text/zao-rule-idx", String(idx));
       dragFromIdx = idx;
@@ -332,10 +418,53 @@ export const buildRulesEditor = (rules) => {
     removeBtn.className = "zao-remove-row";
     removeBtn.textContent = "×";
     removeBtn.title = "Remove this group";
-    removeBtn.addEventListener("click", () => {
-      rules.splice(idx, 1);
-      persist();
-      render();
+    removeBtn.setAttribute(ARIA_LABEL_ATTR, removeBtn.title);
+    removeBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      if (!hasRuleChips(rule)) {
+        clearPendingRemove();
+        rules.splice(idx, 1);
+        persist();
+        render();
+        return;
+      }
+
+      clearPendingRemove();
+      const confirmBtn = h("button", {
+        class: "zao-remove-confirm",
+        text: "Remove?",
+      });
+      confirmBtn.type = "button";
+      confirmBtn.title = "Confirm removing this group";
+      confirmBtn.setAttribute(ARIA_LABEL_ATTR, confirmBtn.title);
+      confirmBtn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        clearPendingRemove();
+        rules.splice(idx, 1);
+        persist();
+        render();
+      });
+
+      const onDocClick = (ev) => {
+        if (!container.isConnected) {
+          clearPendingRemove();
+          return;
+        }
+        if (ev.target === confirmBtn || confirmBtn.contains?.(ev.target)) return;
+        clearPendingRemove();
+      };
+      const onDocKeydown = (ev) => {
+        if (ev.key !== "Escape") return;
+        ev.preventDefault();
+        ev.stopPropagation();
+        clearPendingRemove({ restoreFocus: true });
+      };
+
+      removeBtn.replaceWith(confirmBtn);
+      pendingRemove = { confirmBtn, removeBtn, onDocClick, onDocKeydown };
+      document.addEventListener("click", onDocClick, true);
+      document.addEventListener("keydown", onDocKeydown, true);
+      confirmBtn.focus?.();
     });
     row.appendChild(removeBtn);
 
@@ -476,19 +605,25 @@ export const buildRulesEditor = (rules) => {
   }
 
   render = () => {
+    clearPendingRemove();
     container.replaceChildren();
 
     const header = h("div");
     header.className = "zao-header";
     header.appendChild(h("div")); // grip column (no label)
-    header.appendChild(h("div")); // color/icon column (no label)
+    const styleCol = h("div", { class: "zao-header-style", text: "Style" });
+    header.appendChild(styleCol);
     const c1 = h("div");
     c1.textContent = "Category";
     header.appendChild(c1);
     const c2 = h("div");
     c2.textContent = "Matches";
     header.appendChild(c2);
-    header.appendChild(h("div")); // remove column
+    const countCol = h("div", {
+      class: "zao-header-count",
+      text: formatCount(rules.length, "rule"),
+    });
+    header.appendChild(countCol);
     container.appendChild(header);
 
     if (rules.length === 0) {
@@ -507,6 +642,7 @@ export const buildRulesEditor = (rules) => {
     addRowBtn.className = "zao-add-row-btn";
     addRowBtn.textContent = "+ Add group";
     addRowBtn.addEventListener("click", () => {
+      clearPendingRemove();
       rules.push({ name: "", domains: [], titleTerms: [] });
       persist();
       render();
@@ -528,8 +664,9 @@ export const buildRulesEditor = (rules) => {
     render();
   };
 
-  // Expando: prefs-ui.mjs calls this when the dialog reopens to pick up edits made while it was closed.
+  // Expando: prefs-ui.mjs calls these when the dialog reopens or appearance prefs change.
   container._zaoRefresh = refreshFromPref;
+  container._zaoSyncSwatches = syncSwatches;
 
   if (rulesPrefObserver) {
     try { Services.prefs.removeObserver(CONFIG.RULES_PREF, rulesPrefObserver); } catch {}
@@ -936,11 +1073,21 @@ export const buildBackupRestoreSection = () => {
         if (validRules) summaryLines.push(`Rules:  ${current.rules} → ${validRules.length}`);
         if (validSkip) summaryLines.push(`Skip:   ${current.skip} → ${validSkip.length}`);
         if (validIcons) summaryLines.push(`Icons:  ${current.icons} → ${validIcons.length}`);
+        const hasImportedMultiStop = Boolean(
+          validRules?.some((rule) => Boolean(rule?.color2 || rule?.color3)),
+        );
+        if (hasImportedMultiStop && getGradientStyle() === "none") {
+          summaryLines.push(
+            "",
+            "Note: gradient stops were saved, but Gradient Style is currently None.",
+          );
+        }
         if (!window.confirm(`Replace your settings?\n\n${summaryLines.join("\n")}`)) return;
         if (validIcons) writeCustomIconsPref(validIcons);
         if (validRules) writeRulesPref(validRules);
         if (validSkip) writeSkipDomainsPref(validSkip);
         if (validRules) syncLiveGroupAppearances(validRules);
+        refreshSummary();
         console.log(`${LOG} imported${validRules ? ` ${validRules.length} rule(s)` : ""}${validSkip ? ` ${validSkip.length} skip-domain(s)` : ""}${validIcons ? ` ${validIcons.length} custom icon(s)` : ""}`);
       } catch (e) {
         console.error(`${LOG} import failed:`, e);
@@ -952,8 +1099,24 @@ export const buildBackupRestoreSection = () => {
   });
   bar.appendChild(importBtn);
 
+  const summary = h("div", { class: "zao-backup-summary" });
+  summary.setAttribute("role", "status");
+  const refreshSummary = () => {
+    const r = (readRulesPref({ keepIncomplete: true }) || []).length;
+    const s = (readSkipDomainsPref() || []).length;
+    const i = readCustomIconsPref().length;
+    summary.textContent = [
+      formatCount(r, "rule"),
+      formatCount(s, "skip domain"),
+      formatCount(i, "icon"),
+    ].join(" \u00b7 ");
+  };
+  refreshSummary();
+  section._zaoRefresh = refreshSummary;
+
   row.appendChild(bar);
   section.appendChild(row);
+  section.appendChild(summary);
   return section;
 };
 

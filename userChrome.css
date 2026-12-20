@@ -1950,3 +1950,130 @@ dialog.zao-preview-dialog {
     transition: none;
   }
 }
+
+/* === v1.1.0 T2.2: Group Rules QoL === */
+
+.zao-header,
+.zao-row,
+.zao-add-row {
+  grid-template-columns: 20px 52px 180px 1fr minmax(72px, auto);
+}
+
+.zao-header-count {
+  justify-self: end;
+  text-align: right;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  color: var(--zao-muted, inherit);
+}
+
+.zao-row .zao-remove-row,
+.zao-row .zao-remove-confirm {
+  justify-self: end;
+}
+
+.zao-row-grip {
+  opacity: 0;
+  transition: opacity 140ms ease;
+}
+
+.zao-row:hover .zao-row-grip,
+.zao-row:focus-within .zao-row-grip,
+.zao-row-grip:focus-visible,
+.zao-row.zao-row-dragging .zao-row-grip {
+  opacity: 0.72;
+}
+
+.zao-row-grip:hover,
+.zao-row-grip:focus-visible {
+  opacity: 1;
+}
+
+.zao-row-grip:focus-visible {
+  outline: 2px solid var(--zao-primary, AccentColor);
+  outline-offset: 2px;
+  border-radius: 3px;
+}
+
+@media (hover: none) {
+  .zao-row-grip {
+    opacity: 0.45;
+  }
+}
+
+.zao-rules-editor .zao-pill,
+.zao-skip-editor .zao-pill {
+  border-radius: 999px;
+}
+
+.zao-pill-add {
+  padding: 2px 9px;
+  font-size: 11px;
+  font-weight: 600;
+  transition: opacity 120ms ease, background-color 120ms ease, border-color 120ms ease;
+}
+
+.zao-pill-add:focus-visible,
+.zao-remove-confirm:focus-visible {
+  outline: 2px solid var(--zao-primary, AccentColor);
+  outline-offset: 1px;
+}
+
+@keyframes zao-dup-shake {
+  0%, 100% { transform: translateX(0); }
+  25% { transform: translateX(-3px); }
+  75% { transform: translateX(3px); }
+}
+
+.zao-pill-input.is-dup-pulse {
+  border-color: var(--zao-danger);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--zao-danger) 22%, transparent);
+  animation: zao-dup-shake 220ms ease-in-out;
+}
+
+.zao-dup-hint {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--zao-danger-ink);
+  white-space: nowrap;
+  padding-inline: 2px;
+}
+
+.zao-remove-confirm {
+  appearance: none;
+  border-radius: 999px;
+  border: 1px solid var(--zao-danger);
+  background: color-mix(in srgb, var(--zao-danger) 14%, transparent);
+  color: var(--zao-danger-ink);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.2;
+  padding: 3px 9px;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
+}
+
+.zao-remove-confirm:hover {
+  background: var(--zao-danger);
+  border-color: var(--zao-danger);
+  color: light-dark(var(--zao-progress-sheen-color), #1a1014);
+}
+
+.zao-backup-summary {
+  font-size: 12px;
+  color: var(--zao-muted, inherit);
+  padding: 0 2px 6px 2px;
+  font-variant-numeric: tabular-nums;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .zao-row-grip,
+  .zao-pill-add,
+  .zao-remove-confirm {
+    transition: none;
+  }
+  .zao-pill-input.is-dup-pulse {
+    animation: none;
+  }
+}
