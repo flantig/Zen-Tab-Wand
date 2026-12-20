@@ -17,7 +17,12 @@ Holds every magic value the rest of the codebase references. No runtime state, n
 | `PRESET_COLORS` | array | The 9 Zen palette colors + hex fallback for picker swatches |
 | `ZEN_COLOR_NAMES` | Set | Set of valid Zen color names for fast lookup |
 | `HEX_BY_NAME` | Map | name → hex (overwritten at runtime by `color-picker.mjs` with live theme values) |
-| `GRADIENT_STYLES` / `DEFAULT_GRADIENT_STYLE` | object / string | Maps stored gradient-style pref values to CSS gradient builders. Default is `"left-right"`. |
+| `GRADIENT_STYLE_MIGRATED_PREF` | string | `"extensions.zen-auto-organize.gradient-style-migrated"` one-shot migration guard pref (never declared in `preferences.json`; also exposed on `CONFIG`). |
+| `GRADIENT_STYLE_KEYS` | array | Ordered list of valid gradient-style pref keys (`"none"` plus the 7 gradient directions). |
+| `FALLBACK_GRADIENT_STYLE` | string | `"left-right"` - fallback builder when migrating legacy multi-stop rules or resolving unknown keys. |
+| `GRADIENT_STYLES` / `DEFAULT_GRADIENT_STYLE` | object / string | Maps stored gradient-style pref values to CSS gradient builders (`"none": null`, multi-stop `...rest`, `"radial"` uses `radial-gradient(circle at center, ...)`). Default is `"none"`. |
+| `getRuleStops(rule)` | fn | Returns non-empty string stops from `[rule.color, rule.color2, rule.color3]` in display order. |
+| `buildGradientCss(stops, style?)` | fn | Builds a CSS gradient string from resolved color stops. Returns `""` for `"none"` or `< 2` stops; unknown keys (including prototype keys) fall back to `"left-right"`. |
 | `isValidHex(s)` | fn | true for `#abc` or `#abcdef` |
 | `isZenColorName(s)` | fn | true if `s` is one of Zen's 9 palette names |
 | `bgForName(name)` | fn | CSS `var(--tab-group-color-name, fallback-hex)` string for swatches |
@@ -37,7 +42,8 @@ MINIMAL_STYLE_PREF            // bool pref for the address-bar styling toggle
 STRICT_RULES_PREF             // bool pref — eject unmatched tabs from rule-named groups
 SORT_BY_RULE_ORDER_PREF       // bool pref (default true) — sort folders by rule rows & tabs by chip order
 MATCH_MODE_PREF               // string: url-only | title-only | url-then-title | title-then-url
-GRADIENT_STYLE_PREF           // string: left-right | right-left | top-bottom | bottom-top | diagonal-down | diagonal-up | radial
+GRADIENT_STYLE_PREF           // string: none | left-right | right-left | top-bottom | bottom-top | diagonal-down | diagonal-up | radial
+GRADIENT_STYLE_MIGRATED_PREF  // bool (internal one-shot migration flag, omitted from preferences.json)
 AI_ENGINE_PREF                // string: "" | "local" | "ollama"
 AI_TITLE_LEARNING_PREF        // string: off | review-save-simple | review-save-complex
 AI_EXISTING_BEHAVIOR_PREF     // "always-add" | "transient"

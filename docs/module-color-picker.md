@@ -5,8 +5,11 @@
 | Name | Notes |
 |---|---|
 | `fetchZenColorsFromBrowser()` | Reads Zen's live computed tab-group palette from the main browser window and overwrites `HEX_BY_NAME` so swatches in the picker match Zen's actual rendered colors. |
-| `updateSwatchAppearance(swatch, color, color2)` | Sets background + title + empty/non-empty state on a swatch div. Shows a gradient preview when both colors are valid. |
+| `swatchBackground(color)` | Resolves a Zen color name or valid hex string to a CSS background value (`""` otherwise). |
+| `updateSwatchAppearance(swatch, ruleOrColor, color2OrStyle?, maybeStyle?)` | Accepts either a rule object/stop array + `gradientStyle` (default `"none"`) or legacy `(color, color2, style?)` strings (default `"left-right"`). Paints solid fill when `"none"` or `< 2` stops, gradient via `buildGradientCss` for 2 to 3 stops, or `.zao-swatch-empty` when empty. |
+| `openPopoverShell(swatch, opts)` | Shared anchored popover shell supporting optional `className`, `buildTop({ container, close, syncActiveDots, refreshFields })` mounted in `.zao-pop-top` above `.zao-presets`, and `buildFields` returning either a DOM element or `{ el, onRefresh }` for live stop/label refreshes. |
 | `openColorPopover(rule, swatch, onChange)` | Opens the popover anchored above `swatch`. `onChange` is called after every preset pick or hex input change so the caller can persist. |
+| `openSingleColorPopover(currentHex, swatch, onChange, opts?)` | Opens a strict-hex single-color popover anchored to `swatch` (used by the inline progress color swatch). |
 
 ## Why fetch Zen colors at runtime
 
@@ -38,6 +41,7 @@ Both call a shared `cleanup()` that removes both listeners.
 | Click preset dot | `rule.color` is the name string (`"blue"`) |
 | Type into first color input | `rule.color` is the hex string (`"#abc123"`) or Zen color name |
 | Type into second color input | `rule.color2` is the hex string (`"#def456"`) or Zen color name |
+| Third color stop (rules layer) | `rule.color3` is the hex string or Zen color name; `cleanRule` compacts `color3` into `color2` if `color2` is empty |
 | Clear an input | matching field is `delete`d |
 
-If only one color is valid, the group renders solid. If both `color` and `color2` are valid, `groups.mjs` applies a two-color linear gradient while keeping `color` as the solid fallback.
+If only one color is valid (or `gradient-style` is `"none"`), the group renders solid using `rule.color`. When `gradient-style` is not `"none"` and 2 to 3 stops are valid, `groups.mjs` builds the CSS gradient via `buildGradientCss` and adds `.zao-has-gradient` plus `--zao-tab-group-gradient`.
