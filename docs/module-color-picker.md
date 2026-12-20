@@ -7,8 +7,7 @@
 | `fetchZenColorsFromBrowser()` | Reads Zen's live computed tab-group palette from the main browser window and overwrites `HEX_BY_NAME` so swatches in the picker match Zen's actual rendered colors. |
 | `swatchBackground(color)` | Resolves a Zen color name or valid hex string to a CSS background value (`""` otherwise). |
 | `updateSwatchAppearance(swatch, ruleOrColor, color2OrStyle?, maybeStyle?)` | Accepts either a rule object/stop array + `gradientStyle` (default `"none"`) or legacy `(color, color2, style?)` strings (default `"left-right"`). Paints solid fill when `"none"` or `< 2` stops, gradient via `buildGradientCss` for 2 to 3 stops, or `.zao-swatch-empty` when empty. |
-| `openPopoverShell(swatch, opts)` | Shared anchored popover shell supporting optional `className`, `buildTop({ container, close, syncActiveDots, refreshFields })` mounted in `.zao-pop-top` above `.zao-presets`, and `buildFields` returning either a DOM element or `{ el, onRefresh }` for live stop/label refreshes. |
-| `openColorPopover(rule, swatch, onChange)` | Opens the popover anchored above `swatch`. `onChange` is called after every preset pick or hex input change so the caller can persist. |
+| `openPopoverShell(swatch, opts)` | Shared anchored popover shell supporting optional `className`, `buildTop({ container, close, syncActiveDots, refreshFields })` mounted in `.zao-pop-top` above `.zao-presets`, and `buildFields` returning either a DOM element or `{ el, onRefresh }` for live stop/label refreshes. Rule rows layer their 3-stop gradient popover on top via `modules/rule-color-popover.mjs`. |
 | `openSingleColorPopover(currentHex, swatch, onChange, opts?)` | Opens a strict-hex single-color popover anchored to `swatch` (used by the inline progress color swatch). |
 
 ## Why fetch Zen colors at runtime

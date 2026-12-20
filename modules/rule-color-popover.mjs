@@ -4,6 +4,7 @@
 import {
   ARIA_INVALID_ATTR,
   ARIA_LABEL_ATTR,
+  ARIA_PRESSED_ATTR,
   ZEN_COLOR_NAMES,
   bgForName,
   buildGradientCss,
@@ -197,7 +198,7 @@ export const openRuleColorPopover = (
         ? `Edit stop ${idx + 1}: ${value}`
         : `Edit stop ${idx + 1}: empty`;
       const stopBtn = createButton("grad-stop-swatch", "", label);
-      stopBtn.setAttribute("aria-pressed", idx === activeIdx ? "true" : "false");
+      stopBtn.setAttribute(ARIA_PRESSED_ATTR, idx === activeIdx ? "true" : "false");
       if (bg) {
         stopBtn.style.background = bg;
       } else {
@@ -300,11 +301,21 @@ export const openRuleColorPopover = (
         const v = hexInput.value.trim();
         const key = getActiveKey();
         if (v === "") {
-          delete rule[key];
-          hexInput.removeAttribute(ARIA_INVALID_ATTR);
-          commitChange();
-          if (previewBar) paintPreviewBar(previewBar);
-          syncActiveDots("");
+          if (isGradient && activeIdx === 1 && isNonEmpty(rule.color3)) {
+            removeRuleStop(rule, 1);
+            activeIdx = clampActiveStop(rule, activeIdx);
+            hexInput.removeAttribute(ARIA_INVALID_ATTR);
+            commitChange();
+            renderTop(syncActiveDots, refreshFields);
+            syncActiveDots(getActiveValue());
+            refreshFields();
+          } else {
+            delete rule[key];
+            hexInput.removeAttribute(ARIA_INVALID_ATTR);
+            commitChange();
+            renderTop(syncActiveDots, refreshFields);
+            syncActiveDots("");
+          }
         } else if (isValidHex(v) || isZenColorName(v)) {
           rule[key] = v;
           hexInput.removeAttribute(ARIA_INVALID_ATTR);

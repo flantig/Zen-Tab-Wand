@@ -467,6 +467,45 @@ describe("openRuleColorPopover DOM & interactions", () => {
       shell.close();
     }
   });
+
+  it("refreshes stop swatches and add-stop button when hexInput is cleared, compacting stop 2 when stop 3 exists", (t) => {
+    installTestDom(t);
+    const rule = { name: "Dev", color: "blue", color2: "purple", color3: "cyan" };
+    const swatch = makeNode("div");
+
+    const shell = openRuleColorPopover(rule, swatch, {
+      gradientStyle: "left-right",
+      minimalStyle: false,
+    });
+    try {
+      // Initially 3 stops -> '+' button is absent.
+      assert.equal(shell.pop.querySelectorAll(".grad-stop-slot").length, 3);
+      assert.equal(shell.pop.querySelector(".grad-add-stop"), null);
+
+      // Select stop 2 (color2) and clear hexInput -> color3 compacts into color2 and '+' re-appears.
+      shell.pop.querySelectorAll(".grad-stop-swatch")[1].click();
+      const hexInput = shell.pop.querySelector(".zao-color-hex");
+      assert.equal(hexInput.value, "purple");
+      hexInput.value = "";
+      hexInput.dispatchEvent({ type: "input" });
+
+      assert.equal(rule.color2, "cyan");
+      assert.equal(rule.color3, undefined);
+      assert.equal(shell.pop.querySelectorAll(".grad-stop-slot").length, 2);
+      assert.equal(shell.pop.querySelector(".grad-add-stop") !== null, true);
+      assert.equal(hexInput.value, "cyan");
+
+      // Clear stop 2 again when no stop 3 exists -> stop 2 swatch updates to .is-empty and '+' stays visible.
+      hexInput.value = "";
+      hexInput.dispatchEvent({ type: "input" });
+      assert.equal(rule.color2, undefined);
+      const stop2Swatch = shell.pop.querySelectorAll(".grad-stop-swatch")[1];
+      assert.equal(stop2Swatch.classList.contains("is-empty"), true);
+      assert.equal(shell.pop.querySelector(".grad-add-stop") !== null, true);
+    } finally {
+      shell.close();
+    }
+  });
 });
 
 describe("widget.mjs Group Rules QoL", () => {
@@ -666,5 +705,68 @@ describe("widget.mjs Group Rules QoL", () => {
     prefs.setStringPref(CONFIG.GRADIENT_STYLE_PREF, "none");
     assert.equal(syncCalls, 2);
     assert.equal(swatch.style.background, bgForName("blue"));
+  });
+
+  it("does not re-render or detach swatch during self-writes from openRuleColorPopover", (t) => {
+    const { doc, body } = installTestDom(t);
+    const { prefs, restore } = installMockServices({
+      [CONFIG.GRADIENT_STYLE_PREF]: "left-right",
+      [CONFIG.MINIMAL_STYLE_PREF]: false,
+    });
+    t.after(restore);
+
+    // Key order intentionally differs from cleanRule() output (icon/matchOrder before domains)
+    // so an unguarded rulesPrefObserver would see JSON inequality and call render().
+    const rules = [
+      {
+        name: "Dev",
+        icon: "🛠️",
+        matchOrder: [{ type: "domain", value: "github.com" }],
+        color: "blue",
+        color2: "purple",
+        color3: "cyan",
+        domains: ["github.com"],
+        titleTerms: [],
+      },
+    ];
+    const editor = buildRulesEditor(rules);
+    body.appendChild(editor);
+
+    const swatch = editor.querySelector(".zao-swatch");
+    swatch.click();
+    const pop = doc.querySelector(".zao-rule-popover");
+    assert.equal(pop !== null, true);
+
+    // Edit stop 1 via preset click: swatch must stay mounted (not replaced by render()).
+    const greenDot = pop.querySelector('.zao-preset[data-zao-color="green"]');
+    const dot = greenDot || pop.querySelectorAll(".zao-preset").find((p) => p.dataset.zaoColor === "green");
+    assert.equal(Boolean(dot), true);
+    dot.click();
+
+    assert.equal(editor.querySelector(".zao-swatch"), swatch);
+    assert.equal(rules[0].color, "green");
+
+    // Clear stop 2 on a 3-stop rule via hexInput: swatch stays attached and subsequent edits persist.
+    pop.querySelectorAll(".grad-stop-swatch")[1].click();
+    const hexInput = pop.querySelector(".zao-color-hex");
+    hexInput.value = "";
+    hexInput.dispatchEvent({ type: "input" });
+
+    assert.equal(editor.querySelector(".zao-swatch"), swatch);
+    assert.equal(rules[0].color2, "cyan");
+    assert.equal(rules[0].color3, undefined);
+
+    // Subsequent edit in the same open popover must still mutate the live rule and persist.
+    hexInput.value = "#123456";
+    hexInput.dispatchEvent({ type: "input" });
+
+    assert.equal(editor.querySelector(".zao-swatch"), swatch);
+    const persisted = JSON.parse(prefs.getStringPref(CONFIG.RULES_PREF, "[]"));
+    assert.equal(persisted[0].color, "green");
+    assert.equal(persisted[0].color2, "#123456");
+    assert.equal(persisted[0].icon, "🛠️");
+    assert.deepEqual(persisted[0].matchOrder, [{ type: "domain", value: "github.com" }]);
+
+    pressKey(hexInput, "Escape");
   });
 });

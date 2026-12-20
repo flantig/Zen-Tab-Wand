@@ -1773,6 +1773,7 @@ dialog.zao-preview-dialog {
   --zao-note-warn: light-dark(#7d4e00, #e9c96c);
   --zao-danger: light-dark(#c50042, #e0656d);
   --zao-danger-ink: light-dark(#8a002d, #ffd2d5);
+  --zao-on-danger: light-dark(#ffffff, #1a1014);
 
   --zao-tooltip-bg: light-dark(#1e1d26, #14131a);
   --zao-tooltip-edge: light-dark(rgba(21, 20, 26, 0.16), rgba(251, 251, 254, 0.18));
@@ -1882,12 +1883,6 @@ dialog.zao-preview-dialog {
   font-size: 11px;
   cursor: pointer;
   transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
-}
-
-.grad-stop-remove:hover {
-  background: var(--zao-danger, #c50042);
-  border-color: var(--zao-danger, #c50042);
-  color: #ffffff; /* dupe:allow semantic contrast on danger fill, unrelated to progress sheen */
 }
 
 .grad-add-stop {
@@ -2054,10 +2049,11 @@ dialog.zao-preview-dialog {
   transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
 }
 
+.grad-stop-remove:hover,
 .zao-remove-confirm:hover {
   background: var(--zao-danger);
   border-color: var(--zao-danger);
-  color: light-dark(var(--zao-progress-sheen-color), #1a1014);
+  color: var(--zao-on-danger);
 }
 
 .zao-backup-summary {

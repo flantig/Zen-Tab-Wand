@@ -14,10 +14,8 @@ import {
   PRESET_COLORS,
   HEX_BY_NAME,
   h,
-  bgForName,
   buildGradientCss,
   getRuleStops,
-  isZenColorName,
   isValidHex,
   resolveStopColor,
 } from "./config.mjs";
@@ -284,60 +282,6 @@ export const openPopoverShell = (
   }));
 
   return { pop, presets, close, syncActiveDots, refreshFields };
-};
-
-// Open the color popover anchored above the given swatch element.
-// `onChange` is called whenever the rule's color is mutated (so the caller can persist).
-export const openColorPopover = (rule, swatch, onChange) => {
-  let hexInput; // declared up here so preset clicks can mirror the primary color
-
-  openPopoverShell(swatch, {
-    getPresetValue: (preset) => preset.name,
-    getPresetBackground: (preset) => bgForName(preset.name),
-    isPresetActive: (dotValue, selected = rule.color) => dotValue === selected,
-    onSelectPreset: (_preset, name) => {
-      rule.color = name;
-      onChange();
-      updateSwatchAppearance(swatch, name, rule.color2);
-      if (hexInput) hexInput.value = name;
-    },
-    buildFields: ({ close }) => {
-      const fields = h("div", { class: "zao-color-fields" });
-      const makeHexInput = (key, placeholder) => {
-        const input = h("input");
-        input.type = "text";
-        input.className = "zao-color-hex";
-        input.placeholder = placeholder;
-        input.value = rule[key] || "";
-        input.spellcheck = false;
-        input.addEventListener("input", () => {
-          const v = input.value.trim();
-          if (v === "") {
-            delete rule[key];
-            onChange();
-            updateSwatchAppearance(swatch, rule.color, rule.color2);
-          } else if (isValidHex(v) || isZenColorName(v)) {
-            rule[key] = v;
-            onChange();
-            updateSwatchAppearance(swatch, rule.color, rule.color2);
-          }
-        });
-        input.addEventListener("keydown", (e) => {
-          if (e.key === "Enter" || e.key === "Escape") {
-            e.preventDefault();
-            e.stopPropagation();
-            close({ restoreFocus: true });
-          }
-        });
-        input.addEventListener("click", (e) => e.stopPropagation());
-        return input;
-      };
-      hexInput = makeHexInput("color", "#start or name");
-      fields.appendChild(hexInput);
-      fields.appendChild(makeHexInput("color2", "#end or name"));
-      return fields;
-    },
-  });
 };
 
 /**

@@ -53,8 +53,14 @@ export const buildRulesEditor = (rules) => {
   const container = h("div");
   container.className = "zao-rules-editor";
 
+  let isPersistingRules = false;
   const persist = () => {
-    writeRulesPref(rules);
+    isPersistingRules = true;
+    try {
+      writeRulesPref(rules);
+    } finally {
+      isPersistingRules = false;
+    }
     syncLiveGroupAppearances(rules);
   };
 
@@ -675,6 +681,7 @@ export const buildRulesEditor = (rules) => {
   rulesPrefObserver = {
     observe(_, topic, data) {
       if (topic !== "nsPref:changed" || data !== CONFIG.RULES_PREF) return;
+      if (isPersistingRules) return;
       if (!container.isConnected) {
         try { Services.prefs.removeObserver(CONFIG.RULES_PREF, rulesPrefObserver); } catch {}
         rulesPrefObserver = null;
