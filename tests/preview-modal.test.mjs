@@ -1,9 +1,15 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 
-import { CONFIG } from "../modules/config.mjs";
+import { CONFIG, bgForName, buildGradientCss } from "../modules/config.mjs";
+import {
+  DEFAULT_AI_EXISTING_BEHAVIOR,
+  DEFAULT_AI_NEW_GROUP_BEHAVIOR,
+} from "../modules/ai-engine-fields.mjs";
+import { handleOrganizeClick, resetActiveRunForTests } from "../modules/click-handler.mjs";
 import { showPreviewModal } from "../modules/preview-modal.mjs";
 import { createDeferred, createFakeZenEnv } from "./helpers/fake-gbrowser.mjs";
+import { installMockServices } from "./helpers/mock-prefs.mjs";
 
 const makeTab = (id, hostname, title = `Tab ${id}`) => ({
   tabId: id,
@@ -643,5 +649,91 @@ describe("showPreviewModal AbortSignal", () => {
     assert.equal(await promise, null);
     assertCleanAbort(getDialog, getWinListenerCount);
     assert.equal(getClosedCount(), 1);
+  });
+});
+
+describe("handleOrganizeClick -> showPreviewModal integration", () => {
+  it("forwards rules and Review & Learn behaviors so footer meta and rule dots render live state", async (t) => {
+    const env = createFakeZenEnv({ workspaces: ["ws-a"], activeWorkspace: "ws-a" });
+    const restoreEnv = env.install();
+    const { restore: restoreServices } = installMockServices({
+      [CONFIG.AI_ENGINE_PREF]: "ollama",
+      [CONFIG.AI_OLLAMA_HOST_PREF]: "http://127.0.0.1:11434",
+      [CONFIG.AI_OLLAMA_MODEL_PREF]: "test-model",
+      [CONFIG.AI_NEW_GROUP_BEHAVIOR_PREF]: DEFAULT_AI_NEW_GROUP_BEHAVIOR,
+      [CONFIG.AI_EXISTING_BEHAVIOR_PREF]: DEFAULT_AI_EXISTING_BEHAVIOR,
+      [CONFIG.GRADIENT_STYLE_PREF]: "left-right",
+      [CONFIG.MINIMAL_STYLE_PREF]: false,
+      [CONFIG.RULES_PREF]: JSON.stringify([
+        { name: "Dev", color: "blue", color2: "cyan", domains: ["github.com"] },
+      ]),
+    });
+    const prevFetch = globalThis.fetch;
+    const encoder = new TextEncoder();
+    globalThis.fetch = async (url) => {
+      if (String(url).includes("/api/tags")) {
+        return { ok: true, json: async () => ({ models: [{ name: "test-model" }] }) };
+      }
+      return {
+        ok: true,
+        body: new ReadableStream({
+          start(controller) {
+            controller.enqueue(
+              encoder.encode(`${JSON.stringify({ response: JSON.stringify({ "0": "Dev", "1": "Cooking" }), done: true })}\n`),
+            );
+            controller.close();
+          },
+        }),
+      };
+    };
+
+    t.after(() => {
+      resetActiveRunForTests();
+      globalThis.fetch = prevFetch;
+      restoreServices();
+      restoreEnv();
+    });
+
+    env.addTab("ws-a", { url: "https://gitlab.com/org/repo", title: "GitLab Repo" });
+    env.addTab("ws-a", { url: "https://recipes.test/pasta", title: "Pasta" });
+
+    let modalDialog = null;
+    const origCreate = env.document.createElementNS.bind(env.document);
+    env.document.createElementNS = (ns, tag) => {
+      const el = origCreate(ns, tag);
+      el.focus = () => {};
+      if (tag === "dialog") {
+        el.showModal = () => {
+          el.open = true;
+          modalDialog = el;
+        };
+        el.close = () => {
+          el.open = false;
+        };
+      }
+      return el;
+    };
+
+    const runPromise = handleOrganizeClick({ now: () => 5000 });
+    while (!modalDialog) {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+
+    const footerMeta = modalDialog.querySelector(".pm-footer-meta").textContent;
+    assert.notEqual(footerMeta, "No rules changed");
+    assert.equal(footerMeta, "Saves 1 rule, 1 domain");
+
+    const devToggle = modalDialog.querySelector('[data-pm-toggle-group="Dev"]');
+    assert.ok(devToggle, "Dev existing-group row rendered");
+    const dot = devToggle.querySelector(".pm-rule-dot");
+    assert.ok(dot, "Dev rule dot rendered");
+    assert.equal(dot.classList.contains("is-neutral"), false);
+    assert.equal(
+      dot.style.getPropertyValue("background"),
+      buildGradientCss([bgForName("blue"), bgForName("cyan")], "left-right"),
+    );
+
+    click(findBtnByText(modalDialog, "Cancel"));
+    await runPromise;
   });
 });

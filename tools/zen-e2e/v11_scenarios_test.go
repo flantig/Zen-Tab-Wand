@@ -51,6 +51,8 @@ func TestV11SettingsChecks(t *testing.T) {
 		AIEngineOffValue: "off",
 	}, "ai")
 	evalSettingsChecks(report, settingsProbeResult{
+		SkipPillRadius:    "999px",
+		HasRemoveConfirm:  true,
 		ReopenIdempotent:  true,
 		NestedButtonCount: 0,
 	}, "data")
@@ -67,6 +69,17 @@ func TestV11SettingsChecks(t *testing.T) {
 	}, "appearance")
 	if bad.AllPassed() {
 		t.Fatal("expected invalid settings-v11 appearance probe to fail")
+	}
+
+	badData := &ScenarioReport{Scenario: scenarioSettingsV11}
+	evalSettingsChecks(badData, settingsProbeResult{
+		SkipPillRadius:    "6px",
+		HasRemoveConfirm:  false,
+		ReopenIdempotent:  true,
+		NestedButtonCount: 0,
+	}, "data")
+	if badData.AllPassed() {
+		t.Fatal("expected invalid settings-v11 data probe to fail")
 	}
 }
 

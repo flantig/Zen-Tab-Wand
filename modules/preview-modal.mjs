@@ -7,15 +7,14 @@
 
 import {
   ARIA_LABEL_ATTR,
+  ARIA_PRESSED_ATTR,
   CONFIG,
   DEFAULT_GRADIENT_STYLE,
   LOG,
-  bgForName,
   buildGradientCss,
   getRuleStops,
   h,
-  isValidHex,
-  isZenColorName,
+  resolveStopColor,
 } from "./config.mjs";
 import {
   LOCAL_PAGE_LABEL,
@@ -43,12 +42,6 @@ const isFn = (value) => typeof value === "function";
 const plural = (count, singular, pluralWord = `${singular}s`) =>
   `${count} ${count === 1 ? singular : pluralWord}`;
 
-const resolveStopColor = (value) => {
-  if (isZenColorName(value)) return bgForName(value);
-  if (isValidHex(value)) return value;
-  return "";
-};
-
 const readPrefSafe = (getter, prefName, fallback) => {
   try {
     const prefs = globalThis.Services?.prefs;
@@ -64,7 +57,7 @@ const makeButton = ({ className, text, ariaLabel, ariaPressed, dataAttrs = {} })
   btn.setAttribute("type", "button");
   if (text != null) btn.textContent = text;
   if (ariaLabel) btn.setAttribute(ARIA_LABEL_ATTR, ariaLabel);
-  if (ariaPressed !== undefined) btn.setAttribute("aria-pressed", ariaPressed ? "true" : "false");
+  if (ariaPressed !== undefined) btn.setAttribute(ARIA_PRESSED_ATTR, ariaPressed ? "true" : "false");
   for (const [key, value] of Object.entries(dataAttrs)) {
     btn.setAttribute(key, String(value));
   }
@@ -202,7 +195,7 @@ export const showPreviewModal = ({
       hideTooltip();
       showTitles = !showTitles;
       showTitlesBtn.textContent = showTitles ? "Hide titles" : "Show titles";
-      showTitlesBtn.setAttribute("aria-pressed", showTitles ? "true" : "false");
+      showTitlesBtn.setAttribute(ARIA_PRESSED_ATTR, showTitles ? "true" : "false");
       render();
     });
     headerActions.appendChild(showTitlesBtn);
