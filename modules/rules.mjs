@@ -458,7 +458,7 @@ export const getAIExistingBehavior = () => {
 /**
  * Read the effective new-group behavior for the active AI engine.
  * Applies non-destructive read-time coercion via `getEffectiveNewGroupBehavior`
- * so Ollama-only values ("prompt", "identify-only") act as "auto-add" under
+ * so the Ollama-only value ("prompt") acts as "auto-add" under
  * Local while staying intact in prefs if the user switches back to Ollama.
  */
 export const getAINewGroupBehavior = () => {

@@ -162,7 +162,7 @@ describe("ai-engine-fields new-group behavior helpers", () => {
   it("returns allowed sets for valid engines and null for unknown/prototype keys", () => {
     assert.deepEqual(
       [...getAllowedNewGroupOptions("local")],
-      [DEFAULT_AI_NEW_GROUP_BEHAVIOR, "transient", "fresh-categories"],
+      [DEFAULT_AI_NEW_GROUP_BEHAVIOR, "transient", "fresh-categories", "identify-only"],
     );
     assert.deepEqual(
       [...getAllowedNewGroupOptions("ollama")],
@@ -179,12 +179,9 @@ describe("ai-engine-fields new-group behavior helpers", () => {
     }
   });
 
-  it("coerces Ollama-only choices under local and preserves valid choices under ollama/off", () => {
+  it("coerces Ollama-only prompt choice under local and preserves valid choices under ollama/off", () => {
     assert.equal(getEffectiveNewGroupBehavior("local", "prompt"), DEFAULT_AI_NEW_GROUP_BEHAVIOR);
-    assert.equal(
-      getEffectiveNewGroupBehavior("local", "identify-only"),
-      DEFAULT_AI_NEW_GROUP_BEHAVIOR,
-    );
+    assert.equal(getEffectiveNewGroupBehavior("local", "identify-only"), "identify-only");
     assert.equal(getEffectiveNewGroupBehavior("local", "transient"), "transient");
     assert.equal(getEffectiveNewGroupBehavior("local", "fresh-categories"), "fresh-categories");
 
@@ -344,7 +341,7 @@ describe("updateConditionalFields regression", () => {
 
       // dupe:allow ARIA attribute name under test
       const ARIA_HIDDEN = "aria-hidden";
-      const ollamaOnly = new Set(["prompt", "identify-only"]);
+      const ollamaOnly = new Set(["prompt"]);
       const expectedSelected = [];
       for (const item of newGroupDropdown.items) {
         const value = item.dataset.value;
@@ -420,10 +417,10 @@ describe("updateConditionalFields regression", () => {
     prefs.setStringPref(CONFIG.AI_ENGINE_PREF, "ollama");
     assertNewGroupState("ollama", "prompt", "prompt");
 
-    // Repeat ollama -> local -> ollama with "identify-only".
+    // Repeat ollama -> local -> ollama with "identify-only" (now allowed under local).
     prefs.setStringPref(CONFIG.AI_NEW_GROUP_BEHAVIOR_PREF, "identify-only");
     prefs.setStringPref(CONFIG.AI_ENGINE_PREF, "local");
-    assertNewGroupState("local", DEFAULT_AI_NEW_GROUP_BEHAVIOR, "identify-only");
+    assertNewGroupState("local", "identify-only", "identify-only");
 
     prefs.setStringPref(CONFIG.AI_ENGINE_PREF, "ollama");
     assertNewGroupState("ollama", "identify-only", "identify-only");

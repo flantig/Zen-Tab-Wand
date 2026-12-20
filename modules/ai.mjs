@@ -1124,6 +1124,9 @@ export const applyPass2 = (pass2Result, workspaceId, rules) => {
   let newRulesCreated = 0;
   const rulePatches = Array.isArray(pass2Result.rulePatches) ? pass2Result.rulePatches : [];
   const isAutoAdd = newGroupBehavior === DEFAULT_AI_NEW_GROUP_BEHAVIOR;
+  // Prompt mode uses Zen's edit dialog with no preview modal, so avoid unreviewed domain writes.
+  const canSaveExistingDomain =
+    existingBehavior === DEFAULT_AI_EXISTING_BEHAVIOR && newGroupBehavior !== "prompt";
   const domainAdditions = [];
   const newRuleAdditions = [];
 
@@ -1167,7 +1170,7 @@ export const applyPass2 = (pass2Result, workspaceId, rules) => {
         gBrowser.moveTabToExistingGroup(tab, groupEl);
         movedToExisting++;
       }
-      if (isSavedRule && existingBehavior === DEFAULT_AI_EXISTING_BEHAVIOR && a.tabInfo?.hostname) {
+      if (isSavedRule && canSaveExistingDomain && a.tabInfo?.hostname) {
         domainAdditions.push({ groupName: a.groupName, hostname: a.tabInfo.hostname });
       }
     } catch (e) {
@@ -1196,7 +1199,7 @@ export const applyPass2 = (pass2Result, workspaceId, rules) => {
         continue;
       }
       movedToExisting += entries.length;
-      if (existingBehavior === DEFAULT_AI_EXISTING_BEHAVIOR) {
+      if (canSaveExistingDomain) {
         for (const { hostname } of entries) {
           if (hostname) domainAdditions.push({ groupName, hostname });
         }

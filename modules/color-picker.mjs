@@ -8,11 +8,14 @@ import {
   CONFIG,
   DEFAULT_PROGRESS_COLOR,
   DIALOG_SELECTOR,
+  FALLBACK_GRADIENT_STYLE,
   LOG,
   PRESET_COLORS,
   HEX_BY_NAME,
   h,
   bgForName,
+  buildGradientCss,
+  getRuleStops,
   isZenColorName,
   isValidHex,
 } from "./config.mjs";
@@ -50,7 +53,11 @@ export const fetchZenColorsFromBrowser = () => {
   }
 };
 
-const swatchBackground = (color) => {
+/**
+ * Resolve a Zen preset name or hex string to a CSS background value.
+ * Returns "" for empty or unrecognized inputs.
+ */
+export const swatchBackground = (color) => {
   if (color && isZenColorName(color)) {
     return bgForName(color);
   }
@@ -58,18 +65,54 @@ const swatchBackground = (color) => {
   return "";
 };
 
-export const updateSwatchAppearance = (swatch, color, color2) => {
-  const bg1 = swatchBackground(color);
-  const bg2 = swatchBackground(color2);
-  if (!bg1 && !bg2) {
+/**
+ * Paint a swatch element from either a rule object/stop array and gradient style
+ * or legacy `(color, color2, style)` string arguments. Falls back to solid fill
+ * when `gradientStyle` is "none" or fewer than two resolved stops exist.
+ */
+export const updateSwatchAppearance = (
+  swatch,
+  ruleOrColor,
+  color2OrStyle = "",
+  maybeStyle = undefined,
+) => {
+  let rawStops;
+  let gradientStyle;
+  if (ruleOrColor && typeof ruleOrColor === "object") {
+    rawStops = Array.isArray(ruleOrColor)
+      ? ruleOrColor.filter((v) => typeof v === "string" && v.trim() !== "")
+      : getRuleStops(ruleOrColor);
+    gradientStyle = color2OrStyle || "none";
+  } else {
+    rawStops = [ruleOrColor, color2OrStyle].filter(
+      (v) => typeof v === "string" && v.trim() !== "",
+    );
+    gradientStyle = maybeStyle ?? FALLBACK_GRADIENT_STYLE;
+  }
+
+  const resolved = rawStops
+    .map((raw) => ({ raw, bg: swatchBackground(raw) }))
+    .filter((stop) => stop.bg);
+  if (resolved.length === 0) {
     swatch.style.background = "";
     swatch.classList.add("zao-swatch-empty");
     swatch.title = "Click to pick a color";
     return;
   }
+
   swatch.classList.remove("zao-swatch-empty");
-  swatch.style.background = bg1 && bg2 ? `linear-gradient(90deg, ${bg1}, ${bg2})` : (bg1 || bg2);
-  swatch.title = bg1 && bg2 ? `Gradient: ${color} to ${color2}` : `Color: ${color || color2}`;
+  const gradientCss = buildGradientCss(
+    resolved.map((stop) => stop.bg),
+    gradientStyle,
+  );
+  if (gradientCss) {
+    swatch.style.background = gradientCss;
+    swatch.title = `Gradient: ${resolved.map((stop) => stop.raw).join(" to ")}`;
+    return;
+  }
+
+  swatch.style.background = resolved[0].bg;
+  swatch.title = `Color: ${resolved[0].raw}`;
 };
 
 /**
@@ -155,18 +198,32 @@ export const mountAnchoredPopover = (
 
 /**
  * Open a shared color popover shell anchored to `swatch`.
- * Builds keyboard-accessible preset dots from `PRESET_COLORS` and mounts the
- * popover via `mountAnchoredPopover`.
+ * Mounts an optional `.zao-pop-top` region above keyboard-accessible preset dots
+ * and supports either a plain DOM node or `{ el, onRefresh }` from `buildFields`
+ * so multi-stop callers can refresh hex inputs and action labels in place.
  */
-const openPopoverShell = (swatch, { getPresetValue, getPresetBackground, isPresetActive, onSelectPreset, buildFields }) => {
+export const openPopoverShell = (
+  swatch,
+  {
+    className = "",
+    getPresetValue,
+    getPresetBackground,
+    isPresetActive,
+    onSelectPreset,
+    buildTop,
+    buildFields,
+  },
+) => {
   const pop = h("div");
-  pop.className = "zao-color-popover";
+  pop.className = className ? `zao-color-popover ${className}` : "zao-color-popover";
 
   const presets = h("div");
   presets.className = "zao-presets";
 
   let closePopover = () => {};
+  let refreshFieldsFn = null;
   const close = (opts) => closePopover(opts);
+  const refreshFields = () => refreshFieldsFn?.();
 
   const syncActiveDots = (selectedValue) => {
     presets.querySelectorAll(".zao-preset").forEach((p) => {
@@ -175,6 +232,13 @@ const openPopoverShell = (swatch, { getPresetValue, getPresetBackground, isPrese
       p.setAttribute("aria-pressed", active ? "true" : "false");
     });
   };
+
+  if (buildTop) {
+    const top = h("div");
+    top.className = "zao-pop-top";
+    pop.appendChild(top);
+    buildTop({ container: top, close, syncActiveDots, refreshFields });
+  }
 
   for (const preset of PRESET_COLORS) {
     const value = getPresetValue(preset);
@@ -204,8 +268,15 @@ const openPopoverShell = (swatch, { getPresetValue, getPresetBackground, isPrese
   }
   pop.appendChild(presets);
 
-  const fields = buildFields({ close, syncActiveDots });
-  if (fields) pop.appendChild(fields);
+  const fieldsResult = buildFields({ close, syncActiveDots });
+  if (fieldsResult) {
+    const isDescriptor = typeof fieldsResult === "object" && "el" in fieldsResult;
+    const fieldsEl = isDescriptor ? fieldsResult.el : fieldsResult;
+    if (fieldsEl) pop.appendChild(fieldsEl);
+    if (isDescriptor && fieldsResult.onRefresh) {
+      refreshFieldsFn = fieldsResult.onRefresh;
+    }
+  }
 
   const focusTarget =
     pop.querySelector?.("input") ||
@@ -216,7 +287,7 @@ const openPopoverShell = (swatch, { getPresetValue, getPresetBackground, isPrese
     focusEl: focusTarget,
   }));
 
-  return { pop, presets, close, syncActiveDots };
+  return { pop, presets, close, syncActiveDots, refreshFields };
 };
 
 // Open the color popover anchored above the given swatch element.

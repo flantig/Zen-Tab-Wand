@@ -277,7 +277,7 @@ describe("rules.mjs", () => {
     prefs.setStringPref(CONFIG.AI_NEW_GROUP_BEHAVIOR_PREF, "identify-only");
     assert.equal(getAINewGroupBehavior(), "identify-only");
     prefs.setStringPref(CONFIG.AI_ENGINE_PREF, "local");
-    assert.equal(getAINewGroupBehavior(), DEFAULT_AI_NEW_GROUP_BEHAVIOR);
+    assert.equal(getAINewGroupBehavior(), "identify-only");
     assert.equal(
       prefs.getStringPref(CONFIG.AI_NEW_GROUP_BEHAVIOR_PREF, ""),
       "identify-only",
