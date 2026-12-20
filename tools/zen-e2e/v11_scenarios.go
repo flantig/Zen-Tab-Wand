@@ -2,17 +2,21 @@ package main
 
 import (
 	"context"
+	_ "embed"
 	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
+	"time"
 )
 
 const (
-	previewWideWidth  = 1280
-	previewWideHeight = 800
-	previewSlimWidth  = 500
-	previewSlimHeight = 800
+	previewWideWidth   = 1280
+	previewWideHeight  = 1000
+	previewSlimWidth   = 500
+	previewSlimHeight  = 800
+	settingsTallHeight = 1200
+	transitionSettle   = 180 * time.Millisecond
 )
 
 type settingsProbeResult struct {
@@ -29,6 +33,9 @@ type settingsProbeResult struct {
 	ReopenIdempotent   bool   `json:"reopenIdempotent"`
 	AIEngineOffValue   string `json:"aiEngineOffValue"`
 	HasRightTabSummary bool   `json:"hasRightTabSummary"`
+	IntentCardCount    int    `json:"intentCardCount"`
+	RadioDotCount      int    `json:"radioDotCount"`
+	DrawerOpen         bool   `json:"drawerOpen"`
 }
 
 type previewProbeResult struct {
@@ -62,210 +69,10 @@ const countNestedButtons = (root) => {
 };
 `
 
-const settingsV11StepJS = countNestedButtonsJS + `
-const [modID, step] = arguments;
-const base = "chrome://sine/content/" + modID + "/modules/";
-const mod = async (name) => import(base + name);
-const key = "__zaoV11SettingsState";
-return (async () => {
-  const { CONFIG } = await mod("config.mjs");
-  const { installSettingsTabs } = await mod("prefs-tabs.mjs");
-  const { installTactileSwitches, alignSettingRows } = await mod("prefs-switches.mjs");
-  const { buildAIPanel, teardownAIPanelObserver } = await mod("prefs-ai-panel.mjs");
-  const { openRuleColorPopover } = await mod("rule-color-popover.mjs");
-  const {
-    buildRulesEditor,
-    buildSkipDomainsEditor,
-    buildCustomIconsEditor,
-    buildBackupRestoreSection,
-    teardownRulesPrefObserver,
-    teardownSkipPrefObserver,
-  } = await mod("widget.mjs");
-  const el = (tag, cls = "") => {
-    const node = document.createElementNS("http://www.w3.org/1999/xhtml", tag);
-    if (cls) node.className = cls;
-    return node;
-  };
+//go:embed js/settings_v11.js
+var settingsV11Body string
 
-  const ensureDialog = () => {
-    if (window[key]?.dialog?.isConnected) return window[key];
-    const dialog = el("dialog", "zao-our-dialog");
-    dialog.style.cssText = "width: 760px; max-width: 96vw; max-height: 90vh; padding: 16px;";
-    const makeRow = (pref, labelText, inputType = "checkbox") => {
-      const row = el("div", "zen-setting-row");
-      const lbl = el("label");
-      lbl.textContent = labelText;
-      const ctrl = el(inputType === "menulist" ? "select" : "input");
-      if (inputType !== "menulist") ctrl.type = inputType;
-      ctrl.setAttribute("preference", pref);
-      ctrl.id = pref;
-      row.appendChild(lbl);
-      row.appendChild(ctrl);
-      return row;
-    };
-    const makeSep = (labelText) => {
-      const sep = el("div", "zen-settings-separator");
-      sep.setAttribute("data-label", labelText);
-      const t = el("span", "separator-label");
-      t.textContent = labelText;
-      sep.appendChild(t);
-      return sep;
-    };
-    const box = el("div", "sineItemPreferenceDialogContent");
-    box.appendChild(makeSep("Group Rules"));
-    const rulesEditor = buildRulesEditor([
-      { name: "Dev", color: "blue", color2: "cyan", color3: "purple", domains: ["github.com"], titleTerms: [] },
-    ]);
-    box.appendChild(rulesEditor);
-    box.appendChild(makeSep("Look & Feel"));
-    box.appendChild(makeRow(CONFIG.MINIMAL_STYLE_PREF, "Minimal style"));
-    box.appendChild(makeRow(CONFIG.GRADIENT_STYLE_PREF, "Gradient style", "menulist"));
-    box.appendChild(makeRow(CONFIG.PROGRESS_STYLE_PREF, "Progress style", "menulist"));
-    box.appendChild(makeRow(CONFIG.PROGRESS_FILL_BY_TABS_PREF, "Fill by tabs"));
-    box.appendChild(makeSep("Rule Behavior"));
-    box.appendChild(makeRow(CONFIG.SORT_BY_RULE_ORDER_PREF, "Sort by rule order"));
-    box.appendChild(makeRow(CONFIG.STRICT_RULES_PREF, "Strict rules"));
-    box.appendChild(makeRow(CONFIG.MATCH_MODE_PREF, "Match mode", "menulist"));
-    box.appendChild(makeSep("AI Sorting"));
-    box.appendChild(makeRow(CONFIG.AI_ENGINE_PREF, "AI engine", "menulist"));
-    box.appendChild(makeRow(CONFIG.AI_TITLE_LEARNING_PREF, "Title learning", "menulist"));
-    box.appendChild(makeRow(CONFIG.AI_EXISTING_BEHAVIOR_PREF, "Existing", "menulist"));
-    box.appendChild(makeRow(CONFIG.AI_NEW_GROUP_BEHAVIOR_PREF, "New group", "menulist"));
-    box.appendChild(makeRow(CONFIG.AI_OLLAMA_HOST_PREF, "Host", "text"));
-    box.appendChild(makeRow(CONFIG.AI_OLLAMA_MODEL_PREF, "Model", "text"));
-    box.appendChild(makeRow(CONFIG.AI_OLLAMA_WARMUP_PREF, "Keep warm"));
-    box.appendChild(makeRow(CONFIG.AI_LOCAL_BATCH_SIZE_PREF, "Batch size", "text"));
-    box.appendChild(makeSep("Skip Domains"));
-    const skipEditor = buildSkipDomainsEditor();
-    box.appendChild(skipEditor);
-    box.appendChild(makeSep("Backup & Restore"));
-    const customIconsEditor = buildCustomIconsEditor();
-    const backupSection = buildBackupRestoreSection();
-    box.appendChild(backupSection);
-    const closeBtn = el("button", "zao-close-btn");
-    closeBtn.type = "button";
-    closeBtn.textContent = "Close";
-    dialog.appendChild(box);
-    dialog.appendChild(closeBtn);
-    document.documentElement.appendChild(dialog);
-
-    const findPrefRow = (d, pref) => d.querySelector('[preference="' + pref + '"]')?.closest(".zen-setting-row") || null;
-    const findSeparatorContainer = (d, label) => d.querySelector('.zen-settings-separator[data-label="' + label + '"]') || null;
-    const aiPanel = buildAIPanel(dialog, { findPrefRow });
-    installSettingsTabs(dialog, {
-      aiPanel,
-      customIconsEditor,
-      skipEditor,
-      backupSection,
-      findPrefRow,
-      findSeparatorContainer,
-    });
-    alignSettingRows(dialog, findPrefRow);
-    installTactileSwitches(dialog);
-    dialog.showModal();
-    closeBtn.focus();
-    window[key] = { dialog, rulesEditor, skipEditor, customIconsEditor, backupSection, aiPanel, closeBtn, findPrefRow, findSeparatorContainer };
-    return window[key];
-  };
-
-  const ctxState = ensureDialog();
-  const { dialog, closeBtn } = ctxState;
-  const selectTab = (id) => {
-    const tab = dialog.querySelector('[data-zao-tab="' + id + '"]') || dialog.querySelectorAll('[role="tab"]')[
-      { appearance: 0, rules: 1, ai: 2, data: 3 }[id] ?? 0
-    ];
-    if (tab) tab.click();
-  };
-
-  if (step === "cleanup") {
-    try { teardownAIPanelObserver(); } catch {}
-    try { teardownRulesPrefObserver(); } catch {}
-    try { teardownSkipPrefObserver(); } catch {}
-    document.querySelectorAll(".zao-color-popover").forEach((el) => el.remove());
-    try { dialog.close(); } catch {}
-    dialog.remove();
-    delete window[key];
-    return { ok: true };
-  }
-
-  if (step === "appearance") {
-    selectTab("appearance");
-    const tabBar = dialog.querySelector(".zao-tab-bar");
-    const tabs = dialog.querySelectorAll('[role="tab"]');
-    const visibleOrphanSeps = [...dialog.querySelectorAll(".zen-settings-separator")]
-      .filter((sep) => sep.getAttribute("data-label") !== "Group Rules" && !sep.classList.contains("zao-pref-hidden")).length;
-    const sw = dialog.querySelector(".zao-sw-input");
-    const swTransform = sw ? getComputedStyle(sw).transform : "";
-    const hasRightSummary = Boolean(tabBar?.querySelector(".zao-tab-summary"));
-    return {
-      ok: true,
-      tabCount: tabs.length,
-      nestedButtonCount: countNestedButtons(dialog),
-      visibleOrphanSeps,
-      switchAligned: sw ? swTransform === "none" || swTransform === "" : true,
-      closeButtonFocused: document.activeElement === closeBtn,
-      hasRightTabSummary: hasRightSummary,
-    };
-  }
-
-  if (step === "popover") {
-    const swatch = dialog.querySelector(".zao-swatch") || dialog.appendChild(document.createElement("button"));
-    const sampleRule = { name: "Demo", color: "blue", color2: "cyan", color3: "purple" };
-    openRuleColorPopover(sampleRule, swatch, { gradientStyle: "left-right", minimalStyle: false, onChange: () => {} });
-    const pop = document.querySelector(".zao-color-popover");
-    return {
-      ok: true,
-      hasPopoverStops: Boolean(pop && pop.querySelectorAll(".grad-stop-slot").length === 3),
-      nestedButtonCount: pop ? countNestedButtons(pop) : 0,
-    };
-  }
-
-  if (step === "rules") {
-    document.querySelectorAll(".zao-color-popover").forEach((el) => el.remove());
-    selectTab("rules");
-    return { ok: true, nestedButtonCount: countNestedButtons(dialog) };
-  }
-
-  if (step === "ai") {
-    selectTab("ai");
-    const offBtn = [...dialog.querySelectorAll(".zao-seg-btn")].find((b) => b.textContent.trim() === "Off");
-    if (offBtn) offBtn.click();
-    return {
-      ok: true,
-      aiEngineOffValue: Services.prefs.getStringPref(CONFIG.AI_ENGINE_PREF, ""),
-      nestedButtonCount: countNestedButtons(dialog),
-    };
-  }
-
-  if (step === "data") {
-    selectTab("data");
-    const pill = dialog.querySelector(".zao-skip-editor .zao-pill") || dialog.querySelector(".zao-pill");
-    const skipPillRadius = pill ? getComputedStyle(pill).borderTopLeftRadius : "";
-    const removeBtn = dialog.querySelector(".zao-remove-row");
-    if (removeBtn) removeBtn.click();
-    const hasRemoveConfirm = Boolean(dialog.querySelector(".zao-remove-confirm"));
-    // Verify reopen idempotency (second installSettingsTabs call leaves 1 tab bar).
-    installSettingsTabs(dialog, {
-      aiPanel: ctxState.aiPanel,
-      customIconsEditor: ctxState.customIconsEditor,
-      skipEditor: ctxState.skipEditor,
-      backupSection: ctxState.backupSection,
-      findPrefRow: ctxState.findPrefRow,
-      findSeparatorContainer: ctxState.findSeparatorContainer,
-    });
-    const reopenIdempotent = dialog.querySelectorAll(".zao-tab-bar").length === 1;
-    return {
-      ok: true,
-      skipPillRadius,
-      hasRemoveConfirm,
-      reopenIdempotent,
-      nestedButtonCount: countNestedButtons(dialog),
-    };
-  }
-
-  return { ok: false, error: "unknown step: " + step };
-})();
-`
+var settingsV11StepJS = countNestedButtonsJS + settingsV11Body
 
 const previewModalStepJS = countNestedButtonsJS + `
 const [modID, step] = arguments;
@@ -284,18 +91,33 @@ return (async () => {
             { tabId: 3, hostname: "", title: "Scratchpad" },
           ],
         },
+        {
+          name: "Travel",
+          tabs: [
+            { tabId: 7, hostname: "flights.google.com", title: "Nonstop flights from New York to Tokyo" },
+            { tabId: 8, hostname: "seat61.com", title: "How to ride the Shinkansen from Tokyo to Kyoto" },
+          ],
+        },
       ],
       assignedToExisting: [
         { tabInfo: { tabId: 4, hostname: "alpha.example", title: "Alpha" }, groupName: "Live Only" },
         { tabInfo: { tabId: 5, hostname: "github.com", title: "PR 1" }, groupName: "Dev" },
+        { tabInfo: { tabId: 9, hostname: "linear.app", title: "ZEN-142 Fix keyboard focus ring" }, groupName: "Dev" },
       ],
       rulePatches: [
         {
           groupName: "Dev",
-          titleTerms: [{ term: "pull request", warning: "Too broad" }],
+          titleTerms: [
+            { term: "AniDay" },
+            { term: "flantig" },
+            { term: "dashboard", warning: "Generic word 'dashboard' may match unrelated tabs" },
+          ],
         },
       ],
-      skipped: [{ tabId: 6, hostname: "solo.example", title: "Solo Tab" }],
+      skipped: [
+        { tabId: 6, hostname: "en.wikipedia.org", title: "List of minor planets: 202001 to 203000" },
+        { tabId: 10, hostname: "weather.gov", title: "7-day forecast for Brooklyn, NY" },
+      ],
     };
     const promise = showPreviewModal({
       plan,
@@ -323,7 +145,7 @@ return (async () => {
       hasMultiCluster: Boolean(dialog.querySelector('[data-pm-toggle-domain="news.ycombinator.com"] .chip-mult')?.textContent === "×2"),
       hasWarnHelper: Boolean(dialog.querySelector(".pm-warn-helper")),
       hasNeutralLiveDot: Boolean(liveDot && liveDot.classList.contains("is-neutral")),
-      footerExcludesLive: dialog.querySelector(".pm-footer-meta")?.textContent?.includes("1 domain") || false,
+      footerExcludesLive: dialog.querySelector(".pm-footer-meta")?.textContent?.includes("2 domains") || false,
       reassignLabels,
       hasReassignNote: Boolean(dialog.querySelector(".pm-reassign-note") && !dialog.querySelector(".pm-reassign-note").hidden),
     };
@@ -387,6 +209,13 @@ return (async () => {
 })();
 `
 
+// resizeWindow resizes the Zen chrome window via chrome JS (Zen treats
+// --window-size as a URL outside --screenshot, so this is the only reliable path).
+func resizeWindow(ctx context.Context, c *MarionetteClient, width, height int) error {
+	_, err := c.ExecuteScript(ctx, fmt.Sprintf("window.resizeTo(%d, %d); return true;", width, height), nil)
+	return err
+}
+
 func themeLabel(dark bool) string {
 	if dark {
 		return "dark"
@@ -407,7 +236,21 @@ func execJSONScript[T any](ctx context.Context, c *MarionetteClient, script stri
 	return out, nil
 }
 
+func waitSettle(ctx context.Context, d time.Duration) error {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
+}
+
 func captureShot(ctx context.Context, c *MarionetteClient, outDir, filename string) (string, error) {
+	if err := waitSettle(ctx, transitionSettle); err != nil {
+		return "", err
+	}
 	if err := os.MkdirAll(outDir, 0o755); err != nil {
 		return "", fmt.Errorf("create out dir: %w", err)
 	}
@@ -440,6 +283,11 @@ func evalSettingsChecks(report *ScenarioReport, res settingsProbeResult, step st
 		recordZeroNested(report, "settings_popover_zero_nested_buttons", res.NestedButtonCount)
 	case "ai":
 		report.record("settings_ai_off_writes_canonical", res.AIEngineOffValue == "off", fmt.Sprintf("pref=%q", res.AIEngineOffValue))
+	case "ai-ollama":
+		report.record("settings_intent_cards_with_radio_dots", res.IntentCardCount == 4 && res.RadioDotCount == 4, fmt.Sprintf("cards=%d dots=%d", res.IntentCardCount, res.RadioDotCount))
+		recordZeroNested(report, "settings_ai_ollama_zero_nested_buttons", res.NestedButtonCount)
+	case "ai-drawer":
+		report.record("settings_ai_drawer_opens", res.DrawerOpen, fmt.Sprintf("open=%v", res.DrawerOpen))
 	case "data":
 		report.record("settings_skip_pill_radius", res.SkipPillRadius == "999px", fmt.Sprintf("radius=%q", res.SkipPillRadius))
 		report.record("settings_remove_confirm_shown", res.HasRemoveConfirm, fmt.Sprintf("hasConfirm=%v", res.HasRemoveConfirm))
@@ -483,31 +331,54 @@ func evalPreviewChecks(report *ScenarioReport, res previewProbeResult, step stri
 	}
 }
 
-// runSettingsV11 opens the v1.1.0 tabbed settings UI in live Zen chrome scope,
-// checks layout/a11y invariants, and captures dark or light PNG screenshots.
-func runSettingsV11(ctx context.Context, c *MarionetteClient, profile *Profile, outDir string, dark bool) (report *ScenarioReport, runErr error) {
-	report = &ScenarioReport{Scenario: scenarioSettingsV11}
-	env, finish, err := beginScenario(ctx, c, profile, report, outDir)
+// v11Run describes one v1.1.0 screenshot scenario: a probe script driven step by
+// step, with per-step assertions and a screenshot after each step.
+type v11Run[T any] struct {
+	scenario   string
+	script     string
+	steps      []string
+	cleanup    string
+	filePrefix string
+	width      int
+	height     int
+	status     func(T) (ok bool, errMsg string)
+	evaluate   func(*ScenarioReport, T, string)
+	beforeStep func(ctx context.Context, c *MarionetteClient, step string) error
+}
+
+// runV11Steps sizes the window, then for each step runs the probe script, records
+// its assertions, and saves "<filePrefix>-<step>-<theme>.png". The cleanup step runs
+// on exit (even after failures) so the tab or dialog never leaks into later runs.
+func runV11Steps[T any](ctx context.Context, c *MarionetteClient, profile *Profile, outDir string, dark bool, cfg v11Run[T]) (report *ScenarioReport, runErr error) {
+	report = &ScenarioReport{Scenario: cfg.scenario}
+	_, finish, err := beginScenario(ctx, c, profile, report, outDir)
 	if err != nil {
 		return report, err
 	}
 	defer finish(&runErr)
-	_ = env
 	defer func() {
-		_, _ = execJSONScript[settingsProbeResult](ctx, c, settingsV11StepJS, []any{profile.ModID, "cleanup"})
+		_, _ = execJSONScript[T](ctx, c, cfg.script, []any{profile.ModID, cfg.cleanup})
 	}()
+	if err := resizeWindow(ctx, c, cfg.width, cfg.height); err != nil {
+		return report, fmt.Errorf("resize %s viewport: %w", cfg.scenario, err)
+	}
 
 	theme := themeLabel(dark)
-	for _, step := range []string{"appearance", "popover", "rules", "ai", "data"} {
-		res, err := execJSONScript[settingsProbeResult](ctx, c, settingsV11StepJS, []any{profile.ModID, step})
+	for _, step := range cfg.steps {
+		if cfg.beforeStep != nil {
+			if err := cfg.beforeStep(ctx, c, step); err != nil {
+				return report, fmt.Errorf("%s step %s setup: %w", cfg.scenario, step, err)
+			}
+		}
+		res, err := execJSONScript[T](ctx, c, cfg.script, []any{profile.ModID, step})
 		if err != nil {
-			return report, fmt.Errorf("settings-v11 step %s: %w", step, err)
+			return report, fmt.Errorf("%s step %s: %w", cfg.scenario, step, err)
 		}
-		if !res.OK {
-			return report, fmt.Errorf("settings-v11 step %s failed: %s", step, res.Error)
+		if ok, errMsg := cfg.status(res); !ok {
+			return report, fmt.Errorf("%s step %s failed: %s", cfg.scenario, step, errMsg)
 		}
-		evalSettingsChecks(report, res, step)
-		shot, err := captureShot(ctx, c, outDir, fmt.Sprintf("settings-v11-%s-%s.png", step, theme))
+		cfg.evaluate(report, res, step)
+		shot, err := captureShot(ctx, c, outDir, fmt.Sprintf("%s-%s-%s.png", cfg.filePrefix, step, theme))
 		if err != nil {
 			return report, err
 		}
@@ -516,42 +387,42 @@ func runSettingsV11(ctx context.Context, c *MarionetteClient, profile *Profile, 
 	return report, nil
 }
 
+// runSettingsV11 opens the real Sine settings page (about:preferences) in a tab,
+// opens the Zen Tab Wand dialog, checks layout/a11y invariants, and captures dark
+// or light PNG screenshots. The window is taller so tall tabs fit unscrolled.
+func runSettingsV11(ctx context.Context, c *MarionetteClient, profile *Profile, outDir string, dark bool) (*ScenarioReport, error) {
+	return runV11Steps(ctx, c, profile, outDir, dark, v11Run[settingsProbeResult]{
+		scenario:   scenarioSettingsV11,
+		script:     settingsV11StepJS,
+		steps:      []string{"appearance", "popover", "rules", "ai", "ai-ollama", "ai-drawer", "data"},
+		cleanup:    "cleanup",
+		filePrefix: "settings-v11",
+		width:      previewWideWidth,
+		height:     settingsTallHeight,
+		status:     func(r settingsProbeResult) (bool, string) { return r.OK, r.Error },
+		evaluate:   evalSettingsChecks,
+	})
+}
+
 // runPreviewModal opens the v1.1.0 Preview Modal in live Zen chrome scope,
 // verifies domain pills, tooltips, live-group stats, Re-assign bar, and captures
-// wide (1280x800) and narrow (500x800) PNG screenshots in dark or light mode.
-func runPreviewModal(ctx context.Context, c *MarionetteClient, profile *Profile, outDir string, dark bool) (report *ScenarioReport, runErr error) {
-	report = &ScenarioReport{Scenario: scenarioPreviewModal}
-	env, finish, err := beginScenario(ctx, c, profile, report, outDir)
-	if err != nil {
-		return report, err
-	}
-	defer finish(&runErr)
-	_ = env
-	defer func() {
-		_, _ = c.ExecuteScript(ctx, fmt.Sprintf("window.resizeTo(%d, %d); return true;", previewWideWidth, previewWideHeight), nil)
-		_, _ = execJSONScript[previewProbeResult](ctx, c, previewModalStepJS, []any{profile.ModID, "close"})
-	}()
-
-	theme := themeLabel(dark)
-	for _, step := range []string{"open", "tooltip", "show-titles", "partial", "row-skip", "narrow"} {
-		if step == "narrow" {
-			if _, err := c.ExecuteScript(ctx, fmt.Sprintf("window.resizeTo(%d, %d); return true;", previewSlimWidth, previewSlimHeight), nil); err != nil {
-				return report, fmt.Errorf("resize narrow viewport: %w", err)
+// wide (1280x1000) and narrow (500x800) PNG screenshots in dark or light mode.
+func runPreviewModal(ctx context.Context, c *MarionetteClient, profile *Profile, outDir string, dark bool) (*ScenarioReport, error) {
+	return runV11Steps(ctx, c, profile, outDir, dark, v11Run[previewProbeResult]{
+		scenario:   scenarioPreviewModal,
+		script:     previewModalStepJS,
+		steps:      []string{"open", "tooltip", "show-titles", "partial", "row-skip", "narrow"},
+		cleanup:    "close",
+		filePrefix: "preview-modal",
+		width:      previewWideWidth,
+		height:     previewWideHeight,
+		status:     func(r previewProbeResult) (bool, string) { return r.OK, r.Error },
+		evaluate:   evalPreviewChecks,
+		beforeStep: func(ctx context.Context, c *MarionetteClient, step string) error {
+			if step != "narrow" {
+				return nil
 			}
-		}
-		res, err := execJSONScript[previewProbeResult](ctx, c, previewModalStepJS, []any{profile.ModID, step})
-		if err != nil {
-			return report, fmt.Errorf("preview-modal step %s: %w", step, err)
-		}
-		if !res.OK {
-			return report, fmt.Errorf("preview-modal step %s failed: %s", step, res.Error)
-		}
-		evalPreviewChecks(report, res, step)
-		shot, err := captureShot(ctx, c, outDir, fmt.Sprintf("preview-modal-%s-%s.png", step, theme))
-		if err != nil {
-			return report, err
-		}
-		report.SheetPath = shot
-	}
-	return report, nil
+			return resizeWindow(ctx, c, previewSlimWidth, previewSlimHeight)
+		},
+	})
 }
