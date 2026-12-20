@@ -2508,3 +2508,144 @@ dialog.zao-preview-dialog {
     animation: none;
   }
 }
+
+/* === v1.1.0 T3.1: Tactile Switches & Segmented Tabs === */
+
+.zao-checkbox-right .zao-sw-input,
+.zao-checkbox-right .zao-sw-btn {
+  grid-column: 2 !important;
+  grid-row: 1 !important;
+  justify-self: start !important;
+  margin-inline-start: 0 !important;
+  transform: none !important;
+}
+
+/* dupe:allow tactile switch track (40px wide), unrelated to emoji/icon tiles */
+.zao-sw-input,
+.zao-sw-btn {
+  appearance: none !important;
+  position: relative;
+  display: inline-block;
+  box-sizing: border-box;
+  width: 40px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: var(--zao-sw-off);
+  cursor: pointer;
+  flex: 0 0 auto;
+  transition: background-color 150ms ease;
+}
+
+.zao-sw-input::after,
+.zao-sw-btn::after {
+  content: "";
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--zao-surface-row);
+  box-shadow: var(--zao-seg-shadow);
+  transition: transform 150ms ease;
+}
+
+.zao-sw-input:checked,
+.zao-sw-btn[aria-checked="true"] {
+  background: var(--zao-primary);
+}
+
+.zao-sw-input:checked::after,
+.zao-sw-btn[aria-checked="true"]::after {
+  transform: translateX(18px);
+}
+
+.zao-sw-input:disabled,
+.zao-sw-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.zao-native-sw-hidden {
+  position: absolute !important;
+  width: 1px !important;
+  height: 1px !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  overflow: hidden !important;
+  clip-path: inset(50%) !important;
+  opacity: 0 !important;
+  pointer-events: none !important;
+}
+
+.zao-tab-bar {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  margin: 12px 0 8px;
+  padding: 3px;
+  border-radius: 9px;
+  background: var(--zao-seg-track);
+  border: 1px solid var(--zao-hair);
+}
+
+.zao-tab-btn {
+  appearance: none !important;
+  flex: 1 1 0;
+  min-width: 0;
+  padding: 6px 12px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--zao-seg-ink);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease, box-shadow 140ms ease;
+}
+
+.zao-tab-btn:hover:not([aria-selected="true"]) {
+  background: var(--zao-seg-hover);
+  color: var(--zao-ink);
+}
+
+.zao-tab-btn[aria-selected="true"] {
+  background: var(--zao-seg-on);
+  color: var(--zao-seg-on-ink);
+  box-shadow: var(--zao-seg-shadow);
+  font-weight: 600;
+}
+
+.zao-sw-input:focus-visible,
+.zao-sw-btn:focus-visible,
+.zao-tab-btn:focus-visible {
+  outline: 2px solid var(--zao-primary, AccentColor);
+  outline-offset: 2px;
+}
+
+.zao-tab-panel {
+  display: block;
+  padding-top: 4px;
+}
+
+.zao-tab-panel[hidden] {
+  display: none !important;
+}
+
+.zao-hidden-native-prefs {
+  display: none !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .zao-sw-input,
+  .zao-sw-input::after,
+  .zao-sw-btn,
+  .zao-sw-btn::after,
+  .zao-tab-btn {
+    transition: none;
+  }
+}
