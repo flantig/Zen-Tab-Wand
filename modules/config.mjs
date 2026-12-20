@@ -32,6 +32,8 @@ export const ARIA_PRESSED_ATTR = "aria-pressed";
 export const DISABLED_ATTR = "disabled";
 export const DIALOG_SELECTOR = ".sineItemPreferenceDialog";
 export const PREF_HIDDEN_CLASS = "zao-pref-hidden";
+// Marks rule swatches, dots, and badges drawn in the neutral Minimal style.
+export const MINIMAL_CLASS = "is-minimal";
 export const isValidProgressStyle = (style) =>
   typeof style === "string" && Object.prototype.hasOwnProperty.call(PROGRESS_STYLES, style);
 

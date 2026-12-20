@@ -1,7 +1,7 @@
 // Zen Tab Wand — rules editor widget. Watches the rules pref so external
 // changes (right-click menu, AI grow, Import) refresh the table live.
 
-import { ARIA_LABEL_ATTR, CONFIG, LOG, h } from "./config.mjs";
+import { ARIA_LABEL_ATTR, CONFIG, LOG, MINIMAL_CLASS, h } from "./config.mjs";
 import {
   readRulesPref,
   sanitizeRules,
@@ -85,7 +85,7 @@ export const buildRulesEditor = (rules) => {
     const gradientStyle = getGradientStyle();
     const minimal = isMinimalStyle();
     for (const swatch of container.querySelectorAll(".zao-swatch")) {
-      swatch.classList.toggle("is-minimal", minimal);
+      swatch.classList.toggle(MINIMAL_CLASS, minimal);
       if (swatch._zaoRule) {
         updateSwatchAppearance(swatch, swatch._zaoRule, gradientStyle);
       }
@@ -266,7 +266,7 @@ export const buildRulesEditor = (rules) => {
     swatch.setAttribute("role", "button");
     swatch.setAttribute("tabindex", "0");
     swatch._zaoRule = rule;
-    swatch.classList.toggle("is-minimal", isMinimalStyle());
+    swatch.classList.toggle(MINIMAL_CLASS, isMinimalStyle());
     updateSwatchAppearance(swatch, rule, getGradientStyle());
     const open = (e) => {
       e.stopPropagation();
@@ -946,7 +946,7 @@ export const buildBackupRestoreSection = () => {
   const row = h("div", { class: "zao-action-pref zao-backup-actions-row" });
   const bar = h("div", { class: "zao-action-pref-actions" });
 
-  const exportBtn = h("button", { class: "zao-backup-btn", text: "Export" });
+  const exportBtn = h("button", { class: "zao-backup-btn", text: "Export JSON" });
   exportBtn.type = "button";
   exportBtn.title = "Download current rules, skip domains, and custom icons as a JSON file";
   exportBtn.addEventListener("click", async () => {
@@ -1019,7 +1019,7 @@ export const buildBackupRestoreSection = () => {
   });
   bar.appendChild(exportBtn);
 
-  const importBtn = h("button", { class: "zao-backup-btn", text: "Import…" });
+  const importBtn = h("button", { class: "zao-backup-btn", text: "Import JSON" });
   importBtn.type = "button";
   importBtn.title = "Replace rules, skip domains, and custom icons from a JSON file";
   importBtn.addEventListener("click", () => {

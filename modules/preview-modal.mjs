@@ -11,6 +11,7 @@ import {
   CONFIG,
   DEFAULT_GRADIENT_STYLE,
   LOG,
+  MINIMAL_CLASS,
   buildGradientCss,
   getRuleStops,
   h,
@@ -68,27 +69,42 @@ const appendPillKind = (el, kindText) => {
   el.appendChild(h("span", { class: PILL_KIND_CLASS, text: kindText }));
 };
 
-const createRuleDot = (rule, { gradientStyle, minimalStyle }) => {
-  const dot = h("span", { class: "pm-rule-dot" });
-  dot.setAttribute("aria-hidden", "true");
-  if (!rule) {
-    dot.classList.add("is-neutral");
-    return dot;
-  }
+/**
+ * Paints `el` with the rule's gradient (or first stop) as an inline background.
+ * Minimal style always uses MINIMAL_CLASS; a rule with no resolvable stops falls
+ * back to `fallbackClass` so the swatch is never an empty transparent box.
+ */
+const paintRuleSurface = (el, rule, { gradientStyle, minimalStyle }, fallbackClass) => {
   if (minimalStyle) {
-    dot.classList.add("is-minimal");
-    return dot;
+    el.classList.add(MINIMAL_CLASS);
+    return;
   }
   const stops = getRuleStops(rule).map(resolveStopColor).filter(Boolean);
-  const grad = buildGradientCss(stops, gradientStyle);
-  if (grad) {
-    dot.style.setProperty("background", grad);
-  } else if (stops[0]) {
-    dot.style.setProperty("background", stops[0]);
-  } else {
-    dot.classList.add("is-neutral");
-  }
+  const fill = buildGradientCss(stops, gradientStyle) || stops[0];
+  if (fill) el.style.setProperty("background", fill);
+  else el.classList.add(fallbackClass);
+};
+
+const createRuleDot = (rule, styleOpts) => {
+  const dot = h("span", { class: "pm-rule-dot" });
+  dot.setAttribute("aria-hidden", "true");
+  if (rule) paintRuleSurface(dot, rule, styleOpts, "is-neutral");
+  else dot.classList.add("is-neutral");
   return dot;
+};
+
+const createExistingGroupBadge = (rule, styleOpts) => {
+  if (!rule) return createRuleDot(null, styleOpts);
+  const badge = h("span", { class: "pm-rule-badge-mini" });
+  badge.setAttribute("aria-hidden", "true");
+  paintRuleSurface(badge, rule, styleOpts, MINIMAL_CLASS);
+  const icon = typeof rule.icon === "string" ? rule.icon.trim() : "";
+  if (icon && !icon.startsWith("custom:")) {
+    badge.textContent = icon;
+  } else {
+    badge.textContent = "\u25a3";
+  }
+  return badge;
 };
 
 const formatSelectionCount = (keptCount, totalCount, singular) => {
@@ -250,13 +266,12 @@ export const showPreviewModal = ({
       text: "Re-assigning clears pending title proposals.",
     });
     reassignBar.appendChild(reassignNote);
-    dialog.appendChild(reassignBar);
 
     // --- Live status announcer ---
     const liveStatus = h("p", { class: "pm-live-status" });
     liveStatus.setAttribute("role", "status");
     liveStatus.setAttribute("aria-live", "polite");
-    dialog.appendChild(liveStatus);
+    reassignBar.appendChild(liveStatus);
 
     // --- Footer ---
     const footer = h("div", { class: "zao-preview-footer pm-footer" });
@@ -312,8 +327,13 @@ export const showPreviewModal = ({
         TOOLTIP_MARGIN_PX,
         Math.min(aRect.left, vw - tRect.width - TOOLTIP_MARGIN_PX),
       );
+      const headerRect = isFn(header.getBoundingClientRect) ? header.getBoundingClientRect() : null;
+      const minTop =
+        headerRect && headerRect.bottom > 0 && headerRect.bottom <= aRect.top
+          ? Math.max(TOOLTIP_MARGIN_PX, headerRect.bottom + TOOLTIP_MARGIN_PX)
+          : TOOLTIP_MARGIN_PX;
       let top = aRect.top - tRect.height - TOOLTIP_MARGIN_PX;
-      if (top < TOOLTIP_MARGIN_PX) top = aRect.bottom + TOOLTIP_MARGIN_PX;
+      if (top < minTop) top = aRect.bottom + TOOLTIP_MARGIN_PX;
       tooltip.style.setProperty("left", `${Math.round(left)}px`);
       tooltip.style.setProperty("top", `${Math.round(top)}px`);
     }
@@ -435,7 +455,7 @@ export const showPreviewModal = ({
           dataAttrs: { "data-pm-toggle-tab": idx },
         });
         btn.appendChild(
-          h("span", { class: "pm-tab-state", text: tabExcluded ? "-" : "✓" }),
+          h("span", { class: "pm-tab-check", text: tabExcluded ? "" : "\u2713" }),
         );
         btn.appendChild(
           h("span", { class: "pm-tab-host", text: shortenHost(exactHost) }),
@@ -473,7 +493,7 @@ export const showPreviewModal = ({
       });
       if (kind === "existing") {
         toggle.appendChild(
-          createRuleDot(ruleByName.get(group.name), {
+          createExistingGroupBadge(ruleByName.get(group.name), {
             gradientStyle: effectiveGradientStyle,
             minimalStyle: effectiveMinimalStyle,
           }),
@@ -495,7 +515,10 @@ export const showPreviewModal = ({
       head.appendChild(toggle);
       row.appendChild(head);
 
-      row.appendChild(showTitles ? renderGroupTabList(group, isSkipped) : renderDomainStrip(group, isSkipped));
+      row.appendChild(renderDomainStrip(group, isSkipped));
+      if (showTitles) {
+        row.appendChild(renderGroupTabList(group, isSkipped));
+      }
       return row;
     }
 
@@ -593,20 +616,6 @@ export const showPreviewModal = ({
       const sec = h("section", { class: "zao-preview-section zao-preview-skipped pm-section" });
       sec.appendChild(buildSectionHeader(`Ungrouped (${state.skipped.length})`));
 
-      if (showTitles) {
-        const ul = h("ul", { class: "pm-tab-list pm-tab-list-static" });
-        for (const tabInfo of state.skipped) {
-          const exactHost = typeof tabInfo?.hostname === "string" ? tabInfo.hostname : "";
-          const li = h("li", { class: "pm-tab-item pm-tab-static" });
-          li.appendChild(h("span", { class: "pm-tab-host", text: shortenHost(exactHost) }));
-          const title = String(tabInfo?.title || "").replace(/\s+/g, " ").trim();
-          if (title) li.appendChild(h("span", { class: "pm-tab-title", text: title }));
-          ul.appendChild(li);
-        }
-        sec.appendChild(ul);
-        return sec;
-      }
-
       const strip = h("div", { class: "pm-pill-strip pm-pill-strip-static" });
       for (const cluster of groupTabsByDomain(state.skipped)) {
         const pill = buildDomainPill(cluster, {
@@ -619,6 +628,19 @@ export const showPreviewModal = ({
         strip.appendChild(pill);
       }
       sec.appendChild(strip);
+
+      if (showTitles) {
+        const ul = h("ul", { class: "pm-tab-list pm-tab-list-static" });
+        for (const tabInfo of state.skipped) {
+          const exactHost = typeof tabInfo?.hostname === "string" ? tabInfo.hostname : "";
+          const li = h("li", { class: "pm-tab-item pm-tab-static" });
+          li.appendChild(h("span", { class: "pm-tab-host", text: shortenHost(exactHost) }));
+          const title = String(tabInfo?.title || "").replace(/\s+/g, " ").trim();
+          if (title) li.appendChild(h("span", { class: "pm-tab-title", text: title }));
+          ul.appendChild(li);
+        }
+        sec.appendChild(ul);
+      }
       return sec;
     }
 
@@ -679,10 +701,6 @@ export const showPreviewModal = ({
           for (const patch of state.rulePatches) sec.appendChild(renderTitleRow(patch));
           body.appendChild(sec);
         }
-
-        if (state.skipped.length > 0) {
-          body.appendChild(renderUngroupedSection());
-        }
       }
 
       const pendingCount = stats.pendingForReassign;
@@ -690,6 +708,32 @@ export const showPreviewModal = ({
       reassignBar.hidden = pendingCount === 0;
       reassignLabel.textContent = `Try sorting ${plural(pendingCount, "ungrouped tab")} into:`;
       reassignNote.hidden = state.rulePatches.length === 0;
+
+      if (!isEmpty && state.skipped.length > 0) {
+        const ungroupedSec = renderUngroupedSection();
+        reassignBar.classList.remove("is-standalone");
+        ungroupedSec.appendChild(reassignBar);
+        if (pendingCount === 0 && liveStatus.textContent) {
+          ungroupedSec.appendChild(liveStatus);
+        } else {
+          reassignBar.appendChild(liveStatus);
+        }
+        body.appendChild(ungroupedSec);
+      } else if (!isEmpty && pendingCount > 0) {
+        const reassignSec = h("section", { class: "zao-preview-section pm-section" });
+        reassignBar.classList.add("is-standalone");
+        reassignBar.appendChild(liveStatus);
+        reassignSec.appendChild(reassignBar);
+        body.appendChild(reassignSec);
+      } else {
+        reassignBar.classList.add("is-standalone");
+        body.appendChild(reassignBar);
+        if (liveStatus.textContent) {
+          body.appendChild(liveStatus);
+        } else {
+          reassignBar.appendChild(liveStatus);
+        }
+      }
 
       reassignToPlannedBtn.disabled =
         isBusy || pendingCount === 0 || keptBucketCount === 0 || !isFn(onAssignToPlanned);
@@ -700,24 +744,27 @@ export const showPreviewModal = ({
     }
 
     // --- Re-assign runner ---
-    async function runWithSpinner(fn) {
+    async function runWithSpinner(activeBtn, fn) {
       if (done || signal?.aborted) return;
       isBusy = true;
       hideTooltip();
       const reassignButtons = [reassignToPlannedBtn, reassignToExistingBtn, reassignToNewBtn];
       const allBtns = [...reassignButtons, cancelBtn, applyBtn, showTitlesBtn];
       const wasDisabled = allBtns.map((b) => b.disabled);
-      const originalTexts = reassignButtons.map((b) => b.textContent);
-      const spinners = [];
+      const originalText = activeBtn.textContent;
+      const rect = isFn(activeBtn.getBoundingClientRect) ? activeBtn.getBoundingClientRect() : null;
+      const prevMinWidth = activeBtn.style?.getPropertyValue?.("min-width") || "";
+      if (rect && rect.width > 0) {
+        activeBtn.style?.setProperty?.("min-width", `${Math.ceil(rect.width)}px`);
+      }
 
       for (const b of allBtns) b.disabled = true;
-      for (const b of reassignButtons) {
-        b.textContent = "";
-        const spinner = h("span", { class: "zao-spinner" });
-        spinner.setAttribute(ARIA_LABEL_ATTR, "Working");
-        b.appendChild(spinner);
-        spinners.push(spinner);
-      }
+      activeBtn.classList.add("is-busy");
+      activeBtn.textContent = "";
+      const spinner = h("span", { class: "zao-spinner" });
+      spinner.setAttribute(ARIA_LABEL_ATTR, "Working");
+      activeBtn.appendChild(spinner);
+      activeBtn.appendChild(h("span", { text: "Sorting..." }));
 
       try {
         await fn();
@@ -727,10 +774,10 @@ export const showPreviewModal = ({
         }
       } finally {
         isBusy = false;
-        for (const spinner of spinners) spinner.remove();
-        for (let i = 0; i < reassignButtons.length; i++) {
-          reassignButtons[i].textContent = originalTexts[i];
-        }
+        activeBtn.classList.remove("is-busy");
+        if (prevMinWidth) activeBtn.style?.setProperty?.("min-width", prevMinWidth);
+        else activeBtn.style?.removeProperty?.("min-width");
+        activeBtn.textContent = originalText;
         for (let i = 0; i < allBtns.length; i++) allBtns[i].disabled = wasDisabled[i];
         if (!done) render();
       }
@@ -767,7 +814,7 @@ export const showPreviewModal = ({
       if (!entry || entry.btn.disabled || !isFn(entry.cb)) return;
       const hadTitleProposals = state.rulePatches.length > 0;
 
-      await runWithSpinner(async () => {
+      await runWithSpinner(entry.btn, async () => {
         const result = await entry.invoke();
         if (result == null || done || signal?.aborted) return;
         const outcome = applyReassignResult(state, result, mode);

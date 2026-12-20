@@ -232,6 +232,10 @@ describe("getKeptBuckets and computePlanStats", () => {
     assert.equal(stats.excludedCount, 0);
     assert.equal(stats.pendingForReassign, 1);
     assert.equal(stats.footerMeta, "Saves 1 rule, 1 domain, 1 term");
+    assert.equal(
+      stats.subtitle,
+      "3 groups kept (6 tabs), 1 tab ungrouped. Also saves 1 new rule, 1 domain, and 1 title term.",
+    );
     assert.equal(stats.applyLabel, "Apply (3 groups)");
     assert.equal(stats.canApply, true);
   });
@@ -254,6 +258,7 @@ describe("getKeptBuckets and computePlanStats", () => {
 
     assert.equal(stats.savedExistingCount, 2);
     assert.equal(stats.footerMeta, "Saves 2 domains");
+    assert.match(stats.subtitle, /Also saves 2 domains\.$/);
   });
 
   it("does not count live existing groups when neither ruleNameSet nor rules is given", () => {
@@ -268,12 +273,14 @@ describe("getKeptBuckets and computePlanStats", () => {
 
     assert.equal(stats.savedExistingCount, 0);
     assert.equal(stats.footerMeta, "No rules changed");
+    assert.equal(stats.subtitle, "1 group kept (1 tab), 0 tabs ungrouped. No saved rules will change.");
     assert.equal(stats.applyLabel, "Apply (1 group)");
   });
 
   it("handles empty plans, all-skipped plans, and title-term-only apply labels", () => {
     const empty = computePlanStats(createPlanState({}));
     assert.equal(empty.footerMeta, "No changes to apply");
+    assert.equal(empty.subtitle, "No eligible tabs needed grouping.");
     assert.equal(empty.applyLabel, "Apply");
     assert.equal(empty.canApply, false);
 

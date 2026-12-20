@@ -20,6 +20,10 @@ const isGroupActive = (group) =>
 
 const plural = (count, word) => `${count} ${count === 1 ? word : `${word}s`}`;
 
+// "a", "a and b", "a, b, and c" (Oxford comma) for subtitle clauses.
+const joinList = (parts) =>
+  parts.length < 3 ? parts.join(" and ") : `${parts.slice(0, -1).join(", ")}, and ${parts.at(-1)}`;
+
 const finalizeTabToggle = (group) => {
   group.kept = (group.tabs || []).some((t) => t.kept !== false);
   group.prevKeptTabs = null;
@@ -325,12 +329,13 @@ export const computePlanStats = (
   const excludedCount = getExcludedTabs(state).length;
   const pendingForReassign = skipped.length + excludedCount;
 
-  const compactParts = [];
-  if (savesNewRules && keptNew > 0) compactParts.push(plural(keptNew, "rule"));
-  if (savesExistingDomains && savedExistingCount > 0) {
-    compactParts.push(plural(savedExistingCount, "domain"));
-  }
-  if (keptTerms > 0) compactParts.push(plural(keptTerms, "term"));
+  // [count, long label for the subtitle, compact label for the footer], non-zero only.
+  const saves = [
+    [savesNewRules ? keptNew : 0, "new rule", "rule"],
+    [savesExistingDomains ? savedExistingCount : 0, "domain", "domain"],
+    [keptTerms, "title term", "term"],
+  ].filter(([count]) => count > 0);
+  const compactParts = saves.map(([count, , compact]) => plural(count, compact));
 
   const isEmptyPlan = totalGroups === 0 && rulePatches.length === 0 && skipped.length === 0;
 
@@ -349,11 +354,15 @@ export const computePlanStats = (
         ? `Apply (${plural(keptTerms, "title term")})`
         : "Apply (0 groups)";
 
-  const subtitleParts = [];
-  if (totalGroups > 0) subtitleParts.push(`${keptGroups}/${totalGroups} ${totalGroups === 1 ? "group" : "groups"} kept`);
-  if (keptTerms > 0) subtitleParts.push(`${plural(keptTerms, "title term")} kept`);
-  if (pendingForReassign > 0) subtitleParts.push(`${plural(pendingForReassign, "tab")} ungrouped`);
-  const subtitle = isEmptyPlan ? "0 groups proposed" : subtitleParts.join(" · ");
+  let savesClause = "Moves tabs only; no saved rules changed.";
+  if (saves.length > 0) {
+    savesClause = `Also saves ${joinList(saves.map(([count, long]) => plural(count, long)))}.`;
+  } else if (savesNewRules || savesExistingDomains) {
+    savesClause = "No saved rules will change.";
+  }
+  const subtitle = isEmptyPlan
+    ? "No eligible tabs needed grouping."
+    : `${plural(keptGroups, "group")} kept (${plural(keptTabs, "tab")}), ${plural(pendingForReassign, "tab")} ungrouped. ${savesClause}`;
 
   return {
     keptNew,

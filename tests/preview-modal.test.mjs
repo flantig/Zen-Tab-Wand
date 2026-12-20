@@ -217,11 +217,13 @@ describe("showPreviewModal structure and accessibility", () => {
       assert.equal(pill.getAttribute("title"), null);
     }
 
-    // Also verify Show titles view keeps zero nested buttons.
+    // Also verify Show titles renders .pm-tab-list BELOW domain pills with zero nested buttons.
     const showTitlesBtn = dialog.querySelector("#pmShowTitlesBtn");
     assert.equal(showTitlesBtn.textContent, "Show titles");
     click(showTitlesBtn);
     assert.equal(showTitlesBtn.textContent, "Hide titles");
+    assert.ok(dialog.querySelector(".pm-pill-strip"), "domain pills remain visible when Show titles is ON");
+    assert.ok(dialog.querySelector(".pm-tab-list"), "tab list renders below domain pills");
     assert.equal(hasNestedButton(dialog), false);
 
     // Exact Cancel label closes dialog with null.
@@ -465,9 +467,9 @@ describe("showPreviewModal live non-rule groups and footer labels", () => {
     const liveToggle = findGroupToggle(dialog, "Live Only");
     const savedToggle = findGroupToggle(dialog, "Saved Rule");
     assert.equal(liveToggle.querySelector(".pm-rule-dot")?.classList.contains("is-neutral"), true);
-    const savedDot = savedToggle.querySelector(".pm-rule-dot");
-    assert.equal(savedDot.classList.contains("is-neutral"), false);
-    assert.match(savedDot.style.getPropertyValue("background"), /linear-gradient/);
+    const savedBadge = savedToggle.querySelector(".pm-rule-badge-mini");
+    assert.ok(savedBadge, "Saved Rule renders 18x18 mini rule badge");
+    assert.match(savedBadge.style.getPropertyValue("background"), /linear-gradient/);
 
     // Only Saved Rule contributes to saved domains (1 domain, not 2).
     assert.equal(dialog.querySelector(".pm-footer-meta")?.textContent, "Saves 1 domain");
@@ -598,9 +600,25 @@ describe("showPreviewModal contextual Re-assign bar", () => {
       "Try sorting 2 ungrouped tabs into:",
     );
 
+    // Re-assign bar is mounted inside the scrollable Ungrouped section.
+    const ungroupedSec = dialog.querySelector(".zao-preview-skipped");
+    assert.ok(ungroupedSec.querySelector(".pm-reassign-bar"));
+
     const plannedBtn = dialog.querySelector('[data-pm-reassign="planned"]');
+    const existingBtn = dialog.querySelector('[data-pm-reassign="existing"]');
+    const newBtn = dialog.querySelector('[data-pm-reassign="new"]');
     click(plannedBtn);
     assert.equal(plannedBtn.disabled, true);
+    assert.equal(existingBtn.disabled, true);
+    assert.equal(newBtn.disabled, true);
+    // Spin ONLY the clicked button; siblings keep their labels.
+    assert.equal(plannedBtn.classList.contains("is-busy"), true);
+    assert.ok(plannedBtn.querySelector(".zao-spinner"));
+    assert.match(collectText(plannedBtn), /Sorting\.\.\./);
+    assert.equal(existingBtn.querySelector(".zao-spinner"), null);
+    assert.equal(existingBtn.textContent, "Existing groups");
+    assert.equal(newBtn.querySelector(".zao-spinner"), null);
+    assert.equal(newBtn.textContent, "New groups");
     assert.deepEqual(
       seenPending.map((tab) => tab.tabId),
       [2, 3],
@@ -725,11 +743,10 @@ describe("handleOrganizeClick -> showPreviewModal integration", () => {
 
     const devToggle = modalDialog.querySelector('[data-pm-toggle-group="Dev"]');
     assert.ok(devToggle, "Dev existing-group row rendered");
-    const dot = devToggle.querySelector(".pm-rule-dot");
-    assert.ok(dot, "Dev rule dot rendered");
-    assert.equal(dot.classList.contains("is-neutral"), false);
+    const badge = devToggle.querySelector(".pm-rule-badge-mini");
+    assert.ok(badge, "Dev mini rule badge rendered");
     assert.equal(
-      dot.style.getPropertyValue("background"),
+      badge.style.getPropertyValue("background"),
       buildGradientCss([bgForName("blue"), bgForName("cyan")], "left-right"),
     );
 
