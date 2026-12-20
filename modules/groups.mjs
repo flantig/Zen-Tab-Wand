@@ -5,10 +5,11 @@
 import {
   CONFIG,
   FOLDER_GROUP_SELECTOR,
-  GRADIENT_STYLES,
   LOG,
   bgForName,
+  buildGradientCss,
   closestFolderGroup,
+  getRuleStops,
   isUnsetLabel,
   isZenColorName,
   isValidHex,
@@ -315,9 +316,6 @@ const cssColorFor = (color) => {
   return "";
 };
 
-const gradientFor = (color1, color2) =>
-  GRADIENT_STYLES[getGradientStyle()](color1, color2);
-
 const applyGroupIcon = (groupEl, icon, customIcons = readCustomIconsPref()) => {
   const value = typeof icon === "string" ? icon.trim() : "";
   if (!value) {
@@ -385,15 +383,19 @@ export const applyGroupAppearance = (
   }
 
   if (rule) {
-    const solidColor = rule.color || rule.color2;
+    const gradientStyle = getGradientStyle();
+    const solidColor =
+      gradientStyle === "none"
+        ? rule.color
+        : rule.color || rule.color2 || rule.color3;
     if (solidColor) applyGroupColor(groupEl, solidColor);
     else clearGroupColor(groupEl);
 
     try {
-      const color1 = cssColorFor(rule.color);
-      const color2 = cssColorFor(rule.color2);
-      if (color1 && color2) {
-        groupEl.style.setProperty(GROUP_STYLE_PROPS.gradient, gradientFor(color1, color2));
+      const cssStops = getRuleStops(rule).map(cssColorFor).filter(Boolean);
+      const gradientCss = buildGradientCss(cssStops, gradientStyle);
+      if (gradientCss) {
+        groupEl.style.setProperty(GROUP_STYLE_PROPS.gradient, gradientCss);
         groupEl.classList.add(GROUP_STYLE_CLASSES.hasGradient);
       } else {
         groupEl.style.removeProperty(GROUP_STYLE_PROPS.gradient);

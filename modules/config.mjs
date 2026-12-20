@@ -18,6 +18,7 @@ export const BUILD_VERSION = "1.0.9.1";
 export const PROGRESS_STYLE_PREF = "extensions.zen-auto-organize.progress-style";
 export const PROGRESS_COLOR_PREF = "extensions.zen-auto-organize.progress-color";
 export const PROGRESS_FILL_BY_TABS_PREF = "extensions.zen-auto-organize.progress-fill-by-tabs";
+export const GRADIENT_STYLE_MIGRATED_PREF = "extensions.zen-auto-organize.gradient-style-migrated";
 export const DEFAULT_PROGRESS_STYLE = "shimmer";
 export const DEFAULT_PROGRESS_COLOR = "#7aa2f7";
 export const PROGRESS_STYLES = {
@@ -60,6 +61,7 @@ export const CONFIG = {
   SORT_BY_RULE_ORDER_PREF: "extensions.zen-auto-organize.sort-by-rule-order",
   MATCH_MODE_PREF: "extensions.zen-auto-organize.match-mode",
   GRADIENT_STYLE_PREF: "extensions.zen-auto-organize.gradient-style",
+  GRADIENT_STYLE_MIGRATED_PREF,
   PROGRESS_STYLE_PREF,
   PROGRESS_COLOR_PREF,
   PROGRESS_FILL_BY_TABS_PREF,
@@ -155,16 +157,44 @@ export const PRESET_COLORS = [
 export const ZEN_COLOR_NAMES = new Set(PRESET_COLORS.map((c) => c.name));
 export const HEX_BY_NAME = new Map(PRESET_COLORS.map((c) => [c.name, c.hex]));
 
+export const FALLBACK_GRADIENT_STYLE = "left-right";
+
 export const GRADIENT_STYLES = {
-  "left-right": (a, b) => `linear-gradient(90deg, ${a}, ${b})`,
-  "right-left": (a, b) => `linear-gradient(270deg, ${a}, ${b})`,
-  "top-bottom": (a, b) => `linear-gradient(180deg, ${a}, ${b})`,
-  "bottom-top": (a, b) => `linear-gradient(0deg, ${a}, ${b})`,
-  "diagonal-down": (a, b) => `linear-gradient(135deg, ${a}, ${b})`,
-  "diagonal-up": (a, b) => `linear-gradient(45deg, ${a}, ${b})`,
-  "radial": (a, b) => `radial-gradient(circle at center, ${a}, ${b})`,
+  "none": null,
+  [FALLBACK_GRADIENT_STYLE]: (a, b, ...rest) => `linear-gradient(90deg, ${[a, b, ...rest].filter(Boolean).join(", ")})`,
+  "right-left": (a, b, ...rest) => `linear-gradient(270deg, ${[a, b, ...rest].filter(Boolean).join(", ")})`,
+  "top-bottom": (a, b, ...rest) => `linear-gradient(180deg, ${[a, b, ...rest].filter(Boolean).join(", ")})`,
+  "bottom-top": (a, b, ...rest) => `linear-gradient(0deg, ${[a, b, ...rest].filter(Boolean).join(", ")})`,
+  "diagonal-down": (a, b, ...rest) => `linear-gradient(135deg, ${[a, b, ...rest].filter(Boolean).join(", ")})`,
+  "diagonal-up": (a, b, ...rest) => `linear-gradient(45deg, ${[a, b, ...rest].filter(Boolean).join(", ")})`,
+  "radial": (a, b, ...rest) => `radial-gradient(circle at center, ${[a, b, ...rest].filter(Boolean).join(", ")})`,
 };
+export const GRADIENT_STYLE_KEYS = Object.keys(GRADIENT_STYLES);
 export const DEFAULT_GRADIENT_STYLE = "left-right";
+
+/**
+ * Extract non-empty color stops (`color`, `color2`, `color3`) from a rule in
+ * display order. Non-string or whitespace-only entries are omitted.
+ */
+export const getRuleStops = (rule) =>
+  [rule?.color, rule?.color2, rule?.color3].filter(
+    (v) => typeof v === "string" && v.trim() !== "",
+  );
+
+/**
+ * Build a CSS gradient string from resolved color stops and a gradient style.
+ * Returns "" when `style` is "none" or fewer than two truthy stops remain;
+ * unknown style keys fall back to "left-right".
+ */
+export const buildGradientCss = (stops, style = DEFAULT_GRADIENT_STYLE) => {
+  const clean = (stops || []).filter(Boolean);
+  if (style === "none" || clean.length < 2) return "";
+  const builder =
+    Object.prototype.hasOwnProperty.call(GRADIENT_STYLES, style) && GRADIENT_STYLES[style]
+      ? GRADIENT_STYLES[style]
+      : GRADIENT_STYLES[FALLBACK_GRADIENT_STYLE];
+  return builder(...clean);
+};
 
 export const isValidHex = (s) => typeof s === "string" && /^#[0-9a-fA-F]{3}([0-9a-fA-F]{3})?$/.test(s);
 export const isZenColorName = (s) => typeof s === "string" && ZEN_COLOR_NAMES.has(s);

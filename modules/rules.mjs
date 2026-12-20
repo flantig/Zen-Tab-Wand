@@ -8,7 +8,8 @@ import {
   DEFAULT_PROGRESS_COLOR,
   DEFAULT_PROGRESS_STYLE,
   DEFAULT_RULES,
-  GRADIENT_STYLES,
+  FALLBACK_GRADIENT_STYLE,
+  GRADIENT_STYLE_KEYS,
   LOG,
   PROGRESS_COLOR_PREF,
   PROGRESS_FILL_BY_TABS_PREF,
@@ -67,9 +68,15 @@ const cleanRule = (r) => {
     titleTerms: cleanStringList(r?.titleTerms),
   };
   const color = keepColor(r?.color);
-  const color2 = keepColor(r?.color2);
+  let color2 = keepColor(r?.color2);
+  let color3 = keepColor(r?.color3);
+  if (!color2 && color3) {
+    color2 = color3;
+    color3 = null;
+  }
   if (color) out.color = color;
   if (color2) out.color2 = color2;
+  if (color3) out.color3 = color3;
   if (typeof r?.icon === "string") {
     const icon = r.icon.trim();
     if (icon) out.icon = icon.startsWith("custom:") ? icon.slice(0, 128) : icon.slice(0, 12);
@@ -267,9 +274,42 @@ export const getMatchMode = () => {
 export const getGradientStyle = () => {
   try {
     const style = Services.prefs.getStringPref(CONFIG.GRADIENT_STYLE_PREF, DEFAULT_GRADIENT_STYLE);
-    if (Object.prototype.hasOwnProperty.call(GRADIENT_STYLES, style)) return style;
+    if (GRADIENT_STYLE_KEYS.includes(style)) return style;
   } catch {}
   return DEFAULT_GRADIENT_STYLE;
+};
+
+/**
+ * One-shot migration keeping existing multi-stop users on "left-right" when
+ * the default gradient style flips to "none". Handles both unset prefs and
+ * Sine pre-writing "none" as a user pref before startup migration runs.
+ * Returns true when the gradient-style pref was upgraded to "left-right".
+ */
+export const migrateGradientStylePref = () => {
+  try {
+    if (Services.prefs.getBoolPref(CONFIG.GRADIENT_STYLE_MIGRATED_PREF, false)) {
+      return false;
+    }
+    const hasUserVal = Services.prefs.prefHasUserValue(CONFIG.GRADIENT_STYLE_PREF);
+    const cur = hasUserVal
+      ? Services.prefs.getStringPref(CONFIG.GRADIENT_STYLE_PREF, "")
+      : "";
+    if (hasUserVal && cur !== "" && cur !== "none") {
+      Services.prefs.setBoolPref(CONFIG.GRADIENT_STYLE_MIGRATED_PREF, true);
+      return false;
+    }
+    const hasMultiStop = (readRulesPref({ keepIncomplete: true }) || []).some((r) =>
+      Boolean(r?.color2 || r?.color3),
+    );
+    if (hasMultiStop) {
+      Services.prefs.setStringPref(CONFIG.GRADIENT_STYLE_PREF, FALLBACK_GRADIENT_STYLE);
+    }
+    Services.prefs.setBoolPref(CONFIG.GRADIENT_STYLE_MIGRATED_PREF, true);
+    return hasMultiStop;
+  } catch (e) {
+    console.warn(`${LOG} gradient style migration failed:`, e);
+    return false;
+  }
 };
 
 /**
