@@ -1,386 +1,731 @@
-// Zen Tab Wand — AI grouping preview modal.
+// Zen Tab Wand - AI grouping preview modal (v4b/v5b).
 //
-// Interactive modal that lets the user review the AI's proposed groupings
-// before they're applied. Used both for Preview Only (identify-only) and as a
-// confirmation step in Preview + Save Rule / Move + Save Domain modes (so the user can
-// veto rule mutations before they hit the table).
-//
-// Features:
-//   - Toggle each proposed NEW group keep/skip (accent fill = kept).
-//   - Toggle each "→ Existing" target keep/skip (same UX, dimmed border).
-//   - "Re-assign to planned" — pending tabs get classified into one of the
-//     CURRENTLY-KEPT groups in this modal (constrained vocabulary).
-//   - "Re-assign to existing" — pending tabs get classified into one of the
-//     user's defined RULES (regardless of what's kept in the modal). Useful
-//     for pulling a tab into a rule-named group the AI didn't propose.
-//   - "Re-assign to new" — open-ended clustering, may invent new categories.
-//   - Apply commits ONLY kept items; unkept tabs become skipped.
-//   - Cancel returns null; caller does nothing.
-//
-// State model: `kept` is a Set of prefixed keys —
-//   "new:<lowercase-name>"      for newGroups entries
-//   "existing:<lowercase-name>" for assignedToExisting target groups
-// This avoids collisions when the AI proposes a new group with the same name
-// as an existing rule (rare but possible in Preview + Save Rule mode).
+// Interactive <dialog> that lets the user review and refine proposed groupings
+// before applying them. Imports only config.mjs and preview-plan.mjs so the
+// module graph stays acyclic; saved-rule badge lookups come from the passed-in
+// `rules` argument rather than importing rules.mjs.
 
-import { LOG, h } from "./config.mjs";
+import {
+  ARIA_LABEL_ATTR,
+  CONFIG,
+  DEFAULT_GRADIENT_STYLE,
+  LOG,
+  bgForName,
+  buildGradientCss,
+  getRuleStops,
+  h,
+  isValidHex,
+  isZenColorName,
+} from "./config.mjs";
+import {
+  LOCAL_PAGE_LABEL,
+  applyReassignResult,
+  buildFilteredPlan,
+  computePlanStats,
+  createPlanState,
+  getKeptBuckets,
+  getPendingTabs,
+  groupTabsByDomain,
+  shortenHost,
+  toggleDomainInGroup,
+  toggleGroupRow,
+  toggleTabInGroup,
+} from "./preview-plan.mjs";
 
-const newKey = (name) => `new:${name.toLowerCase()}`;
-const existingKey = (name) => `existing:${name.toLowerCase()}`;
-const titleKey = (name) => `title:${name.toLowerCase()}`;
+const REASSIGN_MODE_PLANNED = "planned";
+const REASSIGN_MODE_EXISTING = "existing";
+const REASSIGN_MODE_NEW = "new";
+const PILL_KIND_CLASS = "zao-pill-kind";
+const TOOLTIP_MARGIN_PX = 8;
 
-const clonePlan = (p) => ({
-  assignedToExisting: (p.assignedToExisting || []).map((a) => ({ ...a })),
-  newGroups: (p.newGroups || []).map((g) => ({ name: g.name, tabs: [...g.tabs] })),
-  rulePatches: (p.rulePatches || []).map((patch) => ({
-    groupName: patch.groupName,
-    titleTerms: (patch.titleTerms || []).map((t) => ({ ...t, skipped: Boolean(t.skipped) })),
-  })),
-  skipped: [...(p.skipped || [])],
-});
+const isFn = (value) => typeof value === "function";
 
-// Group the assignedToExisting array by target groupName into the same
-// { name, tabs } shape as newGroups, so we can render them uniformly.
-const groupExistingByTarget = (assignedToExisting) => {
-  const byName = new Map();
-  for (const a of assignedToExisting) {
-    const k = a.groupName.toLowerCase();
-    if (!byName.has(k)) byName.set(k, { name: a.groupName, tabs: [] });
-    byName.get(k).tabs.push(a.tabInfo);
+const plural = (count, singular, pluralWord = `${singular}s`) =>
+  `${count} ${count === 1 ? singular : pluralWord}`;
+
+const resolveStopColor = (value) => {
+  if (isZenColorName(value)) return bgForName(value);
+  if (isValidHex(value)) return value;
+  return "";
+};
+
+const readPrefSafe = (getter, prefName, fallback) => {
+  try {
+    const prefs = globalThis.Services?.prefs;
+    if (prefs && isFn(prefs[getter])) {
+      return prefs[getter](prefName, fallback);
+    }
+  } catch {}
+  return fallback;
+};
+
+const makeButton = ({ className, text, ariaLabel, ariaPressed, dataAttrs = {} }) => {
+  const btn = h("button", { class: className });
+  btn.setAttribute("type", "button");
+  if (text != null) btn.textContent = text;
+  if (ariaLabel) btn.setAttribute(ARIA_LABEL_ATTR, ariaLabel);
+  if (ariaPressed !== undefined) btn.setAttribute("aria-pressed", ariaPressed ? "true" : "false");
+  for (const [key, value] of Object.entries(dataAttrs)) {
+    btn.setAttribute(key, String(value));
   }
-  return [...byName.values()];
+  return btn;
+};
+
+const appendPillKind = (el, kindText) => {
+  el.appendChild(h("span", { class: PILL_KIND_CLASS, text: kindText }));
+};
+
+const createRuleDot = (rule, { gradientStyle, minimalStyle }) => {
+  const dot = h("span", { class: "pm-rule-dot" });
+  dot.setAttribute("aria-hidden", "true");
+  if (!rule) {
+    dot.classList.add("is-neutral");
+    return dot;
+  }
+  if (minimalStyle) {
+    dot.classList.add("is-minimal");
+    return dot;
+  }
+  const stops = getRuleStops(rule).map(resolveStopColor).filter(Boolean);
+  const grad = buildGradientCss(stops, gradientStyle);
+  if (grad) {
+    dot.style.setProperty("background", grad);
+  } else if (stops[0]) {
+    dot.style.setProperty("background", stops[0]);
+  } else {
+    dot.classList.add("is-neutral");
+  }
+  return dot;
+};
+
+const formatSelectionCount = (keptCount, totalCount, singular) => {
+  if (keptCount === 0) return `No ${singular}s selected`;
+  if (keptCount === totalCount) return plural(totalCount, singular);
+  return `${keptCount}/${totalCount} ${singular}s`;
+};
+
+const buildStatusBadge = (isSkipped) => {
+  const status = h("span", { class: "pm-row-status" });
+  status.setAttribute("aria-hidden", "true");
+  status.appendChild(h("span", { class: "pm-status-rest", text: isSkipped ? "Skipped" : "" }));
+  status.appendChild(
+    h("span", { class: "pm-status-hover", text: isSkipped ? "Click to restore" : "Click to skip" }),
+  );
+  return status;
+};
+
+const buildSectionHeader = (titleText, hintText = "") => {
+  const head = h("div", { class: "pm-section-head" });
+  head.appendChild(h("h3", { class: "zao-preview-section-title pm-section-title", text: titleText }));
+  if (hintText) head.appendChild(h("span", { class: "pm-section-hint", text: hintText }));
+  return head;
+};
+
+const normalizeTabTitle = (tabInfo) =>
+  String(tabInfo?.title || "").replace(/\s+/g, " ").trim() || "(untitled)";
+
+const normalizeWarningText = (warning) => {
+  const cleaned = String(warning || "").trim().replace(/\.+$/, "");
+  return cleaned ? `${cleaned}.` : "";
+};
+
+const clearChildren = (el) => {
+  while (el.firstChild) el.firstChild.remove();
 };
 
 /**
- * Show the AI plan as an interactive modal.
+ * Show the AI grouping plan as an interactive modal dialog.
  *
- * @param {object} args
- * @param {Plan} args.plan
- * @param {(pending) => Promise<{newGroups,skipped}>}   [args.onReassignToNew]
- * @param {(pending,buckets) => Promise<{assignments,skipped}>} [args.onAssignToPlanned]
- *   `buckets` is the modal's currently-kept groups (new + existing-target).
- * @param {(pending) => Promise<{assignments,skipped}>} [args.onAssignToExisting]
- *   Classifies pending tabs against the user's full rules table (regardless
- *   of what's kept in the modal). Lets the user route a pending tab into a
- *   rule-defined group that the AI didn't propose this run.
- *
- * @param {AbortSignal} [args.signal]
- *   Optional cancellation signal; if aborted before or while open, closes the
- *   dialog cleanly, removes listeners, and resolves `null`.
- *
- * @returns {Promise<Plan | null>} The filtered plan to apply, or null on cancel.
+ * Accepts optional `rules`, `existingBehavior`, `newGroupBehavior`,
+ * `gradientStyle`, and `minimalStyle` without importing rules.mjs.
+ * Returns the filtered `{ newGroups, assignedToExisting, rulePatches, skipped }`
+ * plan on Apply, or `null` on Cancel, close, backdrop click, or AbortSignal.
  */
-export const showPreviewModal = ({ plan, onReassignToNew, onAssignToPlanned, onAssignToExisting, signal }) =>
+export const showPreviewModal = ({
+  plan = {},
+  rules = [],
+  existingBehavior,
+  newGroupBehavior,
+  gradientStyle,
+  minimalStyle,
+  onReassignToNew,
+  onAssignToPlanned,
+  onAssignToExisting,
+  signal,
+} = {}) =>
   new Promise((resolve) => {
     if (signal?.aborted) {
       resolve(null);
       return;
     }
-    let currentPlan = clonePlan(plan);
-    // Default: every entry is kept.
-    const kept = new Set();
-    for (const g of currentPlan.newGroups) kept.add(newKey(g.name));
-    for (const a of currentPlan.assignedToExisting) kept.add(existingKey(a.groupName));
-    for (const patch of currentPlan.rulePatches) kept.add(titleKey(patch.groupName));
+
+    const state = createPlanState(plan);
+    const ruleByName = new Map((rules || []).filter((r) => r?.name).map((r) => [r.name, r]));
+    const ruleNameSet = new Set(ruleByName.keys());
+    const savesNewRules = newGroupBehavior === "auto-add";
+    const savesExistingDomains =
+      existingBehavior === "always-add" && newGroupBehavior !== "prompt";
+    const effectiveGradientStyle =
+      gradientStyle !== undefined
+        ? gradientStyle
+        : readPrefSafe("getStringPref", CONFIG.GRADIENT_STYLE_PREF, DEFAULT_GRADIENT_STYLE);
+    const effectiveMinimalStyle =
+      minimalStyle !== undefined
+        ? Boolean(minimalStyle)
+        : Boolean(readPrefSafe("getBoolPref", CONFIG.MINIMAL_STYLE_PREF, false));
+
+    let showTitles = false;
+    let isBusy = false;
+    let done = false;
+    let activeTooltipAnchor = null;
+    let tooltipSeq = 0;
+    const tooltipPayloads = new Map();
 
     const dialog = h("dialog", { class: "zao-preview-dialog" });
 
-    // ─── Header ────────────────────────────────────────────────────────────
-    const header = h("div", { class: "zao-preview-header" });
-    header.appendChild(h("h2", { class: "zao-preview-title", text: "AI grouping preview" }));
-    const closeBtn = h("button", { class: "zao-preview-close" });
-    closeBtn.setAttribute("type", "button");
-    closeBtn.setAttribute("aria-label", "Close");
-    closeBtn.textContent = "×";
+    // --- Header ---
+    const header = h("div", { class: "zao-preview-header pm-header" });
+    const headerText = h("div", { class: "pm-header-text" });
+    headerText.appendChild(h("h2", { class: "zao-preview-title pm-title", text: "Review tab plan" }));
+    const subtitleEl = h("p", { class: "pm-subtitle" });
+    headerText.appendChild(subtitleEl);
+    header.appendChild(headerText);
+
+    const headerActions = h("div", { class: "pm-header-actions" });
+    const showTitlesBtn = makeButton({
+      className: "pm-titles-toggle",
+      text: "Show titles",
+      ariaPressed: false,
+    });
+    showTitlesBtn.id = "pmShowTitlesBtn";
+    showTitlesBtn.addEventListener("click", () => {
+      hideTooltip();
+      showTitles = !showTitles;
+      showTitlesBtn.textContent = showTitles ? "Hide titles" : "Show titles";
+      showTitlesBtn.setAttribute("aria-pressed", showTitles ? "true" : "false");
+      render();
+    });
+    headerActions.appendChild(showTitlesBtn);
+
+    const closeBtn = makeButton({
+      className: "zao-preview-close",
+      text: "×",
+      ariaLabel: "Close preview",
+    });
     closeBtn.addEventListener("click", () => cleanup(null));
-    header.appendChild(closeBtn);
+    headerActions.appendChild(closeBtn);
+    header.appendChild(headerActions);
     dialog.appendChild(header);
 
-    const body = h("div", { class: "zao-preview-body" });
+    // --- Scrollable body ---
+    const body = h("div", { class: "zao-preview-body pm-body" });
     dialog.appendChild(body);
 
-    // ─── Footer ────────────────────────────────────────────────────────────
-    const footer = h("div", { class: "zao-preview-footer" });
-    const footerLeft = h("div", { class: "zao-preview-footer-left" });
+    // --- Contextual Re-assign bar ---
+    const reassignBar = h("div", { class: "pm-reassign-bar" });
+    const reassignTop = h("div", { class: "pm-reassign-row" });
+    const reassignLabel = h("span", { class: "pm-reassign-label" });
+    reassignTop.appendChild(reassignLabel);
+
+    const reassignActions = h("div", { class: "pm-reassign-actions" });
+    const reassignToPlannedBtn = makeButton({
+      className: "zao-preview-btn zao-preview-btn-reassign pm-reassign-btn",
+      text: "Planned groups",
+      dataAttrs: { "data-pm-reassign": REASSIGN_MODE_PLANNED },
+    });
+    const reassignToExistingBtn = makeButton({
+      className: "zao-preview-btn zao-preview-btn-reassign pm-reassign-btn",
+      text: "Existing groups",
+      dataAttrs: { "data-pm-reassign": REASSIGN_MODE_EXISTING },
+    });
+    const reassignToNewBtn = makeButton({
+      className: "zao-preview-btn zao-preview-btn-reassign pm-reassign-btn",
+      text: "New groups",
+      dataAttrs: { "data-pm-reassign": REASSIGN_MODE_NEW },
+    });
+    reassignToPlannedBtn.addEventListener("click", () => handleReassign(REASSIGN_MODE_PLANNED));
+    reassignToExistingBtn.addEventListener("click", () => handleReassign(REASSIGN_MODE_EXISTING));
+    reassignToNewBtn.addEventListener("click", () => handleReassign(REASSIGN_MODE_NEW));
+    reassignActions.appendChild(reassignToPlannedBtn);
+    reassignActions.appendChild(reassignToExistingBtn);
+    reassignActions.appendChild(reassignToNewBtn);
+    reassignTop.appendChild(reassignActions);
+    reassignBar.appendChild(reassignTop);
+
+    const reassignNote = h("p", {
+      class: "pm-reassign-note",
+      text: "Re-assigning clears pending title proposals.",
+    });
+    reassignBar.appendChild(reassignNote);
+    dialog.appendChild(reassignBar);
+
+    // --- Live status announcer ---
+    const liveStatus = h("p", { class: "pm-live-status" });
+    liveStatus.setAttribute("role", "status");
+    liveStatus.setAttribute("aria-live", "polite");
+    dialog.appendChild(liveStatus);
+
+    // --- Footer ---
+    const footer = h("div", { class: "zao-preview-footer pm-footer" });
+    const footerMeta = h("span", { class: "pm-footer-meta" });
+    footer.appendChild(footerMeta);
+
     const footerRight = h("div", { class: "zao-preview-footer-right" });
-
-    const reassignToPlannedBtn = h("button", { class: "zao-preview-btn zao-preview-btn-reassign" });
-    reassignToPlannedBtn.setAttribute("type", "button");
-    reassignToPlannedBtn.textContent = "Re-assign to planned";
-    reassignToPlannedBtn.addEventListener("click", onReassignToPlannedClick);
-    footerLeft.appendChild(reassignToPlannedBtn);
-
-    const reassignToExistingBtn = h("button", { class: "zao-preview-btn zao-preview-btn-reassign" });
-    reassignToExistingBtn.setAttribute("type", "button");
-    reassignToExistingBtn.textContent = "Re-assign to existing";
-    reassignToExistingBtn.addEventListener("click", onReassignToExistingClick);
-    footerLeft.appendChild(reassignToExistingBtn);
-
-    const reassignToNewBtn = h("button", { class: "zao-preview-btn zao-preview-btn-reassign" });
-    reassignToNewBtn.setAttribute("type", "button");
-    reassignToNewBtn.textContent = "Re-assign to new";
-    reassignToNewBtn.addEventListener("click", onReassignToNewClick);
-    footerLeft.appendChild(reassignToNewBtn);
-
-    const cancelBtn = h("button", { class: "zao-preview-btn zao-preview-btn-cancel" });
-    cancelBtn.setAttribute("type", "button");
-    cancelBtn.textContent = "Cancel";
+    const cancelBtn = makeButton({
+      className: "zao-preview-btn zao-preview-btn-cancel",
+      text: "Cancel",
+    });
     cancelBtn.addEventListener("click", () => cleanup(null));
     footerRight.appendChild(cancelBtn);
 
-    const applyBtn = h("button", { class: "zao-preview-btn zao-preview-btn-apply" });
-    applyBtn.setAttribute("type", "button");
-    applyBtn.textContent = "Apply";
-    applyBtn.addEventListener("click", onApplyClick);
+    const applyBtn = makeButton({
+      className: "zao-preview-btn zao-preview-btn-apply",
+      text: "Apply",
+    });
+    applyBtn.addEventListener("click", () => {
+      if (applyBtn.disabled || done) return;
+      cleanup(buildFilteredPlan(state));
+    });
     footerRight.appendChild(applyBtn);
-
-    footer.appendChild(footerLeft);
     footer.appendChild(footerRight);
     dialog.appendChild(footer);
 
-    // ─── Rendering ─────────────────────────────────────────────────────────
-    function render() {
-      while (body.firstChild) body.firstChild.remove();
+    // --- Fixed viewport-clamped tooltip mounted inside <dialog> ---
+    const tooltip = h("div", { class: "pm-tooltip" });
+    tooltip.setAttribute("role", "tooltip");
+    tooltip.setAttribute("aria-hidden", "true");
+    dialog.appendChild(tooltip);
 
-      const existingTargets = groupExistingByTarget(currentPlan.assignedToExisting);
-      const totalKept = countKept(existingTargets);
-      const totalGroups = currentPlan.newGroups.length + existingTargets.length + currentPlan.rulePatches.length;
-      const skippedCount = currentPlan.skipped.length;
-      const pendingForReassign = pendingTabs(existingTargets).length;
-      const proposalLabel = currentPlan.rulePatches.length > 0 ? "proposal(s)" : "group(s)";
-
-      const summaryText =
-        totalGroups === 0 && skippedCount === 0
-          ? "The AI found nothing to group."
-          : `${totalKept}/${totalGroups} ${proposalLabel} kept · ${skippedCount} tab(s) ungrouped`;
-      body.appendChild(h("p", { class: "zao-preview-summary", text: summaryText }));
-
-      if (currentPlan.newGroups.length > 0) {
-        const sec = h("section", { class: "zao-preview-section" });
-        sec.appendChild(h("h3", { class: "zao-preview-section-title", text: "Proposed new groups — click to keep / skip" }));
-        for (const g of currentPlan.newGroups) {
-          sec.appendChild(renderGroupBlock(g, "new"));
-        }
-        body.appendChild(sec);
-      }
-
-      if (existingTargets.length > 0) {
-        const sec = h("section", { class: "zao-preview-section" });
-        sec.appendChild(h("h3", {
-          class: "zao-preview-section-title",
-          text: "Into existing groups — click to keep / skip",
-        }));
-        for (const t of existingTargets) {
-          sec.appendChild(renderGroupBlock(t, "existing"));
-        }
-        body.appendChild(sec);
-      }
-
-      if (currentPlan.rulePatches.length > 0) {
-        const sec = h("section", { class: "zao-preview-section" });
-        sec.appendChild(h("h3", {
-          class: "zao-preview-section-title",
-          text: "Proposed title rules — click to keep / skip",
-        }));
-        for (const patch of currentPlan.rulePatches) {
-          sec.appendChild(renderTitleRuleBlock(patch));
-        }
-        body.appendChild(sec);
-      }
-
-      if (skippedCount > 0) {
-        const sec = h("section", { class: "zao-preview-section zao-preview-skipped" });
-        sec.appendChild(h("h3", {
-          class: "zao-preview-section-title",
-          text: `Skipped (${skippedCount}) — will remain ungrouped`,
-        }));
-        const ul = h("ul", { class: "zao-preview-tab-list" });
-        for (const t of currentPlan.skipped) ul.appendChild(renderTabRow(t));
-        sec.appendChild(ul);
-        body.appendChild(sec);
-      }
-
-      // Re-assign-to-planned: needs pending tabs AND at least one kept group
-      //   in this modal to assign INTO.
-      // Re-assign-to-existing: needs pending tabs AND the caller's callback
-      //   (which classifies against the user's full rules table, regardless
-      //   of what's kept in the modal).
-      // Re-assign-to-new: just needs pending tabs.
-      const keptGroupCount = keptBuckets().length;
-      reassignToPlannedBtn.disabled =
-        pendingForReassign === 0 || keptGroupCount === 0 || typeof onAssignToPlanned !== "function";
-      reassignToPlannedBtn.title =
-        pendingForReassign === 0 ? "Nothing to re-assign — every tab is in a kept group"
-        : keptGroupCount === 0 ? "No kept groups to assign into — keep at least one first"
-        : `Try fitting ${pendingForReassign} unkept tab(s) into your ${keptGroupCount} kept group(s)`;
-      reassignToExistingBtn.disabled =
-        pendingForReassign === 0 || typeof onAssignToExisting !== "function";
-      reassignToExistingBtn.title =
-        pendingForReassign === 0 ? "Nothing to re-assign — every tab is in a kept group"
-        : typeof onAssignToExisting !== "function" ? "No existing rule groups to assign into"
-        : `Try fitting ${pendingForReassign} unkept tab(s) into one of your existing rule groups`;
-      reassignToNewBtn.disabled = pendingForReassign === 0 || typeof onReassignToNew !== "function";
-      reassignToNewBtn.title = pendingForReassign === 0
-        ? "Nothing to re-assign — every tab is in a kept group"
-        : `Cluster ${pendingForReassign} unkept tab(s) into fresh new categories`;
+    function isTooltipVisible() {
+      return tooltip.classList.contains("is-visible");
     }
 
-    function renderGroupBlock(g, kind) {
-      const key = kind === "new" ? newKey(g.name) : existingKey(g.name);
-      const isKept = kept.has(key);
-      const classes = ["zao-preview-group"];
-      if (isKept) classes.push("zao-kept");
-      if (kind === "existing") classes.push("zao-preview-group-existing");
-      const block = h("div", { class: classes.join(" ") });
-      block.setAttribute("role", "button");
-      block.setAttribute("aria-pressed", isKept ? "true" : "false");
-      block.tabIndex = 0;
-      block.addEventListener("click", () => {
-        if (isKept) kept.delete(key);
-        else kept.add(key);
-        render();
-      });
-      block.addEventListener("keydown", (e) => {
-        if (e.key === "Enter" || e.key === " ") {
-          e.preventDefault();
-          block.click();
-        }
-      });
-
-      const head = h("div", { class: "zao-preview-group-head" });
-      const prefix = kind === "existing" ? "→ " : "";
-      head.appendChild(h("span", {
-        class: "zao-preview-group-name",
-        text: `${prefix}${g.name} (${g.tabs.length})`,
-      }));
-      head.appendChild(h("span", {
-        class: "zao-preview-group-state",
-        text: isKept ? "✓ keep" : "skip",
-      }));
-      block.appendChild(head);
-
-      const ul = h("ul", { class: "zao-preview-tab-list" });
-      for (const t of g.tabs) ul.appendChild(renderTabRow(t));
-      block.appendChild(ul);
-      return block;
+    function hideTooltip() {
+      if (!isTooltipVisible() && !activeTooltipAnchor) return;
+      tooltip.classList.remove("is-visible");
+      tooltip.setAttribute("aria-hidden", "true");
+      activeTooltipAnchor = null;
     }
 
-    function renderTitleRuleBlock(patch) {
-      const key = titleKey(patch.groupName);
-      const isKept = kept.has(key);
-      const classes = ["zao-preview-group", "zao-preview-title-rule"];
-      if (isKept) classes.push("zao-kept");
-      const block = h("div", { class: classes.join(" ") });
-      block.setAttribute("role", "button");
-      block.setAttribute("aria-pressed", isKept ? "true" : "false");
-      block.tabIndex = 0;
-      block.addEventListener("click", () => {
-        if (isKept) kept.delete(key);
-        else kept.add(key);
-        render();
-      });
-      block.addEventListener("keydown", (e) => {
-        if (e.key === "Enter" || e.key === " ") {
-          e.preventDefault();
-          block.click();
-        }
-      });
-
-      const head = h("div", { class: "zao-preview-group-head" });
-      head.appendChild(h("span", {
-        class: "zao-preview-group-name",
-        text: `${patch.groupName} (${activeTitleTerms(patch).length}/${patch.titleTerms.length} title ${patch.titleTerms.length === 1 ? "term" : "terms"})`,
-      }));
-      head.appendChild(h("span", {
-        class: "zao-preview-group-state",
-        text: isKept ? "✓ keep" : "skip",
-      }));
-      block.appendChild(head);
-      block.appendChild(renderRulePatch(patch));
-      return block;
+    function positionTooltip(anchorEl) {
+      if (!isFn(anchorEl?.getBoundingClientRect)) return;
+      if (!isFn(tooltip.getBoundingClientRect)) return;
+      const aRect = anchorEl.getBoundingClientRect();
+      const tRect = tooltip.getBoundingClientRect();
+      if (!aRect || !tRect) return;
+      const win = globalThis.window;
+      const vw = win && Number.isFinite(win.innerWidth) ? win.innerWidth : 1280;
+      const left = Math.max(
+        TOOLTIP_MARGIN_PX,
+        Math.min(aRect.left, vw - tRect.width - TOOLTIP_MARGIN_PX),
+      );
+      let top = aRect.top - tRect.height - TOOLTIP_MARGIN_PX;
+      if (top < TOOLTIP_MARGIN_PX) top = aRect.bottom + TOOLTIP_MARGIN_PX;
+      tooltip.style.setProperty("left", `${Math.round(left)}px`);
+      tooltip.style.setProperty("top", `${Math.round(top)}px`);
     }
 
-    function renderRulePatch(patch) {
-      const wrap = h("div", { class: "zao-preview-rule-patches" });
-      for (const item of patch.titleTerms || []) {
-        const pill = h("button", { class: `zao-pill zao-title-pill zao-preview-title-chip${item.warning ? " zao-preview-title-chip-warning" : ""}${item.skipped ? " zao-preview-title-chip-skipped" : ""}` });
-        pill.type = "button";
-        pill.setAttribute("aria-pressed", item.skipped ? "false" : "true");
+    function showTooltipFor(anchorEl) {
+      const key = anchorEl?.getAttribute?.("data-pm-tooltip-key");
+      const data = key ? tooltipPayloads.get(key) : null;
+      if (!data) {
+        hideTooltip();
+        return;
+      }
+
+      clearChildren(tooltip);
+      tooltip.appendChild(h("div", { class: "pm-tooltip-host", text: data.host }));
+      const list = h("ul", { class: "pm-tooltip-list" });
+      for (const item of data.tabs) {
+        const li = h("li", {
+          class: `pm-tooltip-item${item.excluded ? " is-excluded" : ""}`,
+          text: item.title,
+        });
+        list.appendChild(li);
+      }
+      tooltip.appendChild(list);
+      tooltip.appendChild(h("div", { class: "pm-tooltip-hint", text: data.hint }));
+
+      activeTooltipAnchor = anchorEl;
+      tooltip.classList.add("is-visible");
+      tooltip.setAttribute("aria-hidden", "false");
+      positionTooltip(anchorEl);
+    }
+
+    function attachTooltipTriggers(el, key, payload) {
+      tooltipPayloads.set(key, payload);
+      el.setAttribute("data-pm-tooltip-key", key);
+      el.addEventListener("pointerenter", () => showTooltipFor(el));
+      el.addEventListener("pointerleave", () => hideTooltip());
+      el.addEventListener("focus", () => showTooltipFor(el));
+      el.addEventListener("blur", () => hideTooltip());
+    }
+
+    // --- Row renderers ---
+    function buildDomainPill(cluster, { interactive, isExcluded, isPartial, isSkipped, hint }) {
+      const classes = ["zao-pill", "zao-domain-pill", "zao-preview-domain-chip"];
+      if (!interactive) classes.push("is-ungrouped");
+      if (isExcluded) classes.push("is-excluded");
+      if (isPartial) classes.push("is-partial");
+
+      const pill = interactive
+        ? makeButton({
+            className: classes.join(" "),
+            ariaPressed: !isExcluded,
+            dataAttrs: { "data-pm-toggle-domain": cluster.exactHost },
+          })
+        : h("span", { class: classes.join(" ") });
+      if (!interactive) pill.tabIndex = 0;
+
+      appendPillKind(pill, "@");
+      pill.appendChild(h("span", { class: "pm-pill-label", text: cluster.shortHost }));
+
+      if (cluster.totalCount > 1) {
+        const mult = h("span", {
+          class: "chip-mult",
+          text: isPartial ? `${cluster.keptCount}/${cluster.totalCount}` : `×${cluster.totalCount}`,
+        });
+        if (isPartial) mult.setAttribute("data-partial", "true");
+        pill.appendChild(mult);
+      }
+
+      const tooltipKey = `pm-tip-${++tooltipSeq}`;
+      attachTooltipTriggers(pill, tooltipKey, {
+        host: cluster.exactHost || LOCAL_PAGE_LABEL,
+        tabs: cluster.tabs.map((t) => ({
+          title: normalizeTabTitle(t.tabInfo),
+          excluded: Boolean(isSkipped) || (interactive && t.kept === false),
+        })),
+        hint,
+      });
+      return pill;
+    }
+
+    function renderDomainStrip(group, isSkipped) {
+      const strip = h("div", { class: "pm-pill-strip" });
+      for (const cluster of groupTabsByDomain(group.tabs)) {
+        const isExcluded = isSkipped || cluster.keptCount === 0;
+        const isPartial =
+          !isSkipped && cluster.keptCount > 0 && cluster.keptCount < cluster.totalCount;
+        const pill = buildDomainPill(cluster, {
+          interactive: true,
+          isExcluded,
+          isPartial,
+          isSkipped,
+          hint: isExcluded
+            ? "Click pill to restore to group"
+            : "Click pill to exclude from group",
+        });
+
         pill.addEventListener("click", (e) => {
           e.stopPropagation();
-          item.skipped = !item.skipped;
+          hideTooltip();
+          toggleDomainInGroup(group, cluster.exactHost);
           render();
         });
-        pill.addEventListener("keydown", (e) => {
-          e.stopPropagation();
-        });
-        if (item.warning) pill.title = item.warning;
-        pill.appendChild(h("span", { class: "zao-pill-kind", text: "T" }));
-        pill.appendChild(h("span", { text: item.term }));
-        wrap.appendChild(pill);
+        strip.appendChild(pill);
       }
-      return wrap;
+      return strip;
     }
 
-    function activeTitleTerms(patch) {
-      return (patch.titleTerms || []).filter((item) => !item.skipped);
+    function renderGroupTabList(group, isSkipped) {
+      const ul = h("ul", { class: "pm-tab-list" });
+      for (let idx = 0; idx < group.tabs.length; idx++) {
+        const entry = group.tabs[idx];
+        const tabExcluded = isSkipped || entry.kept === false;
+        const exactHost =
+          typeof entry.tabInfo?.hostname === "string" ? entry.tabInfo.hostname : "";
+        const li = h("li", { class: "pm-tab-item" });
+        const btn = makeButton({
+          className: `preview-tab-btn${tabExcluded ? " is-excluded" : ""}`,
+          ariaPressed: !tabExcluded,
+          dataAttrs: { "data-pm-toggle-tab": idx },
+        });
+        btn.appendChild(
+          h("span", { class: "pm-tab-state", text: tabExcluded ? "-" : "✓" }),
+        );
+        btn.appendChild(
+          h("span", { class: "pm-tab-host", text: shortenHost(exactHost) }),
+        );
+        const title = String(entry.tabInfo?.title || "").replace(/\s+/g, " ").trim();
+        if (title) {
+          btn.appendChild(h("span", { class: "pm-tab-title", text: title }));
+        }
+        btn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          toggleTabInGroup(group, idx);
+          render();
+        });
+        li.appendChild(btn);
+        ul.appendChild(li);
+      }
+      return ul;
     }
 
-    function renderTabRow(tabInfo) {
-      const li = h("li", { class: "zao-preview-tab" });
-      li.appendChild(h("span", { class: "zao-preview-tab-host", text: tabInfo.hostname || "(no host)" }));
-      const title = (tabInfo.title || "").replace(/\s+/g, " ").trim();
-      if (title) li.appendChild(h("span", { class: "zao-preview-tab-title", text: ` — ${title}` }));
-      return li;
+    function renderGroupRow(group, kind) {
+      const keptCount = group.kept === false ? 0 : group.tabs.filter((t) => t.kept !== false).length;
+      const isSkipped = group.kept === false || keptCount === 0;
+      const row = h("div", {
+        class: `pm-group-row${isSkipped ? " is-skipped" : ""}${kind === "existing" ? " is-existing" : ""}`,
+      });
+
+      const head = h("div", { class: "pm-card-head" });
+      const toggle = makeButton({
+        className: "pm-row-toggle",
+        ariaPressed: !isSkipped,
+        dataAttrs: {
+          "data-pm-toggle-group": group.name,
+          "data-pm-kind": kind,
+        },
+      });
+      if (kind === "existing") {
+        toggle.appendChild(
+          createRuleDot(ruleByName.get(group.name), {
+            gradientStyle: effectiveGradientStyle,
+            minimalStyle: effectiveMinimalStyle,
+          }),
+        );
+      }
+      toggle.appendChild(h("span", { class: "pm-group-name", text: group.name }));
+      toggle.appendChild(
+        h("span", {
+          class: "pm-group-count",
+          text: formatSelectionCount(keptCount, group.tabs.length, "tab"),
+        }),
+      );
+      toggle.appendChild(buildStatusBadge(isSkipped));
+      toggle.addEventListener("click", () => {
+        hideTooltip();
+        toggleGroupRow(group);
+        render();
+      });
+      head.appendChild(toggle);
+      row.appendChild(head);
+
+      row.appendChild(showTitles ? renderGroupTabList(group, isSkipped) : renderDomainStrip(group, isSkipped));
+      return row;
     }
 
-    // ─── State helpers ─────────────────────────────────────────────────────
-    function countKept(existingTargets) {
-      let n = 0;
-      for (const g of currentPlan.newGroups) if (kept.has(newKey(g.name))) n++;
-      for (const t of existingTargets) if (kept.has(existingKey(t.name))) n++;
-      for (const patch of currentPlan.rulePatches) if (kept.has(titleKey(patch.groupName))) n++;
-      return n;
+    function renderTitleRow(patch) {
+      const terms = patch.titleTerms || [];
+      const activeCount = patch.kept === false ? 0 : terms.filter((t) => !t.skipped).length;
+      const isSkipped = patch.kept === false || activeCount === 0;
+      const row = h("div", { class: `pm-title-row${isSkipped ? " is-skipped" : ""}` });
+
+      const head = h("div", { class: "pm-card-head" });
+      const toggle = makeButton({
+        className: "pm-row-toggle",
+        ariaPressed: !isSkipped,
+        dataAttrs: { "data-pm-toggle-title": patch.groupName },
+      });
+      toggle.appendChild(
+        createRuleDot(ruleByName.get(patch.groupName), {
+          gradientStyle: effectiveGradientStyle,
+          minimalStyle: effectiveMinimalStyle,
+        }),
+      );
+      toggle.appendChild(h("span", { class: "pm-group-name", text: patch.groupName }));
+      toggle.appendChild(
+        h("span", {
+          class: "pm-group-count",
+          text: formatSelectionCount(activeCount, terms.length, "term"),
+        }),
+      );
+      toggle.appendChild(buildStatusBadge(isSkipped));
+      toggle.addEventListener("click", () => {
+        if (isSkipped) {
+          patch.kept = true;
+          if (terms.every((t) => t.skipped)) {
+            for (const t of terms) t.skipped = false;
+          }
+        } else {
+          patch.kept = false;
+        }
+        render();
+      });
+      head.appendChild(toggle);
+      row.appendChild(head);
+
+      const chipRow = h("div", { class: "pm-chip-row" });
+      const warningMessages = [];
+      const seenWarnings = new Set();
+
+      for (const item of terms) {
+        const termExcluded = isSkipped || Boolean(item.skipped);
+        const classes = ["zao-pill", "zao-title-pill", "zao-preview-title-chip"];
+        if (item.warning) classes.push("is-warn");
+        if (termExcluded) classes.push("is-excluded");
+
+        const chip = makeButton({
+          className: classes.join(" "),
+          ariaPressed: !termExcluded,
+        });
+        appendPillKind(chip, "T");
+        chip.appendChild(h("span", { class: "pm-pill-label", text: item.term }));
+        if (item.warning) {
+          const warnMark = h("span", { class: "chip-warn-mark", text: "!" });
+          warnMark.setAttribute(ARIA_LABEL_ATTR, "Warning");
+          chip.appendChild(warnMark);
+          if (!termExcluded) {
+            const formatted = normalizeWarningText(item.warning);
+            if (formatted && !seenWarnings.has(formatted)) {
+              seenWarnings.add(formatted);
+              warningMessages.push(formatted);
+            }
+          }
+        }
+
+        chip.addEventListener("click", (e) => {
+          e.stopPropagation();
+          if (patch.kept === false) {
+            patch.kept = true;
+            for (const other of terms) other.skipped = other !== item;
+          } else {
+            item.skipped = !item.skipped;
+            patch.kept = terms.some((t) => !t.skipped);
+          }
+          render();
+        });
+        chipRow.appendChild(chip);
+      }
+      row.appendChild(chipRow);
+
+      for (const msg of warningMessages) {
+        row.appendChild(h("p", { class: "pm-warn-helper", text: msg }));
+      }
+      return row;
     }
 
-    // Tabs eligible for re-assign: from un-kept new groups + un-kept existing
-    // targets + currently-skipped tabs.
-    function pendingTabs(existingTargets = groupExistingByTarget(currentPlan.assignedToExisting)) {
-      const fromUnkeptNew = currentPlan.newGroups
-        .filter((g) => !kept.has(newKey(g.name)))
-        .flatMap((g) => g.tabs);
-      const fromUnkeptExisting = existingTargets
-        .filter((t) => !kept.has(existingKey(t.name)))
-        .flatMap((t) => t.tabs);
-      return [...fromUnkeptNew, ...fromUnkeptExisting, ...currentPlan.skipped];
+    function renderUngroupedSection() {
+      const sec = h("section", { class: "zao-preview-section zao-preview-skipped pm-section" });
+      sec.appendChild(buildSectionHeader(`Ungrouped (${state.skipped.length})`));
+
+      if (showTitles) {
+        const ul = h("ul", { class: "pm-tab-list pm-tab-list-static" });
+        for (const tabInfo of state.skipped) {
+          const exactHost = typeof tabInfo?.hostname === "string" ? tabInfo.hostname : "";
+          const li = h("li", { class: "pm-tab-item pm-tab-static" });
+          li.appendChild(h("span", { class: "pm-tab-host", text: shortenHost(exactHost) }));
+          const title = String(tabInfo?.title || "").replace(/\s+/g, " ").trim();
+          if (title) li.appendChild(h("span", { class: "pm-tab-title", text: title }));
+          ul.appendChild(li);
+        }
+        sec.appendChild(ul);
+        return sec;
+      }
+
+      const strip = h("div", { class: "pm-pill-strip pm-pill-strip-static" });
+      for (const cluster of groupTabsByDomain(state.skipped)) {
+        const pill = buildDomainPill(cluster, {
+          interactive: false,
+          isExcluded: false,
+          isPartial: false,
+          isSkipped: false,
+          hint: "Currently ungrouped",
+        });
+        strip.appendChild(pill);
+      }
+      sec.appendChild(strip);
+      return sec;
     }
 
-    // All currently-kept "buckets" the AI can sort INTO, in unified { name, tabs }
-    // shape. Includes both proposed new groups and existing-target groupings.
-    function keptBuckets() {
-      const existingTargets = groupExistingByTarget(currentPlan.assignedToExisting);
-      const out = [];
-      for (const g of currentPlan.newGroups) if (kept.has(newKey(g.name))) out.push(g);
-      for (const t of existingTargets) if (kept.has(existingKey(t.name))) out.push(t);
-      return out;
+    // --- Full modal render ---
+    function render() {
+      hideTooltip();
+      tooltipPayloads.clear();
+      clearChildren(body);
+
+      const stats = computePlanStats(state, {
+        savesNewRules,
+        savesExistingDomains,
+        rules,
+        ruleNameSet,
+      });
+
+      subtitleEl.textContent = stats.subtitle;
+      footerMeta.textContent = stats.footerMeta;
+      applyBtn.textContent = stats.applyLabel;
+      applyBtn.disabled = isBusy || !stats.canApply;
+
+      const isEmpty =
+        state.newGroups.length === 0 &&
+        state.existingGroups.length === 0 &&
+        state.rulePatches.length === 0 &&
+        state.skipped.length === 0;
+
+      if (isEmpty) {
+        const empty = h("div", { class: "pm-empty" });
+        empty.appendChild(h("p", { class: "pm-empty-title", text: "The AI found nothing to group." }));
+        empty.appendChild(
+          h("p", {
+            class: "pm-empty-desc",
+            text: "All eligible tabs already match your saved rules or did not form a clear group.",
+          }),
+        );
+        body.appendChild(empty);
+      } else {
+        if (state.newGroups.length > 0) {
+          const sec = h("section", { class: "zao-preview-section pm-section" });
+          sec.appendChild(
+            buildSectionHeader(`New groups (${state.newGroups.length})`, "Click a row or site to skip"),
+          );
+          for (const group of state.newGroups) sec.appendChild(renderGroupRow(group, "new"));
+          body.appendChild(sec);
+        }
+
+        if (state.existingGroups.length > 0) {
+          const sec = h("section", { class: "zao-preview-section pm-section" });
+          sec.appendChild(buildSectionHeader(`Into existing groups (${state.existingGroups.length})`));
+          for (const group of state.existingGroups) sec.appendChild(renderGroupRow(group, "existing"));
+          body.appendChild(sec);
+        }
+
+        if (state.rulePatches.length > 0) {
+          const sec = h("section", { class: "zao-preview-section pm-section" });
+          sec.appendChild(buildSectionHeader(`Learned title terms (${state.rulePatches.length})`));
+          for (const patch of state.rulePatches) sec.appendChild(renderTitleRow(patch));
+          body.appendChild(sec);
+        }
+
+        if (state.skipped.length > 0) {
+          body.appendChild(renderUngroupedSection());
+        }
+      }
+
+      const pendingCount = stats.pendingForReassign;
+      const keptBucketCount = getKeptBuckets(state).length;
+      reassignBar.hidden = pendingCount === 0;
+      reassignLabel.textContent = `Try sorting ${plural(pendingCount, "ungrouped tab")} into:`;
+      reassignNote.hidden = state.rulePatches.length === 0;
+
+      reassignToPlannedBtn.disabled =
+        isBusy || pendingCount === 0 || keptBucketCount === 0 || !isFn(onAssignToPlanned);
+      reassignToExistingBtn.disabled =
+        isBusy || pendingCount === 0 || !isFn(onAssignToExisting);
+      reassignToNewBtn.disabled =
+        isBusy || pendingCount === 0 || !isFn(onReassignToNew);
     }
 
-    // ─── Spinner-wrapped action runner ─────────────────────────────────────
+    // --- Re-assign runner ---
     async function runWithSpinner(fn) {
       if (done || signal?.aborted) return;
+      isBusy = true;
+      hideTooltip();
       const reassignButtons = [reassignToPlannedBtn, reassignToExistingBtn, reassignToNewBtn];
-      const allBtns = [...reassignButtons, cancelBtn, applyBtn];
+      const allBtns = [...reassignButtons, cancelBtn, applyBtn, showTitlesBtn];
       const wasDisabled = allBtns.map((b) => b.disabled);
-      for (const b of allBtns) b.disabled = true;
       const originalTexts = reassignButtons.map((b) => b.textContent);
       const spinners = [];
+
+      for (const b of allBtns) b.disabled = true;
       for (const b of reassignButtons) {
         b.textContent = "";
-        const s = h("span", { class: "zao-spinner" });
-        s.setAttribute("aria-label", "Working");
-        b.appendChild(s);
-        spinners.push(s);
+        const spinner = h("span", { class: "zao-spinner" });
+        spinner.setAttribute(ARIA_LABEL_ATTR, "Working");
+        b.appendChild(spinner);
+        spinners.push(spinner);
       }
+
       try {
         await fn();
       } catch (e) {
@@ -388,182 +733,108 @@ export const showPreviewModal = ({ plan, onReassignToNew, onAssignToPlanned, onA
           console.error(`${LOG} preview modal: action failed:`, e);
         }
       } finally {
-        for (const s of spinners) s.remove();
-        for (let i = 0; i < reassignButtons.length; i++) reassignButtons[i].textContent = originalTexts[i];
+        isBusy = false;
+        for (const spinner of spinners) spinner.remove();
+        for (let i = 0; i < reassignButtons.length; i++) {
+          reassignButtons[i].textContent = originalTexts[i];
+        }
         for (let i = 0; i < allBtns.length; i++) allBtns[i].disabled = wasDisabled[i];
         if (!done) render();
       }
     }
 
-    // ─── Re-assign handlers ────────────────────────────────────────────────
-    async function onReassignToNewClick() {
-      if (reassignToNewBtn.disabled || done || signal?.aborted) return;
-      const pending = pendingTabs();
+    async function handleReassign(mode) {
+      if (done || isBusy || signal?.aborted) return;
+      const pending = getPendingTabs(state);
       if (pending.length === 0) return;
-      if (typeof onReassignToNew !== "function") return;
-      await runWithSpinner(async () => {
-        const result = await onReassignToNew(pending);
-        if (done || signal?.aborted) return;
-        const incomingGroups = (result && result.newGroups) || [];
-        const newSkipped = (result && result.skipped) || [];
 
-        // Drop un-kept new groups + un-kept existing-target assignments —
-        // their tabs were the "pending" set, now redistributed.
-        currentPlan.newGroups = currentPlan.newGroups.filter((g) => kept.has(newKey(g.name)));
-        currentPlan.assignedToExisting = currentPlan.assignedToExisting.filter((a) =>
-          kept.has(existingKey(a.groupName))
-        );
-        currentPlan.newGroups.push(...incomingGroups);
-        currentPlan.rulePatches = [];
-        currentPlan.skipped = newSkipped;
-        // Auto-keep the newly proposed groups.
-        for (const g of incomingGroups) kept.add(newKey(g.name));
-        console.log(`${LOG} preview modal: re-assigned ${pending.length} tab(s) to new → ${incomingGroups.length} new group(s), ${newSkipped.length} skipped`);
-      });
-    }
+      const callbackByMode = {
+        [REASSIGN_MODE_PLANNED]: {
+          btn: reassignToPlannedBtn,
+          cb: onAssignToPlanned,
+          invoke: () => {
+            const buckets = getKeptBuckets(state);
+            if (buckets.length === 0) return null;
+            return onAssignToPlanned(pending, buckets);
+          },
+        },
+        [REASSIGN_MODE_EXISTING]: {
+          btn: reassignToExistingBtn,
+          cb: onAssignToExisting,
+          invoke: () => onAssignToExisting(pending),
+        },
+        [REASSIGN_MODE_NEW]: {
+          btn: reassignToNewBtn,
+          cb: onReassignToNew,
+          invoke: () => onReassignToNew(pending),
+        },
+      };
 
-    async function onReassignToPlannedClick() {
-      if (reassignToPlannedBtn.disabled || done || signal?.aborted) return;
-      const pending = pendingTabs();
-      if (pending.length === 0) return;
-      const buckets = keptBuckets();
-      if (buckets.length === 0) return;
-      if (typeof onAssignToPlanned !== "function") return;
+      const entry = callbackByMode[mode];
+      if (!entry || entry.btn.disabled || !isFn(entry.cb)) return;
+      const hadTitleProposals = state.rulePatches.length > 0;
 
       await runWithSpinner(async () => {
-        const result = await onAssignToPlanned(pending, buckets);
-        if (done || signal?.aborted) return;
-        const assignments = (result && result.assignments) || [];
-        const newSkipped = (result && result.skipped) || [];
-
-        // Index the kept buckets so we can route assignments back into
-        // either newGroups (if matched to a kept new bucket) or
-        // assignedToExisting (if matched to a kept existing-target bucket).
-        const newByLower = new Map();
-        const existingByLower = new Set();
-        for (const g of currentPlan.newGroups) {
-          if (kept.has(newKey(g.name))) newByLower.set(g.name.toLowerCase(), g);
-        }
-        for (const a of currentPlan.assignedToExisting) {
-          if (kept.has(existingKey(a.groupName))) existingByLower.add(a.groupName.toLowerCase());
-        }
-
-        // First, drop un-kept newGroups + un-kept existing-target assignments —
-        // their tabs were in the pending pool and are about to be redistributed.
-        currentPlan.newGroups = currentPlan.newGroups.filter((g) => kept.has(newKey(g.name)));
-        currentPlan.assignedToExisting = currentPlan.assignedToExisting.filter((a) =>
-          kept.has(existingKey(a.groupName))
+        const result = await entry.invoke();
+        if (result == null || done || signal?.aborted) return;
+        const outcome = applyReassignResult(state, result, mode);
+        const clearedNote =
+          hadTitleProposals || outcome.hadTitleProposals
+            ? " Cleared pending title proposals."
+            : "";
+        const skipTail = outcome.skipped > 0 ? `, ${outcome.skipped} left ungrouped` : "";
+        liveStatus.textContent = `Sorted ${plural(outcome.placed, "tab")}${skipTail}.${clearedNote}`;
+        console.log(
+          `${LOG} preview modal: re-assigned ${pending.length} tab(s) (${mode}) -> ${outcome.placed} placed, ${outcome.skipped} skipped`,
         );
-
-        let placed = 0;
-        for (const { tabInfo, groupName } of assignments) {
-          const lower = String(groupName || "").toLowerCase();
-          // Prefer matching a kept new bucket first, then a kept existing one.
-          if (newByLower.has(lower)) {
-            newByLower.get(lower).tabs.push(tabInfo);
-            placed++;
-          } else if (existingByLower.has(lower)) {
-            // Find the canonical-case group name to reuse.
-            const canonical = [...currentPlan.assignedToExisting].find(
-              (a) => a.groupName.toLowerCase() === lower
-            )?.groupName || groupName;
-            currentPlan.assignedToExisting.push({ tabInfo, groupName: canonical, similarity: 1.0 });
-            placed++;
-          } else {
-            newSkipped.push(tabInfo);
-          }
-        }
-        currentPlan.skipped = newSkipped;
-        currentPlan.rulePatches = [];
-        console.log(`${LOG} preview modal: re-assigned ${pending.length} tab(s) to planned → ${placed} placed, ${newSkipped.length} skipped`);
       });
     }
 
-    async function onReassignToExistingClick() {
-      if (reassignToExistingBtn.disabled || done || signal?.aborted) return;
-      const pending = pendingTabs();
-      if (pending.length === 0) return;
-      if (typeof onAssignToExisting !== "function") return;
+    // --- Dismiss & lifecycle ---
+    const onEscapeKeydown = (e) => {
+      if (e.key !== "Escape") return;
+      if (isTooltipVisible()) {
+        e.preventDefault();
+        e.stopPropagation();
+        hideTooltip();
+      }
+    };
+    const onScrollDismiss = () => hideTooltip();
+    const onResizeDismiss = () => hideTooltip();
+    const onAbort = () => cleanup(null);
 
-      await runWithSpinner(async () => {
-        const result = await onAssignToExisting(pending);
-        if (done || signal?.aborted) return;
-        const assignments = (result && result.assignments) || [];
-        const newSkipped = (result && result.skipped) || [];
-
-        // Drop un-kept newGroups + un-kept existing-target assignments —
-        // their tabs were in the pending pool and are about to be redistributed.
-        currentPlan.newGroups = currentPlan.newGroups.filter((g) => kept.has(newKey(g.name)));
-        currentPlan.assignedToExisting = currentPlan.assignedToExisting.filter((a) =>
-          kept.has(existingKey(a.groupName))
-        );
-
-        // Each assignment becomes an entry in assignedToExisting and gets
-        // its target marked kept, so the new row renders in the "Into existing
-        // groups" section with the right keep state.
-        let placed = 0;
-        for (const { tabInfo, groupName } of assignments) {
-          const name = String(groupName || "").trim();
-          if (!name) {
-            newSkipped.push(tabInfo);
-            continue;
-          }
-          currentPlan.assignedToExisting.push({ tabInfo, groupName: name, similarity: 1.0 });
-          kept.add(existingKey(name));
-          placed++;
-        }
-        currentPlan.skipped = newSkipped;
-        currentPlan.rulePatches = [];
-        console.log(`${LOG} preview modal: re-assigned ${pending.length} tab(s) to existing rules → ${placed} placed, ${newSkipped.length} skipped`);
-      });
-    }
-
-    // ─── Apply ─────────────────────────────────────────────────────────────
-    function onApplyClick() {
-      // Keep only the entries the user kept; tabs from unkept entries go to skipped.
-      const droppedTabs = [];
-      const finalNewGroups = currentPlan.newGroups.filter((g) => {
-        if (kept.has(newKey(g.name))) return true;
-        droppedTabs.push(...g.tabs);
-        return false;
-      });
-      const finalExisting = currentPlan.assignedToExisting.filter((a) => {
-        if (kept.has(existingKey(a.groupName))) return true;
-        droppedTabs.push(a.tabInfo);
-        return false;
-      });
-      const finalRulePatches = (currentPlan.rulePatches || [])
-        .filter((patch) => kept.has(titleKey(patch.groupName)))
-        .map((patch) => ({
-          ...patch,
-          titleTerms: activeTitleTerms(patch).map((item) => ({ ...item })),
-        }))
-        .filter((patch) => patch.titleTerms.length > 0);
-      cleanup({
-        assignedToExisting: finalExisting,
-        newGroups: finalNewGroups,
-        rulePatches: finalRulePatches,
-        skipped: [...currentPlan.skipped, ...droppedTabs],
-      });
-    }
-
-    // ─── Cancel paths ──────────────────────────────────────────────────────
+    dialog.addEventListener("keydown", onEscapeKeydown);
+    dialog.addEventListener("scroll", onScrollDismiss, true);
     dialog.addEventListener("cancel", (e) => {
       e.preventDefault();
+      if (isTooltipVisible()) {
+        hideTooltip();
+        return;
+      }
       cleanup(null);
     });
     dialog.addEventListener("click", (e) => {
       if (e.target === dialog) cleanup(null);
     });
 
-    // ─── Lifecycle ─────────────────────────────────────────────────────────
-    let done = false;
-    const onAbort = () => cleanup(null);
+    const win = globalThis.window;
+    if (win && isFn(win.addEventListener)) {
+      win.addEventListener("resize", onResizeDismiss);
+    }
+
     function cleanup(result) {
       if (done) return;
       done = true;
+      hideTooltip();
       signal?.removeEventListener?.("abort", onAbort);
-      try { dialog.close(); } catch {}
+      if (win && isFn(win.removeEventListener)) {
+        win.removeEventListener("resize", onResizeDismiss);
+      }
+      dialog.removeEventListener("scroll", onScrollDismiss, true);
+      dialog.removeEventListener("keydown", onEscapeKeydown);
+      try {
+        dialog.close();
+      } catch {}
       dialog.remove();
       console.log(`${LOG} preview modal closed (apply=${result !== null})`);
       resolve(result);

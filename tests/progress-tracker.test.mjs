@@ -535,15 +535,15 @@ describe("handleOrganizeClick progress lifecycle", () => {
     const dialog1 = await waitForDialog(dialogs, 1);
     assert.equal(btn.getAttribute("data-zao-progress-state"), null);
 
-    // Toggle the first group card to skipped so Re-assign buttons enable, then click "Re-assign to existing".
-    const groupCard = dialog1.querySelector('[role="button"]');
+    // Toggle the first group row to skipped so Re-assign buttons enable, then click "Existing groups".
+    const groupCard = dialog1.querySelector(".pm-row-toggle");
     assert.ok(groupCard);
     groupCard.dispatchEvent({ type: "click", target: groupCard });
 
     const countBeforeReassign = statesCancel.length;
     globalThis.fetch = makeStreamFetch({ 0: "Dev", 1: "Dev" });
     const buttons = dialog1.querySelectorAll("button");
-    const reassignExistingBtn = buttons.find((b) => /Re-assign to existing/i.test(b.textContent || ""));
+    const reassignExistingBtn = buttons.find((b) => /^Existing groups$/i.test(b.textContent || ""));
     assert.ok(reassignExistingBtn);
     reassignExistingBtn.dispatchEvent({ type: "click", target: reassignExistingBtn });
     await new Promise((resolve) => setTimeout(resolve, 25));
@@ -571,7 +571,7 @@ describe("handleOrganizeClick progress lifecycle", () => {
     }
     const dialog2 = dialogs[1];
     assert.equal(btn.getAttribute("data-zao-progress-state"), null);
-    const applyBtn = dialog2.querySelectorAll("button").find((b) => /^Apply$/i.test(b.textContent || ""));
+    const applyBtn = dialog2.querySelectorAll("button").find((b) => /^Apply\b/i.test(b.textContent || ""));
     assert.ok(applyBtn);
     applyBtn.dispatchEvent({ type: "click", target: applyBtn });
     await applyRun;
@@ -731,13 +731,13 @@ describe("handleOrganizeClick progress lifecycle", () => {
     assert.equal(btn.getAttribute("data-zao-progress-state"), null);
 
     // Skip the group and trigger Re-assign to verify indeterminate Re-assign progress.
-    const groupCard = dialog.querySelector('[role="button"]');
+    const groupCard = dialog.querySelector(".pm-row-toggle");
     groupCard.dispatchEvent({ type: "click", target: groupCard });
 
     const countBeforeReassign = states.length;
     globalThis.fetch = makeStreamFetch({ 0: "Science", 1: "Science" });
     const buttons = dialog.querySelectorAll("button");
-    const reassignBtn = buttons.find((b) => /Re-assign to new/i.test(b.textContent || ""));
+    const reassignBtn = buttons.find((b) => /^New groups$/i.test(b.textContent || ""));
     reassignBtn.dispatchEvent({ type: "click", target: reassignBtn });
     await new Promise((resolve) => setTimeout(resolve, 25));
 
@@ -748,7 +748,7 @@ describe("handleOrganizeClick progress lifecycle", () => {
     }
     assert.equal(btn.getAttribute("data-zao-progress-state"), null);
 
-    const applyBtn = dialog.querySelectorAll("button").find((b) => /^Apply$/i.test(b.textContent || ""));
+    const applyBtn = dialog.querySelectorAll("button").find((b) => /^Apply\b/i.test(b.textContent || ""));
     const tApply = performance.now();
     applyBtn.dispatchEvent({ type: "click", target: applyBtn });
     await runPromise;
