@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.1.0 - 2026-12-20
+
+### Added
+- **Redesigned Preview Modal (`Review tab plan`) with per-domain and per-tab exclusion.** Added stretched-button row toggles, `@` domain pills keyed by exact hostname (preserving `news.` subdomains and mapping blank hosts to `local page`), `Show titles` / `Hide titles` per-tab toggling, viewport-clamped `<dialog>`-mounted tooltips with Escape-first dismissal, purple `[T]` title chips with inline warning notes, a contextual Re-assign bar (`Planned groups`, `Existing groups`, `New groups`) with pre-clear title-proposal notices, and dynamic `Apply (...)` counts powered by the pure `modules/preview-plan.mjs` engine.
+- **3-stop gradient picker and solid-by-default migration.** Added `color3` rule stop support, a filled-swatch 3-stop gradient popover (`modules/rule-color-popover.mjs`), and a one-shot startup migration defaulting `gradient-style` to `none` while upgrading existing multi-stop rule users to `left-right`.
+- **Segmented 4-tab Settings UI, tactile switches, and Proposal B AI panel.** Organized settings into `Appearance`, `Rule Behavior`, `AI Sorting`, and `Data & Skip` tabs while keeping Group Rules pinned above, added accessible tactile switches, and introduced intent cards (`Review & Learn`, `Sort Once`, `Auto-Tidy`, `Custom`) with live wand summary text.
+- **Group Rules QoL upgrades.** Added hover/focus drag grips, inline `+@` / `+T` chip add buttons with duplicate pulsing hints, live rule counts, and inline `Remove?` confirmation for non-empty rules.
+
+### Fixed
+- **Solid-color and prompt-mode rule safety.** Prevented `gradient-style = "none"` from falling back to hidden `color2`/`color3` stops or leaking gradient CSS, and gated both `domainAdditions` paths in `applyPass2` so `prompt` mode never writes unreviewed domain rules.
+- **Local AI `identify-only` support and preview stability.** Allowed `identify-only` under Built-in AI (keeping `prompt` Ollama-only), rendered live non-rule workspace groups cleanly in the Preview Modal without counting them as saved domains, and preserved opaque `Canvas`/`CanvasText` modal surfaces for Windows Mica compatibility.
+
 ## 1.0.9.1 - 2026-12-20
 
 ### Changed
