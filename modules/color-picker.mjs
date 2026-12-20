@@ -157,10 +157,13 @@ export const mountAnchoredPopover = (
     activePopoverCleanups.set(replaceSelector, cleanup);
   }
 
-  // Append INSIDE the dialog (not document.body) so the popover shares the
-  // top-layer that .showModal() creates. Anything outside the dialog gets hidden
-  // by the modal backdrop.
-  const dialog = anchor.closest?.(DIALOG_SELECTOR) || document.body;
+  // Append INSIDE the nearest <dialog> or Sine preference dialog (not document.body)
+  // so the popover shares the top-layer that .showModal() creates. Anything outside
+  // the dialog gets hidden by the modal backdrop.
+  const dialog =
+    anchor.closest?.(`dialog, ${DIALOG_SELECTOR}`) ||
+    anchor.closest?.(DIALOG_SELECTOR) ||
+    document.body;
   dialog.appendChild(pop);
 
   // Position above the anchor (fixed coords, relative to viewport), clamped so

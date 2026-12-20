@@ -377,6 +377,8 @@ describe("openRuleColorPopover DOM & interactions", () => {
       },
     });
     try {
+      assert.equal(shell.pop.querySelector(".pop-title").querySelector("span").textContent, "Dev color");
+      assert.equal(shell.pop.querySelector(".zao-pop-close") !== null, true);
       assert.equal(shell.pop.querySelector(".grad-preview-bar") !== null, true);
       assert.equal(shell.pop.querySelector(".grad-stops-row") !== null, true);
       assertNoNestedButtons(shell.pop);
@@ -452,6 +454,7 @@ describe("openRuleColorPopover DOM & interactions", () => {
     });
     try {
       assert.equal(shell.pop.classList.contains("zao-rule-popover-minimal"), true);
+      assert.equal(shell.pop.querySelector(".zao-pop-minimal-hint") !== null, true);
       assert.equal(shell.pop.querySelector(".grad-preview-bar"), null);
       assert.equal(shell.pop.querySelector(".grad-stops-row"), null);
       assertNoNestedButtons(shell.pop);
@@ -520,6 +523,10 @@ describe("widget.mjs Group Rules QoL", () => {
       { name: "Dev", domains: ["GitHub.com"], titleTerms: ["Pull Request"], matchOrder: [] },
     ];
     const editor = buildRulesEditor(rules);
+    assert.equal(
+      editor.querySelector(".zao-order-hint")?.textContent,
+      "Drag rows to reorder (top rules match first)",
+    );
 
     // Test +@ domain duplicate.
     editor.querySelector(".zao-domain-add").click();
@@ -562,6 +569,10 @@ describe("widget.mjs Group Rules QoL", () => {
       { name: "", domains: [], titleTerms: [] },
     ];
     const editor = buildRulesEditor(rules);
+    assert.equal(
+      editor.querySelector(".zao-order-hint")?.textContent,
+      "Drag rows to reorder (top rules match first)",
+    );
     body.appendChild(editor);
 
     // Non-empty rule: first click shows Remove?, Escape cancels.
@@ -700,6 +711,7 @@ describe("widget.mjs Group Rules QoL", () => {
     };
     prefs.setBoolPref(CONFIG.MINIMAL_STYLE_PREF, true);
     assert.equal(syncCalls, 1);
+    assert.equal(swatch.classList.contains("is-minimal"), true);
 
     // Switch back to none: swatch reverts to solid color1.
     prefs.setStringPref(CONFIG.GRADIENT_STYLE_PREF, "none");
@@ -730,6 +742,10 @@ describe("widget.mjs Group Rules QoL", () => {
       },
     ];
     const editor = buildRulesEditor(rules);
+    assert.equal(
+      editor.querySelector(".zao-order-hint")?.textContent,
+      "Drag rows to reorder (top rules match first)",
+    );
     body.appendChild(editor);
 
     const swatch = editor.querySelector(".zao-swatch");

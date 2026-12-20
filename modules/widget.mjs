@@ -79,11 +79,13 @@ export const buildRulesEditor = (rules) => {
     }
   };
 
-  // Repaint every rule swatch in place from the latest gradient pref without
-  // rebuilding the table DOM (preserves focus, open inputs, and scroll).
+  // Repaint every rule swatch in place from the latest gradient and minimal
+  // style prefs without rebuilding the table DOM (preserves focus and scroll).
   const syncSwatches = () => {
     const gradientStyle = getGradientStyle();
+    const minimal = isMinimalStyle();
     for (const swatch of container.querySelectorAll(".zao-swatch")) {
+      swatch.classList.toggle("is-minimal", minimal);
       if (swatch._zaoRule) {
         updateSwatchAppearance(swatch, swatch._zaoRule, gradientStyle);
       }
@@ -173,7 +175,7 @@ export const buildRulesEditor = (rules) => {
       clearPendingRemove();
       const input = h("input");
       input.type = "text";
-      input.className = "zao-pill-input";
+      input.className = isTitle ? "zao-pill-input is-title" : "zao-pill-input";
       input.placeholder = isTitle ? "Title text" : "example.com";
       input.setAttribute(ARIA_LABEL_ATTR, addBtn.title);
 
@@ -264,6 +266,7 @@ export const buildRulesEditor = (rules) => {
     swatch.setAttribute("role", "button");
     swatch.setAttribute("tabindex", "0");
     swatch._zaoRule = rule;
+    swatch.classList.toggle("is-minimal", isMinimalStyle());
     updateSwatchAppearance(swatch, rule, getGradientStyle());
     const open = (e) => {
       e.stopPropagation();
@@ -622,20 +625,22 @@ export const buildRulesEditor = (rules) => {
     const c1 = h("div");
     c1.textContent = "Category";
     header.appendChild(c1);
-    const c2 = h("div");
-    c2.textContent = "Matches";
-    header.appendChild(c2);
-    const countCol = h("div", {
-      class: "zao-header-count",
-      text: formatCount(rules.length, "rule"),
-    });
-    header.appendChild(countCol);
+    const matchesCol = h("div", { class: "zao-header-matches" });
+    matchesCol.appendChild(h("span", { text: "Matches" }));
+    matchesCol.appendChild(
+      h("span", {
+        class: "zao-header-count",
+        text: formatCount(rules.length, "rule"),
+      }),
+    );
+    header.appendChild(matchesCol);
+    header.appendChild(h("div")); // remove column (no label)
     container.appendChild(header);
 
     if (rules.length === 0) {
       const empty = h("div");
       empty.className = "zao-empty";
-      empty.textContent = "No groups yet — click \"+ Add group\" to start.";
+      empty.textContent = "No groups yet. Click \"+ Add group\" below to create one.";
       container.appendChild(empty);
     } else {
       rules.forEach((rule, idx) => container.appendChild(renderRow(rule, idx)));
@@ -654,6 +659,12 @@ export const buildRulesEditor = (rules) => {
       render();
     });
     addRow.appendChild(addRowBtn);
+    addRow.appendChild(
+      h("span", {
+        class: "zao-order-hint",
+        text: "Drag rows to reorder (top rules match first)",
+      }),
+    );
     container.appendChild(addRow);
   };
 

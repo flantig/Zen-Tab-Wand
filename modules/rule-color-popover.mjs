@@ -125,7 +125,7 @@ export const openRuleColorPopover = (
 ) => {
   const isGradient = gradientStyle !== "none";
   let activeIdx = 0;
-  let topContainer = null;
+  let gradContainer = null;
   let shell = null;
   let previewBar = null;
 
@@ -174,13 +174,13 @@ export const openRuleColorPopover = (
   };
 
   const renderTop = (syncActiveDots, refreshFields) => {
-    if (!isGradient || !topContainer) return;
-    clearContainer(topContainer);
+    if (!isGradient || !gradContainer) return;
+    clearContainer(gradContainer);
 
     previewBar = h("div", { class: "grad-preview-bar" });
     previewBar.setAttribute(ARIA_LABEL_ATTR, "Gradient preview");
     paintPreviewBar(previewBar);
-    topContainer.appendChild(previewBar);
+    gradContainer.appendChild(previewBar);
 
     const stopsRow = h("div", { class: "grad-stops-row" });
 
@@ -249,7 +249,7 @@ export const openRuleColorPopover = (
       stopsRow.appendChild(addBtn);
     }
 
-    topContainer.appendChild(stopsRow);
+    gradContainer.appendChild(stopsRow);
   };
 
   const syncTopFromShell = () => {
@@ -272,12 +272,35 @@ export const openRuleColorPopover = (
       syncTopFromShell();
       shell?.refreshFields();
     },
-    buildTop: isGradient
-      ? ({ container, syncActiveDots, refreshFields }) => {
-          topContainer = container;
-          renderTop(syncActiveDots, refreshFields);
-        }
-      : undefined,
+    buildTop: ({ container, close, syncActiveDots, refreshFields }) => {
+      const titleRow = h("div", { class: "pop-title" });
+      titleRow.appendChild(
+        h("span", { text: `${(rule.name || "").trim() || "Group"} color` }),
+      );
+      const closeBtn = createButton("zao-pop-close", "\u00d7", "Close color picker");
+      closeBtn.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        close({ restoreFocus: true });
+      });
+      titleRow.appendChild(closeBtn);
+      container.appendChild(titleRow);
+
+      if (minimalStyle) {
+        container.appendChild(
+          h("div", {
+            class: "zao-pop-minimal-hint",
+            text: "Minimal style is on; saved colors apply when turned off.",
+          }),
+        );
+      }
+
+      if (isGradient) {
+        gradContainer = h("div", { class: "zao-pop-grad-area" });
+        container.appendChild(gradContainer);
+        renderTop(syncActiveDots, refreshFields);
+      }
+    },
     buildFields: ({ close, syncActiveDots }) => {
       const el = h("div", { class: "hex-row" });
 

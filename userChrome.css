@@ -635,8 +635,7 @@ tab-group.zao-has-custom-icon .tab-group-label::before {
 }
 
 .zao-header,
-.zao-row,
-.zao-add-row {
+.zao-row {
   display: grid;
   /* grip | color/icon | category | domains | remove */
   grid-template-columns: 20px 52px 180px 1fr 28px;
@@ -1422,14 +1421,16 @@ dialog.zao-preview-dialog::backdrop {
    completes. Solid (non-translucent) background regardless of Windows Mica
    theming. */
 dialog.zao-warning-dialog {
-  padding: 22px 26px;
+  padding: 22px 26px !important;
   border: 1px solid color-mix(in srgb, currentColor 18%, transparent);
   border-radius: 12px;
   max-width: 460px;
-  width: min(460px, 92vw);
+  min-width: 0 !important;
+  width: min(460px, 92vw) !important;
+  overflow-y: auto !important;
   background: Canvas;
   color: CanvasText;
-  box-shadow: 0 14px 48px rgba(0, 0, 0, 0.35);
+  box-shadow: 0 14px 48px rgba(0, 0, 0, 0.36);
   font-size: 13px;
   line-height: 1.5;
 }
@@ -1727,10 +1728,20 @@ dialog.zao-warning-dialog::backdrop {
   to { transform: rotate(360deg); }
 }
 
-/* === v1.1.0 T2.1: 3-Stop Gradient Popover === */
+/* === v1.1.0 T2.1: Design Tokens & 3-Stop Gradient Popover === */
 
 .zao-our-dialog,
 dialog.zao-preview-dialog {
+  color-scheme: light dark;
+
+  --zao-t-fast: 130ms ease-out;
+  --zao-t-surface: background-color 130ms ease-out, border-color 130ms ease-out;
+  --zao-modal-bg: light-dark(#f7f7fa, #201f28);
+  --zao-modal-edge: light-dark(rgba(21, 20, 26, 0.16), rgba(251, 251, 254, 0.16));
+  --zao-modal-shadow: 0 14px 32px rgba(21, 20, 26, 0.12);
+  --zao-dialog-bg: light-dark(#fbfbfd, #1e1d26);
+  --zao-dialog-shadow: 0 12px 28px rgba(21, 20, 26, 0.12);
+
   --zao-surface-row: light-dark(#ffffff, #2a2934);
   --zao-surface-row-hover: light-dark(#f2f2f6, #32313e);
   --zao-surface-inset: light-dark(#f4f4f8, #23222d);
@@ -1746,12 +1757,15 @@ dialog.zao-preview-dialog {
   --zao-primary: light-dark(#0061e0, #7aa2f7);
   --zao-primary-hover: light-dark(#0250bb, #91b3fa);
   --zao-on-primary: light-dark(#ffffff, #141926);
+  --zao-focus: light-dark(#0061e0, #7aa2f7);
   --zao-sel-bg: light-dark(rgba(0, 97, 224, 0.06), rgba(122, 162, 247, 0.1));
   --zao-sel-border: light-dark(rgba(0, 97, 224, 0.65), rgba(122, 162, 247, 0.72));
 
   --zao-hair: light-dark(rgba(21, 20, 26, 0.1), rgba(251, 251, 254, 0.11));
   --zao-line-in: light-dark(rgba(21, 20, 26, 0.22), rgba(251, 251, 254, 0.2));
   --zao-rule: light-dark(rgba(21, 20, 26, 0.14), rgba(251, 251, 254, 0.14));
+  --zao-code-bg: light-dark(#f0f0f4, #181720);
+  --zao-code-edge: light-dark(rgba(21, 20, 26, 0.15), rgba(251, 251, 254, 0.16));
 
   --zao-seg-track: light-dark(#e3e3e9, #16151c);
   --zao-seg-track-in: light-dark(#e6e6ec, #181720);
@@ -1762,7 +1776,9 @@ dialog.zao-preview-dialog {
 
   --zao-summary-bg: light-dark(#efeff4, #1a1922);
   --zao-summary-edge: light-dark(rgba(21, 20, 26, 0.14), rgba(251, 251, 254, 0.14));
-  --zao-sw-off: light-dark(#c7c7d2, #414050);
+  --zao-sw-off: light-dark(#cbcdd6, #414050);
+  --zao-ok: light-dark(#177243, #67d391);
+  --zao-heart: light-dark(#c51d4d, #e2557b);
 
   --zao-domain-accent: light-dark(#0e7490, #5bb3d6);
   --zao-domain-ink: light-dark(#0e5a72, #b9e4f5);
@@ -1771,130 +1787,267 @@ dialog.zao-preview-dialog {
   --zao-warn-accent: light-dark(#c47400, #f0b44c);
   --zao-warn-ink: light-dark(#6f3f00, #ffd485);
   --zao-note-warn: light-dark(#7d4e00, #e9c96c);
-  --zao-danger: light-dark(#c50042, #e0656d);
-  --zao-danger-ink: light-dark(#8a002d, #ffd2d5);
+  --zao-danger: light-dark(#b4232d, #e0656d);
+  --zao-danger-ink: light-dark(#8f1620, #ffd2d5);
   --zao-on-danger: light-dark(#ffffff, #1a1014);
 
   --zao-tooltip-bg: light-dark(#1e1d26, #14131a);
   --zao-tooltip-edge: light-dark(rgba(21, 20, 26, 0.16), rgba(251, 251, 254, 0.18));
   --zao-tooltip-ink: #fbfbfe;
   --zao-tooltip-muted: light-dark(#b1b1c0, #a6a6b8);
+  --zao-preset-edge: rgba(0, 0, 0, 0.22);
 
   --zao-seg-shadow: 0 1px 2px rgba(21, 20, 26, 0.12), 0 0 0 1px rgba(21, 20, 26, 0.05);
   --zao-float-shadow: 0 10px 24px rgba(21, 20, 26, 0.14);
-  --zao-tooltip-shadow: 0 8px 20px rgba(21, 20, 26, 0.24);
+  --zao-tooltip-shadow: 0 8px 20px rgba(21, 20, 26, 0.22);
 }
 
 @media (prefers-color-scheme: dark) {
   .zao-our-dialog,
   dialog.zao-preview-dialog {
+    --zao-modal-shadow: 0 18px 40px rgba(0, 0, 0, 0.42);
+    --zao-dialog-shadow: 0 14px 36px rgba(0, 0, 0, 0.36);
     --zao-seg-shadow: 0 1px 2px rgba(0, 0, 0, 0.36);
     --zao-float-shadow: 0 10px 26px rgba(0, 0, 0, 0.45);
     --zao-tooltip-shadow: 0 8px 22px rgba(0, 0, 0, 0.5);
   }
 }
 
+/* Beat Firefox in-content/common-shared.css (min-width: 6.3em; min-height: 32px;
+   margin: 4px 8px) and Sine's #sineInstalledGroup button defaults. Using :is()
+   keeps ID-level specificity (1,1,0) everywhere without duplicating the list. */
+:is(#sineInstalledGroup .zao-our-dialog, .zao-our-dialog) button:is(
+  .zao-pill-add,
+  .zao-pill-remove,
+  .zao-icon-button,
+  .zao-remove-row,
+  .zao-remove-confirm,
+  .zao-add-row-btn,
+  .zao-backup-btn,
+  .zao-custom-dropdown-button,
+  .zao-pop-close,
+  .grad-stop-swatch,
+  .grad-stop-remove,
+  .grad-add-stop,
+  .grad-action-btn
+) {
+  min-width: 0;
+  min-height: 0;
+  margin: 0;
+  box-sizing: border-box;
+  font-family: inherit;
+}
+
+:is(#sineInstalledGroup .zao-our-dialog, .zao-our-dialog) input[type="text"] {
+  min-height: 0;
+  margin: 0;
+  box-sizing: border-box;
+}
+
+/* Shared flex centering across compact custom buttons in rules table and popover. */
+/* dupe:allow legacy button blocks in sections 4-6 stay untouched on this PR */
+.zao-pop-close,
+.grad-stop-remove,
+.grad-add-stop,
+.zao-pill-add,
+.zao-remove-confirm,
+.zao-add-row-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 1;
+  cursor: pointer;
+}
+
 .zao-color-popover.zao-rule-popover {
   flex-direction: column;
   align-items: stretch;
+  width: 260px;
+  min-width: 260px;
+  box-sizing: border-box;
   gap: 8px;
   padding: 10px;
+  border-radius: 8px;
   background: var(--zao-surface-float, Canvas);
   color: var(--zao-ink, CanvasText);
   border-color: var(--zao-line-in, color-mix(in srgb, currentColor 22%, transparent));
   box-shadow: var(--zao-float-shadow, 0 10px 24px rgba(21, 20, 26, 0.14));
 }
 
-.zao-pop-top {
+.zao-pop-top,
+.zao-pop-grad-area {
   display: flex;
   flex-direction: column;
+  gap: 8px;
+}
+
+.zao-rule-popover .pop-title {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--zao-muted, inherit);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
   gap: 6px;
 }
 
-.grad-preview-bar {
-  height: 10px;
-  width: 100%;
+:is(#sineInstalledGroup .zao-our-dialog, .zao-our-dialog) .zao-pop-close,
+.zao-pop-close {
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px !important;
+  background: transparent;
+  color: var(--zao-muted, inherit);
+  font-size: 14px;
+  transition: background-color var(--zao-t-fast), color var(--zao-t-fast);
+}
+
+:is(#sineInstalledGroup .zao-our-dialog, .zao-our-dialog) .zao-pop-close:enabled:hover,
+.zao-pop-close:hover {
+  background: var(--zao-surface-tile-hover, color-mix(in srgb, currentColor 12%, transparent));
+  color: var(--zao-ink, inherit);
+}
+
+.zao-pop-minimal-hint {
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--zao-muted, inherit);
+  background: var(--zao-surface-inset, color-mix(in srgb, currentColor 5%, transparent));
+  border: 1px solid var(--zao-hair, color-mix(in srgb, currentColor 10%, transparent));
   border-radius: 5px;
+  padding: 5px 7px;
+}
+
+.grad-preview-bar {
+  width: 100%;
+  height: 18px;
+  border-radius: 999px;
   border: 1px solid var(--zao-hair, color-mix(in srgb, currentColor 12%, transparent));
+  background: var(--zao-surface-tile, color-mix(in srgb, currentColor 6%, transparent));
   box-sizing: border-box;
 }
 
 .grad-preview-bar.is-empty,
 .grad-stop-swatch.is-empty {
-  background: var(--zao-surface-inset, color-mix(in srgb, currentColor 6%, transparent));
+  background: var(--zao-surface-tile, color-mix(in srgb, currentColor 6%, transparent));
   border-style: dashed;
   border-color: var(--zao-line-in, color-mix(in srgb, currentColor 24%, transparent));
 }
 
 .grad-stops-row {
-  display: flex;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   align-items: center;
-  gap: 6px;
+  gap: 8px;
+  padding: 2px 0;
 }
 
 .grad-stop-slot {
   position: relative;
-  display: inline-flex;
-  align-items: center;
+  height: 28px;
+  min-width: 0;
 }
 
-.grad-stop-swatch,
-.grad-add-stop {
-  appearance: none !important;
-  box-sizing: border-box;
-  width: 28px;
-  height: 22px;
-  padding: 0;
-  border-radius: 6px;
-  cursor: pointer;
-  transition: border-color 140ms ease, background-color 140ms ease;
-}
-
+:is(#sineInstalledGroup .zao-our-dialog, .zao-our-dialog) .grad-stop-swatch,
 .grad-stop-swatch {
-  border: 1px solid var(--zao-line-in, color-mix(in srgb, currentColor 22%, transparent));
+  appearance: none !important;
+  display: block;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  border-radius: 6px !important;
+  border: 1px solid color-mix(in srgb, var(--zao-ink, currentColor) 16%, transparent);
+  background: var(--zao-surface-tile, transparent);
+  cursor: pointer;
+  transition: box-shadow var(--zao-t-fast), border-color var(--zao-t-fast);
+}
+
+:is(#sineInstalledGroup .zao-our-dialog, .zao-our-dialog) .grad-stop-swatch:enabled:hover,
+.grad-stop-swatch:hover {
+  border-color: color-mix(in srgb, var(--zao-ink, currentColor) 36%, transparent);
 }
 
 .grad-stop-slot.is-active .grad-stop-swatch {
-  border-color: var(--zao-primary, AccentColor);
-  box-shadow: 0 0 0 1px var(--zao-primary, AccentColor);
+  box-shadow: 0 0 0 2px var(--zao-surface-float, Canvas), 0 0 0 3.5px var(--zao-primary, AccentColor);
 }
 
-/* dupe:allow centering shared across sections we must not modify in T2.1 */
-.grad-stop-remove,
-.grad-add-stop {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  line-height: 1;
+.grad-stop-slot.is-active .grad-stop-swatch:not(.is-empty) {
+  border-color: transparent;
 }
 
+:is(#sineInstalledGroup .zao-our-dialog, .zao-our-dialog) .grad-stop-remove,
 .grad-stop-remove {
   appearance: none !important;
   position: absolute;
-  top: -6px;
-  right: -6px;
-  width: 15px;
-  height: 15px;
+  top: 50%;
+  right: 6px;
+  transform: translateY(-50%);
+  z-index: 2;
+  width: 16px;
+  height: 16px;
   padding: 0;
-  border-radius: 50%;
-  border: 1px solid var(--zao-line-in, color-mix(in srgb, currentColor 25%, transparent));
-  background: var(--zao-surface-float, Canvas);
-  color: var(--zao-muted, CanvasText);
+  border: 0;
+  border-radius: 999px !important;
+  background: rgba(0, 0, 0, 0.42);
+  color: var(--zao-progress-sheen-color, white);
   font-size: 11px;
-  cursor: pointer;
-  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
+  font-weight: 700;
+  transition: background-color var(--zao-t-fast), box-shadow var(--zao-t-fast);
 }
 
+:is(#sineInstalledGroup .zao-our-dialog, .zao-our-dialog) .grad-stop-remove:enabled:hover,
+.grad-stop-remove:hover {
+  background: rgba(0, 0, 0, 0.68);
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.28);
+  color: var(--zao-progress-sheen-color, white);
+}
+
+:is(#sineInstalledGroup .zao-our-dialog, .zao-our-dialog) .grad-add-stop,
 .grad-add-stop {
+  appearance: none !important;
+  width: 100%;
+  height: 28px;
+  padding: 0;
+  border-radius: 6px !important;
   border: 1px dashed var(--zao-line-in, color-mix(in srgb, currentColor 28%, transparent));
-  background: var(--zao-surface-tile, transparent);
+  background: transparent;
   color: var(--zao-muted, inherit);
-  font-size: 14px;
+  font-size: 15px;
+  font-weight: 600;
+  transition: border-color var(--zao-t-fast), color var(--zao-t-fast), background-color var(--zao-t-fast);
 }
 
+:is(#sineInstalledGroup .zao-our-dialog, .zao-our-dialog) .grad-add-stop:enabled:hover,
 .grad-add-stop:hover {
-  background: var(--zao-surface-tile-hover, color-mix(in srgb, currentColor 10%, transparent));
+  border-color: var(--zao-primary, AccentColor);
   color: var(--zao-ink, inherit);
+  background: var(--zao-sel-bg, color-mix(in srgb, currentColor 8%, transparent));
+}
+
+.zao-rule-popover .zao-presets {
+  display: grid;
+  grid-template-columns: repeat(9, 22px);
+  justify-content: space-between;
+  gap: 4px;
+  align-items: center;
+}
+
+.zao-rule-popover .zao-preset {
+  border: 1px solid var(--zao-preset-edge);
+  transition: border-color var(--zao-t-fast);
+}
+
+.zao-rule-popover .zao-preset:hover {
+  transform: none;
+  border-color: var(--zao-ink, currentColor);
+}
+
+.zao-rule-popover .zao-preset-active {
+  border-color: var(--zao-preset-edge);
+  outline: 2px solid var(--zao-focus, AccentColor);
+  outline-offset: 2px;
 }
 
 .zao-rule-popover .hex-row {
@@ -1908,152 +2061,425 @@ dialog.zao-preview-dialog {
   flex: 1 1 auto;
   min-width: 0;
   width: auto;
+  height: 26px;
+  padding: 0 8px;
+  border-radius: 5px;
+  border: 1px solid var(--zao-line-in, color-mix(in srgb, currentColor 22%, transparent));
+  background: var(--zao-surface-row, Canvas);
+  color: var(--zao-ink, CanvasText);
+  font-size: 11.5px;
 }
 
+:is(#sineInstalledGroup .zao-our-dialog, .zao-our-dialog) .grad-action-btn,
 .grad-action-btn {
   appearance: none;
+  height: 26px;
+  padding: 0 8px;
+  border-radius: 5px !important;
   border: 1px solid var(--zao-hair, color-mix(in srgb, currentColor 18%, transparent));
-  border-radius: 5px;
-  background: var(--zao-surface-tile, transparent);
+  background: transparent;
   color: var(--zao-muted, inherit);
   font-size: 11px;
-  padding: 3px 8px;
+  font-weight: 600;
   white-space: nowrap;
+  flex: none;
   cursor: pointer;
-  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
+  transition: background-color var(--zao-t-fast), color var(--zao-t-fast), border-color var(--zao-t-fast);
 }
 
+:is(#sineInstalledGroup .zao-our-dialog, .zao-our-dialog) .grad-action-btn:enabled:hover,
 .grad-action-btn:hover {
-  background: var(--zao-surface-tile-hover, color-mix(in srgb, currentColor 10%, transparent));
-  color: var(--zao-ink, inherit);
   border-color: var(--zao-line-in, color-mix(in srgb, currentColor 28%, transparent));
+  color: var(--zao-ink, inherit);
+  background: var(--zao-surface-tile, color-mix(in srgb, currentColor 10%, transparent));
 }
 
 .grad-stop-swatch:focus-visible,
 .grad-stop-remove:focus-visible,
 .grad-add-stop:focus-visible,
-.grad-action-btn:focus-visible {
-  outline: 2px solid var(--zao-primary, AccentColor);
-  outline-offset: 1px;
+.grad-action-btn:focus-visible,
+.zao-pop-close:focus-visible {
+  outline: 2px solid var(--zao-focus, AccentColor);
+  outline-offset: 2px;
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .grad-stop-swatch,
-  .grad-stop-remove,
-  .grad-add-stop,
-  .grad-action-btn {
-    transition: none;
-  }
+.grad-stop-slot.is-active .grad-stop-swatch:focus-visible {
+  outline-offset: 5px;
 }
 
-/* === v1.1.0 T2.2: Group Rules QoL === */
+/* === v1.1.0 T2.2: Group Rules Table Parity & QoL === */
+
+.zao-rules-editor {
+  background: var(--zao-surface-row, Canvas);
+  border: 1px solid var(--zao-hair, color-mix(in srgb, currentColor 14%, transparent));
+  border-radius: 10px;
+  margin: 0;
+  overflow: visible;
+}
 
 .zao-header,
-.zao-row,
-.zao-add-row {
-  grid-template-columns: 20px 52px 180px 1fr minmax(72px, auto);
+.zao-row {
+  grid-template-columns: 20px 52px minmax(116px, 152px) minmax(0, 1fr) 28px;
+  gap: 8px;
+  padding: 7px 10px;
+}
+
+.zao-header {
+  background: var(--zao-surface-inset, color-mix(in srgb, currentColor 6%, transparent));
+  color: var(--zao-muted, inherit);
+  font-size: 11.5px;
+  font-weight: 600;
+  text-transform: none;
+  letter-spacing: 0;
+  opacity: 1;
+  border-bottom: 1px solid var(--zao-hair, color-mix(in srgb, currentColor 10%, transparent));
+  border-top-left-radius: 9px;
+  border-top-right-radius: 9px;
+}
+
+.zao-header-matches {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
 }
 
 .zao-header-count {
-  justify-self: end;
-  text-align: right;
+  font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  font-size: 11px;
+  font-weight: 500;
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
-  color: var(--zao-muted, inherit);
+  color: var(--zao-subtle, var(--zao-muted, inherit));
 }
 
-.zao-row .zao-remove-row,
-.zao-row .zao-remove-confirm {
-  justify-self: end;
+.zao-row {
+  position: relative;
+  transition: background-color var(--zao-t-fast);
+}
+
+.zao-row + .zao-row {
+  border-top: 1px solid color-mix(in srgb, currentColor 8%, transparent);
+}
+
+.zao-header + .zao-row {
+  border-top: 0;
+}
+
+.zao-row:hover {
+  background: color-mix(in srgb, currentColor 3%, transparent);
 }
 
 .zao-row-grip {
-  opacity: 0;
-  transition: opacity 140ms ease;
+  width: 20px;
+  height: 24px;
+  display: grid;
+  place-items: center;
+  color: var(--zao-muted, inherit);
+  opacity: 0.35;
+  border-radius: 4px;
+  transition: opacity var(--zao-t-fast), color var(--zao-t-fast);
 }
 
 .zao-row:hover .zao-row-grip,
 .zao-row:focus-within .zao-row-grip,
 .zao-row-grip:focus-visible,
 .zao-row.zao-row-dragging .zao-row-grip {
-  opacity: 0.72;
+  opacity: 0.65;
+  color: var(--zao-ink, inherit);
 }
 
 .zao-row-grip:hover,
 .zao-row-grip:focus-visible {
-  opacity: 1;
+  opacity: 0.9;
 }
 
 .zao-row-grip:focus-visible {
-  outline: 2px solid var(--zao-primary, AccentColor);
+  outline: 2px solid var(--zao-focus, AccentColor);
   outline-offset: 2px;
-  border-radius: 3px;
 }
 
-@media (hover: none) {
-  .zao-row-grip {
-    opacity: 0.45;
-  }
+.zao-color-cell {
+  justify-content: flex-start;
+  gap: 6px;
+}
+
+.zao-swatch {
+  border: 1px solid rgba(0, 0, 0, 0.2);
+  transition: border-color var(--zao-t-fast);
+}
+
+.zao-swatch:hover {
+  border-color: var(--zao-ink, currentColor);
+}
+
+.zao-swatch.is-minimal {
+  background: var(--zao-surface-tile, color-mix(in srgb, currentColor 10%, transparent)) !important;
+  border-color: var(--zao-line-in, color-mix(in srgb, currentColor 22%, transparent));
+}
+
+.zao-swatch.zao-swatch-empty:not(.is-minimal) {
+  background: transparent !important;
+  border: 1px dashed var(--zao-line-in, color-mix(in srgb, currentColor 24%, transparent));
+}
+
+:is(#sineInstalledGroup .zao-our-dialog, .zao-our-dialog) .zao-icon-button {
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border-radius: 999px !important;
+  border: 1px solid var(--zao-hair, color-mix(in srgb, currentColor 18%, transparent));
+  background: var(--zao-surface-tile, color-mix(in srgb, currentColor 7%, transparent));
+  color: var(--zao-ink, inherit);
+  font-size: 13px;
+  flex: none;
+  transition: var(--zao-t-surface);
+}
+
+:is(#sineInstalledGroup .zao-our-dialog, .zao-our-dialog) .zao-icon-button:enabled:hover {
+  background: var(--zao-surface-tile-hover, color-mix(in srgb, currentColor 12%, transparent));
+  border-color: var(--zao-line-in, color-mix(in srgb, currentColor 28%, transparent));
+}
+
+.zao-group-name {
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: color-mix(in srgb, currentColor 4%, transparent);
+  color: var(--zao-ink, inherit);
+  font-size: 12.5px;
+  font-weight: 600;
+  transition: var(--zao-t-surface);
+}
+
+.zao-group-name:hover {
+  border-color: var(--zao-hair, color-mix(in srgb, currentColor 16%, transparent));
+}
+
+.zao-group-name:focus {
+  background: var(--zao-surface-float, Canvas);
+  border-color: var(--zao-primary, AccentColor);
+  outline: none;
+}
+
+.zao-domains {
+  gap: 5px;
+  min-width: 0;
 }
 
 .zao-rules-editor .zao-pill,
 .zao-skip-editor .zao-pill {
+  gap: 4px;
+  padding: 2px 3px 2px 5px;
   border-radius: 999px;
+  font-size: 11.5px;
+  transition: var(--zao-t-surface);
 }
 
-.zao-pill-add {
-  padding: 2px 9px;
-  font-size: 11px;
+.zao-domain-pill {
+  background: color-mix(in srgb, var(--zao-primary, AccentColor) 12%, transparent);
+  border-color: color-mix(in srgb, var(--zao-primary, AccentColor) 30%, transparent);
+}
+
+.zao-domain-pill:hover {
+  background: color-mix(in srgb, var(--zao-primary, AccentColor) 17%, transparent);
+  border-color: color-mix(in srgb, var(--zao-primary, AccentColor) 48%, transparent);
+}
+
+.zao-title-pill {
+  background: color-mix(in srgb, var(--zao-title-accent) 13%, transparent);
+  border-color: color-mix(in srgb, var(--zao-title-accent) 36%, transparent);
+  color: var(--zao-title-ink, inherit);
+}
+
+.zao-title-pill:hover {
+  background: color-mix(in srgb, var(--zao-title-accent) 19%, transparent);
+  border-color: color-mix(in srgb, var(--zao-title-accent) 56%, transparent);
+}
+
+.zao-pill-kind {
+  min-width: 15px;
+  height: 15px;
+  font-size: 9.5px;
+  opacity: 0.86;
+}
+
+:is(#sineInstalledGroup .zao-our-dialog, .zao-our-dialog) .zao-pill-remove {
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px !important;
+  background: transparent;
+  color: inherit;
+  opacity: 0.6;
+  transition: opacity var(--zao-t-fast), background-color var(--zao-t-fast);
+}
+
+:is(#sineInstalledGroup .zao-our-dialog, .zao-our-dialog) .zao-pill-remove:enabled:hover {
+  opacity: 1;
+  background: color-mix(in srgb, currentColor 16%, transparent);
+}
+
+:is(#sineInstalledGroup .zao-our-dialog, .zao-our-dialog) .zao-pill-add {
+  height: 22px;
+  padding: 2px 10px;
+  border-radius: 999px !important;
+  border: 1px dashed color-mix(in srgb, currentColor 28%, transparent);
+  background: transparent;
+  color: var(--zao-ink, inherit);
+  font-size: 11.5px;
   font-weight: 600;
-  transition: opacity 120ms ease, background-color 120ms ease, border-color 120ms ease;
+  opacity: 0.78;
+  transition: opacity var(--zao-t-fast), var(--zao-t-surface);
 }
 
+:is(#sineInstalledGroup .zao-our-dialog, .zao-our-dialog) .zao-domain-add {
+  border-color: color-mix(in srgb, var(--zao-primary, AccentColor) 42%, transparent);
+}
+
+:is(#sineInstalledGroup .zao-our-dialog, .zao-our-dialog) .zao-title-add {
+  border-color: color-mix(in srgb, var(--zao-title-accent) 48%, transparent);
+  color: var(--zao-title-ink, inherit);
+}
+
+:is(#sineInstalledGroup .zao-our-dialog, .zao-our-dialog) .zao-pill-add:enabled:hover {
+  opacity: 1;
+  background: color-mix(in srgb, currentColor 6%, transparent);
+}
+
+.zao-pill-input {
+  height: 22px;
+  width: 148px;
+  min-width: 120px;
+  padding: 2px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--zao-primary, AccentColor);
+  background: var(--zao-surface-float, Canvas);
+  color: var(--zao-ink, inherit);
+  font-size: 11.5px;
+}
+
+.zao-pill-input.is-title {
+  border-color: var(--zao-title-accent);
+}
+
+.zao-pill-input:focus-visible,
 .zao-pill-add:focus-visible,
 .zao-remove-confirm:focus-visible {
-  outline: 2px solid var(--zao-primary, AccentColor);
+  outline: 2px solid var(--zao-focus, AccentColor);
   outline-offset: 1px;
 }
 
-@keyframes zao-dup-shake {
-  0%, 100% { transform: translateX(0); }
-  25% { transform: translateX(-3px); }
-  75% { transform: translateX(3px); }
+@keyframes zao-dup-pulse {
+  0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--zao-warn-accent) 55%, transparent); }
+  100% { box-shadow: 0 0 0 4px color-mix(in srgb, var(--zao-warn-accent) 0%, transparent); }
 }
 
 .zao-pill-input.is-dup-pulse {
-  border-color: var(--zao-danger);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--zao-danger) 22%, transparent);
-  animation: zao-dup-shake 220ms ease-in-out;
+  border-color: var(--zao-warn-accent);
+  animation: zao-dup-pulse 420ms ease-out;
 }
 
 .zao-dup-hint {
   font-size: 11px;
   font-weight: 500;
-  color: var(--zao-danger-ink);
+  color: var(--zao-warn-ink, inherit);
   white-space: nowrap;
   padding-inline: 2px;
 }
 
-.zao-remove-confirm {
-  appearance: none;
-  border-radius: 999px;
-  border: 1px solid var(--zao-danger);
-  background: color-mix(in srgb, var(--zao-danger) 14%, transparent);
-  color: var(--zao-danger-ink);
-  font-size: 11px;
-  font-weight: 600;
-  line-height: 1.2;
-  padding: 3px 9px;
-  white-space: nowrap;
-  cursor: pointer;
-  transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
+:is(#sineInstalledGroup .zao-our-dialog, .zao-our-dialog) .zao-remove-row {
+  justify-self: end;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px !important;
+  background: transparent;
+  color: var(--zao-muted, inherit);
+  opacity: 0.55;
+  transition: opacity var(--zao-t-fast), background-color var(--zao-t-fast), color var(--zao-t-fast);
 }
 
-.grad-stop-remove:hover,
-.zao-remove-confirm:hover {
-  background: var(--zao-danger);
+.zao-row:hover .zao-remove-row,
+.zao-remove-row:focus-visible {
+  opacity: 0.9;
+}
+
+:is(#sineInstalledGroup .zao-our-dialog, .zao-our-dialog) .zao-remove-row:enabled:hover {
+  opacity: 1;
+  color: var(--zao-danger-ink, inherit);
+  background: color-mix(in srgb, var(--zao-danger) 16%, transparent);
+}
+
+:is(#sineInstalledGroup .zao-our-dialog, .zao-our-dialog) .zao-remove-confirm {
+  position: absolute;
+  right: 10px;
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 6;
+  height: 24px;
+  padding: 0 10px;
+  border-radius: 999px !important;
+  border: 1px solid color-mix(in srgb, var(--zao-danger) 62%, transparent);
+  background: var(--zao-surface-row, Canvas);
+  box-shadow: 0 2px 8px var(--zao-preset-edge);
+  color: var(--zao-danger-ink, inherit);
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  transition: var(--zao-t-surface);
+}
+
+:is(#sineInstalledGroup .zao-our-dialog, .zao-our-dialog) .zao-remove-confirm:enabled:hover {
+  background: color-mix(in srgb, var(--zao-danger) 16%, var(--zao-surface-row, Canvas));
   border-color: var(--zao-danger);
-  color: var(--zao-on-danger);
+  color: var(--zao-danger-ink, inherit);
+}
+
+.zao-add-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 8px 10px;
+  border-top: 1px solid var(--zao-hair, color-mix(in srgb, currentColor 10%, transparent));
+  background: color-mix(in srgb, currentColor 2.5%, transparent);
+  border-bottom-left-radius: 9px;
+  border-bottom-right-radius: 9px;
+}
+
+:is(#sineInstalledGroup .zao-our-dialog, .zao-our-dialog) .zao-add-row-btn {
+  gap: 5px;
+  width: auto;
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 6px !important;
+  border: 1px solid var(--zao-line-in, color-mix(in srgb, currentColor 22%, transparent));
+  background: var(--zao-surface-tile, color-mix(in srgb, currentColor 8%, transparent));
+  color: var(--zao-ink, inherit);
+  font-size: 12px;
+  font-weight: 600;
+  opacity: 1;
+  white-space: nowrap;
+  transition: var(--zao-t-surface);
+}
+
+:is(#sineInstalledGroup .zao-our-dialog, .zao-our-dialog) .zao-add-row-btn:enabled:hover {
+  background: var(--zao-surface-tile-hover, color-mix(in srgb, currentColor 14%, transparent));
+  border-color: var(--zao-primary, AccentColor);
+}
+
+.zao-order-hint {
+  font-size: 11.5px;
+  color: var(--zao-subtle, var(--zao-muted, inherit));
+}
+
+:is(#sineInstalledGroup .zao-our-dialog, .zao-our-dialog) :is(.zao-backup-btn, .zao-custom-dropdown-button) {
+  border-radius: 6px !important;
 }
 
 .zao-backup-summary {
@@ -2064,9 +2490,18 @@ dialog.zao-preview-dialog {
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .zao-row,
   .zao-row-grip,
   .zao-pill-add,
-  .zao-remove-confirm {
+  .zao-remove-row,
+  .zao-remove-confirm,
+  .zao-add-row-btn,
+  .zao-icon-button,
+  .grad-stop-swatch,
+  .grad-stop-remove,
+  .grad-add-stop,
+  .grad-action-btn,
+  .zao-pop-close {
     transition: none;
   }
   .zao-pill-input.is-dup-pulse {
