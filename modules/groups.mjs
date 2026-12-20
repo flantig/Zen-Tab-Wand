@@ -680,6 +680,83 @@ export const findSafeInsertAnchor = (workspaceId, candidate = null) => {
 };
 
 /**
+ * Create a top-level folder `<tab-group>` in `workspaceId` anchored outside any
+ * enclosing group, then apply Look & Feel appearance (minimal mode, rule style,
+ * or fallback color). Returns `{ group, error }` without throwing on missing
+ * anchors or null `addTabGroup` results.
+ */
+export const createWorkspaceTabGroup = (
+  tabs,
+  label,
+  workspaceId,
+  { rule = null, color = "", appearanceOpts = {} } = {},
+) => {
+  const insertBefore = findSafeInsertAnchor(workspaceId);
+  if (!insertBefore) {
+    return { group: null, error: "Could not find safe insert anchor in workspace" };
+  }
+  const opts = color ? { label, insertBefore, color } : { label, insertBefore };
+  const newGroup = gBrowser.addTabGroup(tabs, opts);
+  if (!newGroup) {
+    return { group: null, error: "addTabGroup returned null" };
+  }
+  applyGroupAppearance(newGroup, rule, {
+    fallbackColor: color,
+    syncMinimalClass: true,
+    ...appearanceOpts,
+  });
+  return { group: newGroup, error: null };
+};
+
+/**
+ * Snapshot non-empty named folder `<tab-group>` elements in `workspaceId` as
+ * live AI target descriptors (`{ name, domains, isLiveGroup: true }`).
+ * Excludes names in `excludeNames` and deduplicates labels case-insensitively,
+ * skipping disconnected, unnamed, or empty groups and sampling up to
+ * `maxDomains` unique normalized hostnames per group.
+ */
+export const collectLiveWorkspaceGroups = (
+  workspaceId,
+  excludeNames = new Set(),
+  maxDomains = 6,
+) => {
+  if (!workspaceId) return [];
+  const excludedLower = new Set(
+    Array.from(excludeNames || [], (name) => String(name || "").trim().toLowerCase()).filter(Boolean),
+  );
+  const seenLabels = new Set();
+  const liveGroups = [];
+
+  for (const groupEl of getWorkspaceFolderGroups(workspaceId)) {
+    if (!groupEl?.isConnected) continue;
+    const rawLabel = groupEl.getAttribute?.("label") || "";
+    if (isUnsetLabel(rawLabel)) continue;
+    const labelLower = rawLabel.trim().toLowerCase();
+    if (!labelLower || seenLabels.has(labelLower) || excludedLower.has(labelLower)) continue;
+
+    const tabs = Array.from(groupEl.querySelectorAll?.("tab") || []).filter(
+      (tab) => tab?.isConnected && !tab.closing,
+    );
+    if (tabs.length === 0) continue;
+
+    seenLabels.add(labelLower);
+    const domains = [];
+    const seenDomains = new Set();
+    for (const tab of tabs) {
+      const host = getHostname(getTabUrl(tab));
+      if (!host || seenDomains.has(host)) continue;
+      seenDomains.add(host);
+      domains.push(host);
+      if (domains.length >= maxDomains) break;
+    }
+
+    liveGroups.push({ name: rawLabel, domains, isLiveGroup: true });
+  }
+
+  return liveGroups;
+};
+
+/**
  * Remove empty folder `<tab-group>` elements. When `workspaceId` is provided,
  * walks only direct folder children of that workspace's `tabsContainer`; never
  * removes split-view containers.

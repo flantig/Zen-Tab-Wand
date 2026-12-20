@@ -85,7 +85,7 @@ The first time you pick **Local** or **Ollama** in settings, a one-shot warning 
 
 Both engines read local page metadata (`og:type`, `og:site_name`, `og:title`, and description) from open tabs and browser history with zero network requests, classifying on more than just the URL.
 
-For Ollama, the default model is `qwen2.5:1.5b` (~1 GB, runs on most GPUs). If you have 8+ GB VRAM, `qwen2.5:7b` is noticeably more accurate — change the model name in settings.
+For Ollama, the default model is `qwen2.5:1.5b` (~1 GB, runs on most GPUs). For noticeably more accurate naming and JSON output, upgrade to `qwen3:4b-instruct-2507-q4_K_M` or `qwen3.5:4b` (4 to 8 GB VRAM) or `qwen3.5:9b` (8+ GB VRAM) in settings (see [Choosing an AI model](#choosing-an-ai-model) for more options).
 
 ## Setting up Ollama
 
@@ -139,12 +139,16 @@ The mod ships with two engines and lets you pick any model your Ollama install c
 | Engine / model | Size on disk | What it can do | System impact |
 |---|---|---|---|
 | **Local** (`Mozilla/smart-tab-embedding`, built in) | ~100 MB | Assigns tabs to existing groups and can create simple hostname/intent-based groups. | Light, CPU only |
-| `qwen2.5:0.5b` | ~400 MB | Basic clustering. Vague names. | Tiny, ~500 MB VRAM |
 | `qwen2.5:1.5b` (default) | ~1 GB | Decent clustering, simple names. | Small, ~1.5 GB VRAM |
-| `qwen2.5:3b` | ~2 GB | Better naming and category logic. | Medium, ~3 GB VRAM |
-| `qwen2.5:7b` | ~5 GB | Strong naming and merging. Recommended. | Mid, ~6-8 GB VRAM |
-| `qwen2.5:14b` | ~10 GB | Excellent on ambiguous tabs. | High, ~12 GB VRAM |
-| `qwen2.5:32b` | ~22 GB | Best quality. Diminishing returns vs 14b. | Workstation, 24+ GB VRAM |
+| `qwen3:4b-instruct-2507-q4_K_M` | ~2.5 GB | Fast, accurate naming and JSON output. Recommended for 4 to 8 GB GPUs. | Medium, 4 to 8 GB VRAM |
+| `qwen3.5:4b` | ~3.3 to 4 GB | Strong 4B general model with clean topic naming (requires Ollama 0.17+). | Medium, 4 to 6 GB VRAM |
+| `qwen3:4b-instruct-2507-q8_0` | ~4.3 GB | Higher-precision 4B non-thinking model. Great for 8+ GB GPUs. | Mid, 8+ GB VRAM |
+| `ministral-3:8b` | ~6.0 GB | Strong 8B non-thinking alternative (requires Ollama 0.13.1+). | Mid-high, ~8 to 10 GB VRAM |
+| `qwen3.5:9b` | ~6.6 GB | High-accuracy 9B clustering and naming (requires Ollama 0.17+). | Mid-high, ~8 to 10 GB VRAM |
+| `gemma3:12b` | ~8.1 GB | Strong semantic grouping on ambiguous titles. | High, ~12 GB VRAM |
+| `qwen3:30b-a3b-instruct-2507-q4_K_M` | ~19 GB | Top quality; fast MoE with 3.3B active parameters. | Workstation, 24+ GB VRAM |
+
+**Note:** Zen Tab Wand automatically sends `think: false` (supported in Ollama 0.9+) so thinking-capable models like `qwen3.5:*` respond quickly without chain-of-thought delays. On older Ollama versions, stick to natively non-thinking tags (`qwen2.5`, `qwen3:*-instruct-2507-*`, `ministral-3`, `gemma3`).
 
 ## Modes when AI creates a new group
 

@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.0.9.1 - 2026-12-20
+
+### Changed
+- **Arc-style subject-noun Ollama prompts and snippet signals.** Rewrote the Fresh, Unified, Classify, and Merge prompts to group tabs by concrete 1 to 2 word subject/topic nouns (rather than splitting by media format like "Watching" vs "Reading"), included `titleTerms` examples in rendered category lists, passed local page snippets into batch existing-group classification, and sorted deduplicated prompt tabs canonically for deterministic results.
+- **Smarter Ollama merge pass and live workspace target routing.** Added `shouldRunMergePass` to skip unnecessary merge calls on compact multi-tab groups, passed existing rules and live non-rule workspace groups into both unified classification and merge prompts, promoted post-merge matches back into `assignedToExisting` before collision dedupe, and shared `createWorkspaceTabGroup` across Pass 1 and Pass 2.
+- **Updated README Ollama model recommendations.** Added `qwen3.5:4b` and `qwen3.5:9b` (Ollama 0.17+) alongside `qwen3:*-instruct-2507-*`, `ministral-3:8b`, and `gemma3:12b`, and documented automatic `think: false` handling for Ollama 0.9+.
+
+### Fixed
+- **Non-rule workspace group preservation in AI modes.** Scoped `dissolveStaleGroups` so non-rule workspace groups are no longer dissolved before Pass 2 in non-strict AI, Fresh Rebuild, or Preview Only modes, preventing data loss on modal cancel or Ollama failure and avoiding accidental domain/title-rule writes for manual live-only groups.
+- **Missing DOM group creation for saved rule assignments.** Buffered `assignedToExisting` tabs targeting a saved rule with no open DOM group in `applyPass2` and created the rule group with full Look & Feel styling instead of silently dropping those assignments.
+
 ## 1.0.9 - 2026-12-19
 
 ### Added

@@ -29,7 +29,7 @@ import {
   expandIfCollapsed,
   collapseGroup,
   applyGroupAppearance,
-  findSafeInsertAnchor,
+  createWorkspaceTabGroup,
 } from "./groups.mjs";
 import { showToast } from "./ui-toast.mjs";
 import { PROGRESS_PHASE, PROGRESS_STAGE, emitProgress } from "./progress-tracker.mjs";
@@ -1139,15 +1139,26 @@ export const applyPass2 = (pass2Result, workspaceId, rules) => {
       .filter((c) => typeof c === "string" && c.length > 0)
   );
 
-  // 1. Move tabs into existing rule-matched groups. Track every group that was
-  // collapsed before any move so repeated assignments to the same collapsed
-  // group all run while expanded and re-collapse once at the end.
+  // 1. Move tabs into existing rule-matched or live workspace groups. Track
+  // every group that was collapsed before any move so repeated assignments to
+  // the same collapsed group all run while expanded and re-collapse once at
+  // the end. If a saved rule has no open DOM group yet, buffer eligible tabs
+  // and create the rule group once after the loop.
   const previouslyCollapsedGroups = new Set();
+  const missingRuleBuckets = new Map();
+  const bufferedTabs = new Set();
   for (const a of pass2Result.assignedToExisting || []) {
-    const groupEl = findGroupByLabel(a.groupName, workspaceId);
-    if (!groupEl?.isConnected) continue;
     const tab = a.tabInfo?._tab;
     if (!isTabStillEligible(tab, workspaceId, a.tabInfo?.url)) continue;
+    const isSavedRule = ruleByName.has(a.groupName);
+    const groupEl = findGroupByLabel(a.groupName, workspaceId);
+    if (!groupEl?.isConnected) {
+      if (!isSavedRule || bufferedTabs.has(tab)) continue;
+      bufferedTabs.add(tab);
+      if (!missingRuleBuckets.has(a.groupName)) missingRuleBuckets.set(a.groupName, []);
+      missingRuleBuckets.get(a.groupName).push({ tab, hostname: a.tabInfo?.hostname || "" });
+      continue;
+    }
     try {
       if (expandIfCollapsed(groupEl)) {
         previouslyCollapsedGroups.add(groupEl);
@@ -1156,7 +1167,7 @@ export const applyPass2 = (pass2Result, workspaceId, rules) => {
         gBrowser.moveTabToExistingGroup(tab, groupEl);
         movedToExisting++;
       }
-      if (existingBehavior === DEFAULT_AI_EXISTING_BEHAVIOR && a.tabInfo?.hostname) {
+      if (isSavedRule && existingBehavior === DEFAULT_AI_EXISTING_BEHAVIOR && a.tabInfo?.hostname) {
         domainAdditions.push({ groupName: a.groupName, hostname: a.tabInfo.hostname });
       }
     } catch (e) {
@@ -1165,6 +1176,34 @@ export const applyPass2 = (pass2Result, workspaceId, rules) => {
   }
   for (const groupEl of previouslyCollapsedGroups) {
     collapseGroup(groupEl);
+  }
+
+  for (const [groupName, entries] of missingRuleBuckets) {
+    try {
+      const { group, error } = createWorkspaceTabGroup(
+        entries.map((e) => e.tab),
+        groupName,
+        workspaceId,
+        {
+          rule: ruleByName.get(groupName) || null,
+          appearanceOpts: { minimal, customIcons },
+        },
+      );
+      if (!group) {
+        if (error) {
+          console.warn(`${LOG} AI: could not create missing rule group "${groupName}": ${error}`);
+        }
+        continue;
+      }
+      movedToExisting += entries.length;
+      if (existingBehavior === DEFAULT_AI_EXISTING_BEHAVIOR) {
+        for (const { hostname } of entries) {
+          if (hostname) domainAdditions.push({ groupName, hostname });
+        }
+      }
+    } catch (e) {
+      console.error(`${LOG} AI: failed to create missing rule group "${groupName}":`, e);
+    }
   }
 
   // 2. Create new groups from each cluster, or merge into a matching group that
@@ -1203,42 +1242,33 @@ export const applyPass2 = (pass2Result, workspaceId, rules) => {
       continue;
     }
 
-    const insertBefore = findSafeInsertAnchor(workspaceId);
-    if (!insertBefore) {
-      console.warn(`${LOG} AI: no safe insert anchor in workspace ${workspaceId} for "${cluster.name}"`);
-      continue;
-    }
-
     const color = pickAvailableColor(usedColors);
 
     try {
-      const newGroup = gBrowser.addTabGroup(tabs, {
-        label: cluster.name,
-        // Must anchor OUTSIDE any enclosing tab-group, or Zen nests the new group
-        // inside the old one - common in fresh-categories mode where tabs[0] is
-        // usually already grouped under a rule.
-        insertBefore,
-        color,
-      });
-      if (!newGroup) continue;
+      const { group: newGroup, error } = createWorkspaceTabGroup(
+        tabs,
+        cluster.name,
+        workspaceId,
+        {
+          rule: ruleByName.get(cluster.name) || null,
+          color,
+          appearanceOpts: { minimal, customIcons },
+        },
+      );
+      if (!newGroup) {
+        if (error) {
+          console.warn(`${LOG} AI: could not create new group "${cluster.name}": ${error}`);
+        }
+        continue;
+      }
       newGroupsCreated++;
-
-      // Respect Look & Feel visual settings (minimal mode clears Zen's native
-      // color vars and adds .zao-minimal; otherwise apply any matching rule
-      // appearance or the picked color defensively).
-      applyGroupAppearance(newGroup, ruleByName.get(cluster.name) || null, {
-        minimal,
-        customIcons,
-        fallbackColor: color,
-        syncMinimalClass: true,
-      });
 
       if (isAutoAdd && hostnames.length > 0) {
         // Include the chosen color so syncAllGroupColors keeps it on future tidy-clicks.
         newRuleAdditions.push({ name: cluster.name, hostnames, color });
       } else if (newGroupBehavior === "prompt") {
         openZenEditModalForGroup(newGroup);
-        // Persisting the renamed group as a rule requires the tab's "Add to Rule…" submenu.
+        // Persisting the renamed group as a rule requires the tab's "Add to Rule..." submenu.
       }
       // "transient" / "fresh-categories" / "identify-only" - group exists in sidebar
       // styled per Look & Feel without mutating saved rules.

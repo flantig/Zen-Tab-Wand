@@ -8,6 +8,7 @@ import { loadRules, readRulesPref, readSkipDomainsPref, isMinimalStyle, isStrict
 import { getEligibleTabs, isTabStillEligible } from "./tabs.mjs";
 import {
   applyRuleOrdering,
+  collectLiveWorkspaceGroups,
   consolidateDuplicateGroups,
   dissolveStaleGroups,
   dissolveEmptyGroups,
@@ -356,13 +357,28 @@ export const handleOrganizeClick = async (options = {}) => {
     let rules = await loadRules();
     if (signal.aborted) return;
 
-    // 3. Dissolve groups whose names don't match any current rule.
-    const dissolution = dissolveStaleGroups(workspaceId, rules);
-    if (dissolution.dissolved > 0 || dissolution.ungrouped > 0) {
-      didMutateDom = true;
-    }
-    if (dissolution.dissolved > 0) {
-      console.log(`${LOG} dissolved ${dissolution.dissolved} stale group(s), ungrouped ${dissolution.ungrouped} tab(s)`);
+    // Read AI engine + new-group behavior up front so Step 3 knows whether
+    // non-rule workspace groups should be preserved for AI routing or rollback.
+    const aiEngine = getAIEngine();
+    const newGroupBehavior = aiEngine !== "off" ? getAINewGroupBehavior() : "";
+    const isFreshMode = newGroupBehavior === "fresh-categories";
+    const isIdentifyOnly = newGroupBehavior === "identify-only";
+    // Both fresh and identify-only reclassify ALL tabs and bypass Pass 1's apply.
+    // Identify-only also gates the apply step on user confirmation via modal.
+    const isFreshLike = isFreshMode || isIdentifyOnly;
+
+    // 3. Dissolve groups whose names don't match any current rule, only when AI
+    // is off or strict rules are enabled in a non-fresh mode. In non-strict AI
+    // modes and fresh/preview modes, keep live groups intact for AI routing and
+    // safe cancellation or failure rollback.
+    if (aiEngine === "off" || (!isFreshLike && isStrictRulesEnforced())) {
+      const dissolution = dissolveStaleGroups(workspaceId, rules);
+      if (dissolution.dissolved > 0 || dissolution.ungrouped > 0) {
+        didMutateDom = true;
+      }
+      if (dissolution.dissolved > 0) {
+        console.log(`${LOG} dissolved ${dissolution.dissolved} stale group(s), ungrouped ${dissolution.ungrouped} tab(s)`);
+      }
     }
 
     // 4. Enumerate eligible tabs (post-dissolution state) using the workspace
@@ -399,24 +415,6 @@ export const handleOrganizeClick = async (options = {}) => {
 
     // 5. Pass 1 matching + diagnostic logging.
     const { assignments, byGroup, unmatched, alreadyCorrect } = runPass1(tabs, rules);
-
-    // Read AI engine + new-group behavior up-front so the Pass 1 diagnostic table
-    // below can show the action that would follow given the current mode.
-    const aiEngine = getAIEngine();
-    // Read the new-group behavior for any AI engine. Local supports ALL of
-    // these now, not just fresh-categories / identify-only: TIDY_FUSION
-    // (modules/ai.mjs) lets the local engine cluster leftover tabs into new
-    // groups too, so "auto-add" / "prompt" / "transient" are no longer
-    // Ollama-only semantics — see the showModal gating (still engine-aware:
-    // Local's existing-group rule growth stays silent per README.md, only
-    // actual new-group creation gets the preview) and the stickiness filter
-    // (fully engine-agnostic) below.
-    const newGroupBehavior = aiEngine !== "off" ? getAINewGroupBehavior() : "";
-    const isFreshMode = newGroupBehavior === "fresh-categories";
-    const isIdentifyOnly = newGroupBehavior === "identify-only";
-    // Both fresh and identify-only reclassify ALL tabs and bypass Pass 1's apply.
-    // Identify-only also gates the apply step on user confirmation via modal.
-    const isFreshLike = isFreshMode || isIdentifyOnly;
 
     // Wrapped in try/finally so console.groupEnd always runs even if a later step
     // throws — otherwise the next click's logs would nest inside this group.
@@ -579,6 +577,9 @@ export const handleOrganizeClick = async (options = {}) => {
           activeTracker.update(event);
         };
         const runContext = { workspaceId, signal, onProgress };
+        const ruleNameSet = new Set(rules.map((r) => r.name));
+        const liveGroups = collectLiveWorkspaceGroups(workspaceId, ruleNameSet);
+        const existingTargets = [...rules, ...liveGroups];
 
         try {
           let pass2;
@@ -609,7 +610,7 @@ export const handleOrganizeClick = async (options = {}) => {
               } else if (unmatched.length === 0) {
                 pass2 = { assignedToExisting: [], newGroups: [], skipped: [] };
               } else {
-                pass2 = await runPass2Ollama(unmatched, rules, runContext);
+                pass2 = await runPass2Ollama(unmatched, existingTargets, runContext);
                 if (!signal.aborted && !pass2?.aborted) applyStickiness(pass2);
               }
               if (signal.aborted || pass2?.aborted) {
@@ -737,8 +738,14 @@ export const handleOrganizeClick = async (options = {}) => {
 
             if (showModal) {
               if (titleLearningWanted) {
+                const ruleOnlyPlan = {
+                  ...pass2,
+                  assignedToExisting: (pass2.assignedToExisting || []).filter((a) =>
+                    ruleNameSet.has(a.groupName),
+                  ),
+                };
                 pass2.rulePatches = await proposeTitleTermPatches(
-                  pass2,
+                  ruleOnlyPlan,
                   rules,
                   getOllamaHost(),
                   getOllamaModel(),
@@ -790,11 +797,11 @@ export const handleOrganizeClick = async (options = {}) => {
                     return classifyIntoRuleBuckets(pendingTabs, fakeRules, reassignContext);
                   }) : undefined,
                 // "Re-assign to existing" - classifies pending tabs against the
-                // user's full rules table, regardless of what's currently kept
-                // in the modal. Ollama-only; undefined disables the button.
-                onAssignToExisting: aiEngine === "ollama" && rules.length > 0
+                // user's saved rules and live workspace groups, regardless of
+                // what's currently kept in the modal. Ollama-only; undefined disables the button.
+                onAssignToExisting: aiEngine === "ollama" && existingTargets.length > 0
                   ? (pendingTabs) => withReassignProgress(pendingTabs, (reassignContext) =>
-                      classifyIntoRuleBuckets(pendingTabs, rules, reassignContext),
+                      classifyIntoRuleBuckets(pendingTabs, existingTargets, reassignContext),
                     )
                   : undefined,
               });

@@ -2,8 +2,15 @@
 // Pure logic over rules + tab info; applyPass1 mutates the DOM via gBrowser APIs.
 
 import { LOG, closestFolderGroup } from "./config.mjs";
-import { findExistingGroup, expandIfCollapsed, collapseGroup, applyGroupAppearance, findSafeInsertAnchor } from "./groups.mjs";
-import { getMatchMode } from "./rules.mjs";
+import { readCustomIconsPref } from "./custom-icons.mjs";
+import {
+  findExistingGroup,
+  expandIfCollapsed,
+  collapseGroup,
+  applyGroupAppearance,
+  createWorkspaceTabGroup,
+} from "./groups.mjs";
+import { getMatchMode, isMinimalStyle } from "./rules.mjs";
 import { matchesDomain, matchesTitle } from "./ordering.mjs";
 import { isTabStillEligible } from "./tabs.mjs";
 
@@ -85,6 +92,8 @@ export const applyPass1 = (byGroup, workspaceId, rules) => {
   const errors = [];
 
   const ruleByName = new Map(rules.map((r) => [r.name, r]));
+  const minimal = isMinimalStyle();
+  const customIcons = readCustomIconsPref();
 
   for (const [groupName, items] of byGroup) {
     // Resolve each item's tab info to its live DOM node (`_tab`) and re-check the
@@ -115,7 +124,11 @@ export const applyPass1 = (byGroup, workspaceId, rules) => {
           movedToExisting++;
         }
         if (ruleByName.has(groupName)) {
-          applyGroupAppearance(existing, ruleByName.get(groupName), { syncMinimalClass: true });
+          applyGroupAppearance(existing, ruleByName.get(groupName), {
+            minimal,
+            customIcons,
+            syncMinimalClass: true,
+          });
         }
         if (wasCollapsed) {
           // Defer one tick so Firefox's tab-insertion bookkeeping completes
@@ -131,27 +144,21 @@ export const applyPass1 = (byGroup, workspaceId, rules) => {
     } else {
       console.log(`${LOG} creating new group "${groupName}" (${tabsForGroup.length} tab(s))`);
       try {
-        const insertBefore = findSafeInsertAnchor(workspaceId);
-        if (!insertBefore) {
-          console.warn(`${LOG} no safe insert anchor in workspace ${workspaceId} for "${groupName}"`);
-          errors.push({ group: groupName, error: "no safe insert anchor" });
-          continue;
-        }
-        const newGroup = gBrowser.addTabGroup(tabsForGroup, {
-          label: groupName,
-          // Anchor at a DOM position OUTSIDE any enclosing tab-group; otherwise
-          // Zen creates the new group as a child of the old one (nesting bug).
-          insertBefore,
-        });
+        const { group: newGroup, error } = createWorkspaceTabGroup(
+          tabsForGroup,
+          groupName,
+          workspaceId,
+          {
+            rule: ruleByName.get(groupName) || null,
+            appearanceOpts: { minimal, customIcons },
+          },
+        );
         if (newGroup) {
           createdGroups++;
           movedToNew += tabsForGroup.length;
-          if (ruleByName.has(groupName)) {
-            applyGroupAppearance(newGroup, ruleByName.get(groupName), { syncMinimalClass: true });
-          }
         } else {
-          console.warn(`${LOG} addTabGroup returned no element for "${groupName}"`);
-          errors.push({ group: groupName, error: "addTabGroup returned null" });
+          console.warn(`${LOG} failed to create group "${groupName}": ${error}`);
+          errors.push({ group: groupName, error });
         }
       } catch (e) {
         console.error(`${LOG} error creating group "${groupName}":`, e);
