@@ -1614,6 +1614,7 @@ dialog.zao-warning-dialog::backdrop {
   appearance: none;
   color: inherit;
   font: inherit;
+  padding-inline: 4px 10px;
   cursor: pointer;
 }
 .zao-preview-title-chip-skipped {

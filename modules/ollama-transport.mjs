@@ -12,6 +12,8 @@ import { isOllamaWarmupEnabled } from "./rules.mjs";
 import { showToast } from "./ui-toast.mjs";
 
 const PING_TIMEOUT_MS = 3000;
+const ABORT_ERROR_NAME = "AbortError";
+const isCallable = (value) => typeof value === "function"; // dupe:allow JS typeof operator tag
 // Classification calls: generous because the FIRST request after the daemon
 // has been idle includes a model warm-up (~5–10s for 1.5B on CPU/GPU, much
 // longer for 7B+). The actual inference time also scales with prompt size —
@@ -20,6 +22,8 @@ const PING_TIMEOUT_MS = 3000;
 // headroom; sub-second once warm on small workloads, so this only kicks in
 // as an upper bound.
 const GENERATE_TIMEOUT_MS = 180000;
+const STREAM_IDLE_TIMEOUT_MS = 45000;
+const STREAM_HARD_CAP_MS = 600000;
 const WARMUP_TIMEOUT_MS = 30000;
 
 // Returns the keep_alive fragment to spread into a generate-call body —
@@ -45,13 +49,33 @@ const abortedResult = () => ({
 });
 
 /**
- * Combine a timeout timer with an optional caller AbortSignal using explicit
- * event listeners so cancellation works identically in Gecko and Node 20.
- * Always call `cleanup()` in a `finally` block to clear the timer and listener.
+ * Combine an optional caller AbortSignal with an initial first-byte deadline
+ * plus optional streaming idle and hard-cap timers so stalled headers, silent
+ * mid-stream drops, and runaway responses all abort cleanly in Gecko and Node.
+ * Call `onActivity()` as chunks arrive and `cleanup()` in a `finally` block.
  */
-const createTimeoutAbort = (timeoutMs, externalSignal) => {
+const createTimeoutAbort = (
+  firstByteTimeoutMs,
+  externalSignal,
+  { idleTimeoutMs = null, hardCapTimeoutMs = null } = {},
+) => {
   const controller = new AbortController();
-  let timer = null;
+  let stageTimer = null;
+  let hardTimer = null;
+  let timedOutReason = null;
+
+  const clearStageTimer = () => {
+    if (stageTimer !== null) {
+      clearTimeout(stageTimer);
+      stageTimer = null;
+    }
+  };
+
+  const triggerTimeout = (reason) => {
+    if (controller.signal.aborted) return;
+    timedOutReason = reason;
+    controller.abort();
+  };
 
   const onExternalAbort = () => controller.abort();
 
@@ -59,15 +83,37 @@ const createTimeoutAbort = (timeoutMs, externalSignal) => {
     controller.abort();
   } else {
     externalSignal?.addEventListener?.("abort", onExternalAbort, { once: true });
-    timer = setTimeout(() => controller.abort(), timeoutMs);
+    if (Number.isFinite(firstByteTimeoutMs) && firstByteTimeoutMs > 0) {
+      stageTimer = setTimeout(
+        () => triggerTimeout(`timeout after ${firstByteTimeoutMs}ms`),
+        firstByteTimeoutMs,
+      );
+    }
+    if (Number.isFinite(hardCapTimeoutMs) && hardCapTimeoutMs > 0) {
+      hardTimer = setTimeout(
+        () => triggerTimeout(`stream hard cap timeout after ${hardCapTimeoutMs}ms`),
+        hardCapTimeoutMs,
+      );
+    }
   }
 
   return {
     signal: controller.signal,
+    getTimedOutReason: () => timedOutReason,
+    onActivity() {
+      if (controller.signal.aborted) return;
+      if (!Number.isFinite(idleTimeoutMs) || idleTimeoutMs <= 0) return;
+      clearStageTimer();
+      stageTimer = setTimeout(
+        () => triggerTimeout(`stream idle timeout after ${idleTimeoutMs}ms`),
+        idleTimeoutMs,
+      );
+    },
     cleanup() {
-      if (timer !== null) {
-        clearTimeout(timer);
-        timer = null;
+      clearStageTimer();
+      if (hardTimer !== null) {
+        clearTimeout(hardTimer);
+        hardTimer = null;
       }
       externalSignal?.removeEventListener?.("abort", onExternalAbort);
     },
@@ -77,17 +123,25 @@ const createTimeoutAbort = (timeoutMs, externalSignal) => {
 /**
  * Run an async fetch+body operation under one combined timeout and caller
  * AbortSignal so body-stream stalls abort cleanly alongside HTTP headers.
- * Cleans up the timer and abort listener once `fn` settles.
+ * Cleans up all timers and abort listeners once `fn` settles.
  */
-const withTimeoutAbort = async (timeoutMs, externalSignal, fn) => {
+const withTimeoutAbort = async (timeoutMs, externalSignal, fn, streamTimers = {}) => {
   if (externalSignal?.aborted) {
     const err = new Error("Cancelled by user");
-    err.name = "AbortError";
+    err.name = ABORT_ERROR_NAME;
     throw err;
   }
-  const combined = createTimeoutAbort(timeoutMs, externalSignal);
+  const combined = createTimeoutAbort(timeoutMs, externalSignal, streamTimers);
   try {
-    return await fn(combined.signal);
+    return await fn(combined.signal, combined);
+  } catch (e) {
+    const reason = combined.getTimedOutReason();
+    if (reason && !externalSignal?.aborted && e?.name === ABORT_ERROR_NAME) {
+      const err = new Error(reason);
+      err.name = ABORT_ERROR_NAME;
+      throw err;
+    }
+    throw e;
   } finally {
     combined.cleanup();
   }
@@ -151,32 +205,141 @@ export const checkOllamaReady = async (host, model, signal) => {
   return { reachable: true, modelAvailable: found, availableModels: have };
 };
 
+// Parse one trimmed NDJSON line (or single-line proxy JSON body) from Ollama's
+// /api/generate response into a delta/done/error step for the stream reader.
+const parseNdjsonLine = (line, lineIndex) => {
+  const obj = JSON.parse(line);
+  if (!obj || typeof obj !== "object" || Array.isArray(obj)) {
+    return { delta: "", done: false, error: null };
+  }
+  if (obj.error) {
+    return { delta: "", done: true, error: String(obj.error) };
+  }
+  if (typeof obj.response === "string") {
+    return { delta: obj.response, done: Boolean(obj.done), error: null };
+  }
+  if (!("done" in obj) && lineIndex === 1) {
+    return { delta: line, done: true, error: null };
+  }
+  return { delta: "", done: Boolean(obj.done), error: null };
+};
+
+/**
+ * Drain an Ollama /api/generate ReadableStream line by line with streaming
+ * UTF-8 decoding. Refreshes the idle timer on every chunk and cancels the
+ * reader immediately on mid-stream Ollama errors or completion.
+ */
+const readNdjsonResponse = async (res, { signal, onResponseDelta, onActivity }) => {
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder("utf-8");
+  let lineBuf = "";
+  let accumulated = "";
+  let lineCount = 0;
+
+  const consumeLine = async (rawLine) => {
+    const trimmed = rawLine.trim();
+    if (!trimmed) return null;
+    lineCount++;
+    let step;
+    try {
+      step = parseNdjsonLine(trimmed, lineCount);
+    } catch (err) {
+      await reader.cancel().catch(() => {});
+      throw err;
+    }
+    if (step.error) {
+      await reader.cancel().catch(() => {});
+      return { ok: false, errorType: "http", error: step.error };
+    }
+    if (step.delta.length > 0) {
+      accumulated += step.delta;
+      try {
+        onResponseDelta?.(step.delta);
+      } catch {
+        // Ignore progress callback failures so JSON accumulation finishes cleanly.
+      }
+    }
+    return step.done ? { done: true } : null;
+  };
+
+  try {
+    let streamDone = false;
+    while (!streamDone) {
+      if (signal?.aborted) return abortedResult();
+      const { value, done } = await reader.read();
+      if (signal?.aborted) return abortedResult();
+      if (done) break;
+      onActivity?.();
+      lineBuf += typeof value === "string"
+        ? value
+        : decoder.decode(value, { stream: true });
+
+      let newlineIdx = lineBuf.indexOf("\n");
+      while (newlineIdx !== -1) {
+        const line = lineBuf.slice(0, newlineIdx);
+        lineBuf = lineBuf.slice(newlineIdx + 1);
+        const outcome = await consumeLine(line);
+        if (outcome?.ok === false) return outcome;
+        if (outcome?.done) {
+          streamDone = true;
+          break;
+        }
+        newlineIdx = lineBuf.indexOf("\n");
+      }
+    }
+
+    if (!streamDone) {
+      lineBuf += decoder.decode();
+      const outcome = await consumeLine(lineBuf);
+      if (outcome?.ok === false) return outcome;
+    } else {
+      await reader.cancel().catch(() => {});
+    }
+  } finally {
+    reader.releaseLock?.();
+  }
+
+  return { ok: true, text: accumulated };
+};
+
 /**
  * POST /api/generate with format=json and parse the response into a JS object.
  *
- * This wraps the 5-step boilerplate (fetch with timeout -> HTTP status check ->
- * read body -> JSON parse -> empty/shape sanity) into one call. Caller-driven
- * aborts via `signal` return `{ ok: false, aborted: true, errorType: "aborted",
- * error: "Cancelled by user" }` so callers never confuse Stop with a timeout.
- *
- * Result shape:
- *   { ok: true,  parsed }
- *   { ok: false, error, errorType: "aborted"|"network"|"http"|"empty"|"parse", aborted? }
- *
- * The caller decides whether `parsed` is the right shape (object vs array).
+ * Streams NDJSON when `opts.onResponseDelta` is a function (falling back to
+ * `res.json()` when `res.body.getReader` is absent, such as mock responses).
+ * Sets `think: false` so reasoning models emit clean JSON directly. Caller
+ * aborts via `signal` always return `{ ok: false, aborted: true, errorType:
+ * "aborted", error: "Cancelled by user" }`.
  */
-export const ollamaGenerateJson = async (host, model, prompt, signal) => {
+export const ollamaGenerateJson = async (host, model, prompt, signal, opts = {}) => {
   if (signal?.aborted) return abortedResult();
   const base = normalizeOllamaHost(host);
+  const onResponseDelta = isCallable(opts?.onResponseDelta) ? opts.onResponseDelta : null;
+  const useStream = Boolean(onResponseDelta);
+  const firstByteTimeoutMs = Number.isFinite(opts?.firstByteTimeoutMs)
+    ? opts.firstByteTimeoutMs
+    : GENERATE_TIMEOUT_MS;
+  const streamTimers = useStream
+    ? {
+        idleTimeoutMs: Number.isFinite(opts?.idleTimeoutMs)
+          ? opts.idleTimeoutMs
+          : STREAM_IDLE_TIMEOUT_MS,
+        hardCapTimeoutMs: Number.isFinite(opts?.hardCapTimeoutMs)
+          ? opts.hardCapTimeoutMs
+          : STREAM_HARD_CAP_MS,
+      }
+    : {};
+
   try {
-    return await withTimeoutAbort(GENERATE_TIMEOUT_MS, signal, async (fetchSignal) => {
+    return await withTimeoutAbort(firstByteTimeoutMs, signal, async (fetchSignal, timeoutCtrl) => {
       const res = await fetch(`${base}/api/generate`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           model,
           prompt,
-          stream: false,
+          stream: useStream,
+          think: false,
           format: "json",
           options: { temperature: 0, seed: 42 },
           ...withKeepAlive(),
@@ -189,9 +352,23 @@ export const ollamaGenerateJson = async (host, model, prompt, signal) => {
         if (signal?.aborted) return abortedResult();
         return { ok: false, errorType: "http", error: `HTTP ${res.status}: ${body.slice(0, 200)}` };
       }
-      const data = await res.json();
+
+      let text = "";
+      if (useStream && res.body && isCallable(res.body.getReader)) {
+        const streamed = await readNdjsonResponse(res, {
+          signal,
+          onResponseDelta,
+          onActivity: () => timeoutCtrl.onActivity(),
+        });
+        if (!streamed.ok) return streamed;
+        text = streamed.text.trim();
+      } else {
+        const data = await res.json();
+        if (signal?.aborted) return abortedResult();
+        text = (data?.response || "").trim();
+      }
+
       if (signal?.aborted) return abortedResult();
-      const text = (data?.response || "").trim();
       if (!text) {
         return { ok: false, errorType: "empty", error: "Ollama returned empty response" };
       }
@@ -200,16 +377,19 @@ export const ollamaGenerateJson = async (host, model, prompt, signal) => {
       } catch {
         return { ok: false, errorType: "parse", error: `Invalid JSON: ${text.slice(0, 200)}` };
       }
-    });
+    }, streamTimers);
   } catch (e) {
     if (signal?.aborted) return abortedResult();
     if (e instanceof SyntaxError) {
       return { ok: false, errorType: "parse", error: `Invalid response JSON: ${e.message}` };
     }
+    const timeoutMessage = e?.message && /timeout/i.test(e.message)
+      ? e.message
+      : `timeout after ${firstByteTimeoutMs}ms`;
     return {
       ok: false,
       errorType: "network",
-      error: e?.name === "AbortError" ? `timeout after ${GENERATE_TIMEOUT_MS}ms` : (e?.message || String(e)),
+      error: e?.name === ABORT_ERROR_NAME ? timeoutMessage : (e?.message || String(e)),
     };
   }
 };

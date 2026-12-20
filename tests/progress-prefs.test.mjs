@@ -12,12 +12,14 @@ import {
   HEX_BY_NAME,
   PRESET_COLORS,
   PROGRESS_COLOR_PREF,
+  PROGRESS_FILL_BY_TABS_PREF,
   PROGRESS_STYLE_PREF,
   PROGRESS_STYLES,
 } from "../modules/config.mjs";
 import { mountAnchoredPopover, openSingleColorPopover } from "../modules/color-picker.mjs";
 import {
   getProgressColor,
+  getProgressFillByTabs,
   getProgressStyle,
   isProgressColorVisible,
 } from "../modules/rules.mjs";
@@ -51,6 +53,9 @@ const makeFakeElement = (tag = "div") => {
     parentElement: null,
     parentNode: null,
     children,
+    get firstElementChild() {
+      return children[0] || null;
+    },
     title: "",
     value: "",
     textContent: "",
@@ -159,12 +164,15 @@ const makeFakeElement = (tag = "div") => {
     },
     matches(selector) {
       return selector
-        .split(/(?=[.#])/)
-        .every((part) => {
-          if (part.startsWith(".")) return el.classList.contains(part.slice(1));
-          if (part.startsWith("#")) return el.id === part.slice(1);
-          return el.tagName === part.toUpperCase();
-        });
+        .split(",")
+        .map((part) => part.trim())
+        .some((part) =>
+          part.split(/(?=[.#])/).every((tok) => {
+            if (tok.startsWith(".")) return el.classList.contains(tok.slice(1));
+            if (tok.startsWith("#")) return el.id === tok.slice(1);
+            return el.tagName === tok.toUpperCase();
+          }),
+        );
     },
     querySelectorAll(selector) {
       const out = [];
@@ -266,6 +274,25 @@ describe("progress pref getters and visibility", () => {
     assert.equal(isProgressColorVisible("unknown"), true);
     assert.equal(isProgressColorVisible(null), true);
   });
+
+  it("reads progress fill-by-tabs boolean with true default on unset or error", (t) => {
+    const { prefs, restore } = installMockServices({});
+    t.after(restore);
+
+    assert.equal(CONFIG.PROGRESS_FILL_BY_TABS_PREF, PROGRESS_FILL_BY_TABS_PREF);
+    assert.equal(getProgressFillByTabs(), true);
+
+    prefs.setBoolPref(PROGRESS_FILL_BY_TABS_PREF, false);
+    assert.equal(getProgressFillByTabs(), false);
+
+    prefs.setBoolPref(PROGRESS_FILL_BY_TABS_PREF, true);
+    assert.equal(getProgressFillByTabs(), true);
+
+    prefs.getBoolPref = () => {
+      throw new Error("pref error");
+    };
+    assert.equal(getProgressFillByTabs(), true);
+  });
 });
 
 describe("updateConditionalFields inline progress color swatch", () => {
@@ -287,16 +314,28 @@ describe("updateConditionalFields inline progress color swatch", () => {
     const colorRow = makeFakeElement("div");
     colorRow.id = PROGRESS_COLOR_PREF.replace(/\./g, "-");
 
+    const fillRow = makeFakeElement("div");
+    fillRow.id = PROGRESS_FILL_BY_TABS_PREF.replace(/\./g, "-");
+    const fillLabel = makeFakeElement("label");
+    const fillCheckbox = makeFakeElement("checkbox");
+    fillRow.appendChild(fillLabel);
+    fillRow.appendChild(fillCheckbox);
+
     const dialog = {
       querySelector(selector) {
         if (selector === `#${styleRow.id}`) return styleRow;
         if (selector === `#${colorRow.id}`) return colorRow;
+        if (selector === `#${fillRow.id}`) return fillRow;
         return null;
       },
     };
 
     updateConditionalFields(dialog);
     assert.equal(colorRow.classList.contains("zao-pref-hidden"), true);
+    assert.equal(fillRow.classList.contains("zao-control-row"), true);
+    assert.equal(fillRow.classList.contains("zao-checkbox-right"), true);
+    assert.equal(fillCheckbox.classList.contains("zao-checkbox-control"), true);
+    assert.equal(fillRow.firstElementChild, fillCheckbox);
     assert.equal(swatch.classList.contains("zao-pref-hidden"), false);
     assert.equal(swatch.style.background, "#33cc99");
     assert.equal(swatch.title, "Color: #33cc99");
@@ -901,7 +940,7 @@ describe("ring theme foreground CSS contract", () => {
     );
   });
 
-  it("keeps PROGRESS_STYLES labels in sync with preferences.json", () => {
+  it("keeps PROGRESS_STYLES labels and fill-by-tabs pref in sync with preferences.json", () => {
     assert.equal(PROGRESS_STYLES.ring, "Stop square with progress ring");
     const prefs = JSON.parse(readFileSync(new URL("../preferences.json", import.meta.url), "utf8"));
     const stylePref = prefs.find((entry) => entry.property === PROGRESS_STYLE_PREF);
@@ -910,5 +949,20 @@ describe("ring theme foreground CSS contract", () => {
       stylePref.options,
       Object.entries(PROGRESS_STYLES).map(([value, label]) => ({ label, value })),
     );
+
+    const colorIdx = prefs.findIndex((entry) => entry.property === PROGRESS_COLOR_PREF);
+    const fillIdx = prefs.findIndex((entry) => entry.property === PROGRESS_FILL_BY_TABS_PREF);
+    assert.equal(fillIdx, colorIdx + 1, "progress-fill-by-tabs must follow progress-color");
+    assert.deepEqual(prefs[fillIdx], {
+      type: "checkbox",
+      label: "Fill progress by tabs sorted",
+      property: PROGRESS_FILL_BY_TABS_PREF,
+      defaultValue: true,
+    });
+  });
+
+  it("gives preview modal title chips trailing inline padding", () => {
+    const css = readFileSync(new URL("../userChrome.css", import.meta.url), "utf8");
+    assert.match(css, /\.zao-preview-title-chip\s*\{[^}]*padding-inline:\s*4px 10px;/s);
   });
 });

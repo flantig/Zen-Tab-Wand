@@ -19,8 +19,10 @@ import {
   buildTitleTermPrompt,
 } from "./ollama-prompts.mjs";
 import { findNameCollisionBuckets, resolveNameCollisions } from "./dedupe.mjs";
+import { createJsonEntryProgressScanner } from "./ollama-stream.mjs";
+import { emitProgress, PROGRESS_PHASE, PROGRESS_STAGE } from "./progress-tracker.mjs";
 // Not a cycle - ai.mjs never imports from ollama.mjs.
-import { embedBatch, emitProgress, PROGRESS_PHASE } from "./ai.mjs";
+import { embedBatch } from "./ai.mjs";
 
 const OLLAMA_CLASSIFY_MESSAGE = "Classifying tabs with Ollama...";
 
@@ -29,6 +31,59 @@ const emitOllamaProgress = (onProgress, message = OLLAMA_CLASSIFY_MESSAGE) => {
     phase: PROGRESS_PHASE.OLLAMA,
     indeterminate: true,
     message,
+  });
+};
+
+// Count how many original tabs map to each deduplicated prompt index so
+// streamed JSON progress increments by real tab multiplicity.
+const buildDedupTabWeights = (origToDeduped, dedupCount) => {
+  const weights = new Array(dedupCount).fill(0);
+  for (const idx of origToDeduped) {
+    if (idx >= 0 && idx < dedupCount) weights[idx] += 1;
+  }
+  return weights;
+};
+
+/**
+ * Call `ollamaGenerateJson` with streaming NDJSON progress scanning when an
+ * `onProgress` listener is attached. Emits an initial indeterminate event while
+ * awaiting Ollama's first token, then emits determinate counts whenever a top-
+ * level JSON entry finishes streaming.
+ */
+const generateJsonWithProgress = ({
+  host,
+  model,
+  prompt,
+  signal,
+  onProgress,
+  stage,
+  weights = null,
+  total,
+  message = OLLAMA_CLASSIFY_MESSAGE,
+}) => {
+  if (!onProgress) {
+    return ollamaGenerateJson(host, model, prompt, signal);
+  }
+  emitProgress(onProgress, {
+    phase: PROGRESS_PHASE.OLLAMA,
+    stage,
+    indeterminate: true,
+    message,
+  });
+  const scanner = createJsonEntryProgressScanner({ weights, totalWeight: total });
+  return ollamaGenerateJson(host, model, prompt, signal, {
+    onResponseDelta: (delta) => {
+      const { completed, changed } = scanner.feed(delta);
+      if (!changed) return;
+      emitProgress(onProgress, {
+        phase: PROGRESS_PHASE.OLLAMA,
+        stage,
+        indeterminate: false,
+        completed,
+        total,
+        message,
+      });
+    },
   });
 };
 
@@ -204,9 +259,12 @@ const fetchContentCandidateSnippets = async (groups, runContext = {}) => {
     (job) => job.tab,
   ).deduped.slice(0, TITLE_CONTENT_FETCH_LIMIT);
 
+  const snippetProgress = runContext?.onProgress
+    ? (ev) => emitProgress(runContext.onProgress, { ...ev, stage: PROGRESS_STAGE.TITLE_LEARNING })
+    : undefined;
   const snippets = await extractTabSnippets(jobs.map((job) => job.tab), {
     signal: runContext?.signal,
-    onProgress: runContext?.onProgress,
+    onProgress: snippetProgress,
   });
   if (runContext?.signal?.aborted) return [];
   return jobs
@@ -272,9 +330,17 @@ export const proposeTitleTermPatches = async (plan, rules, host, model, mode = "
   const candidates = await collectTitleTermCandidates(plan, rules, mode, runContext);
   if (signal?.aborted || candidates.length === 0) return [];
 
-  emitOllamaProgress(onProgress, "Proposing title rules with Ollama...");
   const prompt = buildTitleTermPrompt(rules, candidates, mode === "review-save-complex" ? "complex" : "simple");
-  const r = await ollamaGenerateJson(host, model, prompt, signal);
+  const r = await generateJsonWithProgress({
+    host,
+    model,
+    prompt,
+    signal,
+    onProgress,
+    stage: PROGRESS_STAGE.TITLE_LEARNING,
+    total: candidates.length,
+    message: "Proposing title rules with Ollama...",
+  });
   if (r.aborted || signal?.aborted) return [];
   if (!r.ok) {
     console.warn(`${LOG} Ollama title learning failed (${r.errorType}: ${r.error})`);
@@ -332,8 +398,17 @@ export const classifyExistingGroupsBatch = async (unmatched, rules, host, model,
   const prompt = buildClassifyPrompt(rules, unmatched);
   const groupNames = rules.map((r) => r?.name).filter(Boolean);
 
-  emitOllamaProgress(onProgress);
-  const r = await ollamaGenerateJson(host, model, prompt, signal);
+  const r = await generateJsonWithProgress({
+    host,
+    model,
+    prompt,
+    signal,
+    onProgress,
+    stage: PROGRESS_STAGE.CLASSIFY,
+    weights: new Array(unmatched.length).fill(1),
+    total: unmatched.length,
+    message: OLLAMA_CLASSIFY_MESSAGE,
+  });
   if (r.aborted || signal?.aborted) return new Map();
   if (!r.ok) {
     throw new Error(`Ollama classify: ${r.error}`);
@@ -431,9 +506,18 @@ export const unifiedClassifyOllama = async (unmatched, rules, host, model, runCo
   );
   console.groupEnd();
 
-  emitOllamaProgress(onProgress);
   const prompt = buildUnifiedPrompt(rules, deduped, snippets);
-  const r = await ollamaGenerateJson(host, model, prompt, signal);
+  const r = await generateJsonWithProgress({
+    host,
+    model,
+    prompt,
+    signal,
+    onProgress,
+    stage: PROGRESS_STAGE.CLASSIFY,
+    weights: buildDedupTabWeights(origToDeduped, deduped.length),
+    total: unmatched.length,
+    message: OLLAMA_CLASSIFY_MESSAGE,
+  });
   if (r.aborted || signal?.aborted) return emptyPass2Result(true);
   if (!r.ok) throw new Error(`Ollama unified: ${r.error}`);
   const parsed = r.parsed;
@@ -567,8 +651,16 @@ const mergeNewCategoriesPass = async (newGroups, host, model, runContext = {}) =
   const prompt = buildMergePrompt(newGroups);
   const t0 = performance.now();
 
-  emitOllamaProgress(onProgress, "Merging similar categories with Ollama...");
-  const r = await ollamaGenerateJson(host, model, prompt, signal);
+  const r = await generateJsonWithProgress({
+    host,
+    model,
+    prompt,
+    signal,
+    onProgress,
+    stage: PROGRESS_STAGE.MERGE,
+    total: newGroups.length,
+    message: "Merging similar categories with Ollama...",
+  });
   if (r.aborted || signal?.aborted) return newGroups;
   if (!r.ok) {
     console.warn(`${LOG} Ollama merge-pass failed (${r.errorType}: ${r.error}), keeping original groups`);
@@ -659,9 +751,18 @@ export const runPass2OllamaFresh = async (allTabs, runContext = {}) => {
     const snippets = await readTabSnippets(deduped, "Ollama fresh", runContext);
     if (signal?.aborted) return emptyPass2Result(true);
 
-    emitOllamaProgress(onProgress);
     const prompt = buildFreshPrompt(deduped, snippets);
-    const r = await ollamaGenerateJson(host, model, prompt, signal);
+    const r = await generateJsonWithProgress({
+      host,
+      model,
+      prompt,
+      signal,
+      onProgress,
+      stage: PROGRESS_STAGE.CLASSIFY,
+      weights: buildDedupTabWeights(origToDeduped, deduped.length),
+      total: allTabs.length,
+      message: OLLAMA_CLASSIFY_MESSAGE,
+    });
     if (r.aborted || signal?.aborted) return emptyPass2Result(true);
     if (!r.ok) {
       console.error(`${LOG} Ollama fresh failed (${r.errorType}):`, r.error);

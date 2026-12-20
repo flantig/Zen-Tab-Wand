@@ -20,8 +20,8 @@
 // `_zaoXxxHook` expando. This prevents double-install if the entry script is
 // re-evaluated (e.g. across module reloads during development).
 
-import { CONFIG, LOG, BUILD_VERSION, closestFolderGroup, isZenColorName, isUnsetLabel } from "./config.mjs";
-import { COLLAPSED_ATTR, getTabUrl, getHostname } from "./tabs.mjs";
+import { CONFIG, FOLDER_GROUP_SELECTOR, LOG, BUILD_VERSION, closestFolderGroup, isZenColorName, isUnsetLabel } from "./config.mjs";
+import { ARIA_HIDDEN_ATTR, COLLAPSED_ATTR, getTabUrl, getHostname } from "./tabs.mjs";
 import {
   getGradientStyle,
   isMinimalStyle,
@@ -602,40 +602,42 @@ export const teardownUndoShortcut = () => {
 const applyTabGroupRestoreState = (group) => {
   try {
     if (isUndoInProgress()) return;
-    if (!group?.isConnected) return;
+    if (!group?.isConnected || isSplitViewContainer(group)) return;
     const label = group.getAttribute?.("label");
-    if (!label) return;
 
     // Restore collapsed state. Deferred so Zen's own group setup finishes
     // before we toggle. Use the property setter, not setAttribute, so
     // Firefox also updates aria-hidden on inner tabs (which the collapse
     // CSS rule relies on).
-    const collapsedSet = readCollapsedGroupsPref();
-    if (collapsedSet.has(label)) {
-      setTimeout(() => {
-        if (!group.isConnected) return;
-        let applied = false;
-        try { group.collapsed = true; applied = true; } catch {}
-        if (!applied) {
-          try { group.setAttribute("collapsed", ""); } catch {}
-          // Property setter wasn't available — manually mark aria-hidden on
-          // non-selected tabs so our CSS rule actually hides them.
-          for (const tab of group.querySelectorAll("tab")) {
-            if (!tab.hasAttribute("selected")) {
-              try { tab.setAttribute("aria-hidden", "true"); } catch {}
+    if (!isUnsetLabel(label)) {
+      const collapsedSet = readCollapsedGroupsPref();
+      if (collapsedSet.has(label)) {
+        setTimeout(() => {
+          if (!group.isConnected) return;
+          let applied = false;
+          try { group.collapsed = true; applied = true; } catch {}
+          if (!applied) {
+            try { group.setAttribute(COLLAPSED_ATTR, ""); } catch {}
+            // Property setter wasn't available - manually mark aria-hidden on
+            // non-selected tabs so our CSS rule actually hides them.
+            for (const tab of group.querySelectorAll("tab")) {
+              if (!tab.hasAttribute("selected")) {
+                try { tab.setAttribute(ARIA_HIDDEN_ATTR, "true"); } catch {}
+              }
             }
           }
-        }
-      }, 0);
+        }, 0);
+      }
     }
 
     const rules = readRulesPref() || [];
-    const rule = rules.find((r) => r.name === label);
-    if (rule) {
+    const rule = !isUnsetLabel(label) ? rules.find((r) => r.name === label) || null : null;
+    if (rule || isMinimalStyle()) {
       // Defer one tick so Zen's own color setup (which runs synchronously
       // during group construction) is done before we override.
       setTimeout(() => {
-        if (group.isConnected) applyGroupAppearance(group, rule);
+        if (!group.isConnected || isUndoInProgress()) return;
+        applyGroupAppearance(group, rule, { syncMinimalClass: true });
       }, 0);
     }
   } catch (e) {
@@ -651,9 +653,9 @@ export const setupTabGroupCreateHook = () => {
   gBrowser.tabContainer.addEventListener("TabGroupCreate", handler);
   gBrowser.tabContainer._zaoTabGroupCreateHook = handler;
 
-  // Already-existing tab-groups — session restore likely fired
+  // Already-existing tab-groups - session restore likely fired
   // TabGroupCreate BEFORE we installed the listener. Process them now.
-  const existing = document.querySelectorAll("tab-group");
+  const existing = document.querySelectorAll(FOLDER_GROUP_SELECTOR);
   if (existing.length > 0) {
     console.log(`${LOG} TabGroupCreate hook: applying restore state to ${existing.length} pre-existing tab-group(s)`);
     existing.forEach(applyTabGroupRestoreState);

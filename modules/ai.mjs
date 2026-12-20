@@ -11,10 +11,12 @@ import { CONFIG, LOG, PRESET_COLORS, closestFolderGroup, isZenColorName } from "
 import {
   readRulesPref,
   writeRulesPref,
+  isMinimalStyle,
   getAIExistingBehavior,
   getAINewGroupBehavior,
   getLocalAIBatchSize,
 } from "./rules.mjs";
+import { readCustomIconsPref } from "./custom-icons.mjs";
 import {
   DEFAULT_AI_EXISTING_BEHAVIOR,
   DEFAULT_AI_NEW_GROUP_BEHAVIOR,
@@ -26,10 +28,11 @@ import {
   getWorkspaceFolderGroups,
   expandIfCollapsed,
   collapseGroup,
-  applyGroupColor,
+  applyGroupAppearance,
   findSafeInsertAnchor,
 } from "./groups.mjs";
 import { showToast } from "./ui-toast.mjs";
+import { PROGRESS_PHASE, PROGRESS_STAGE, emitProgress } from "./progress-tracker.mjs";
 // Math/naming primitives live in dedupe.mjs — a standalone leaf both this file
 // and ollama.mjs depend on, avoiding a circular import. See docs/module-dedupe.md.
 import {
@@ -41,6 +44,8 @@ import {
   resolveNameCollisions,
   mergeSimilarClusters,
 } from "./dedupe.mjs";
+
+export { PROGRESS_PHASE, emitProgress };
 
 // ─── Engine loaders (lazy + cached for the lifetime of the window) ───────────
 //
@@ -145,24 +150,36 @@ const embed = async (input) => {
   }
 };
 
-export const PROGRESS_PHASE = {
-  METADATA: "metadata",
-  OLLAMA: "ollama",
-  MODEL_LOAD: "model-load",
-  EMBEDDING: "embedding",
-  NAMING: "naming",
+// Map completed hostname-representative counts to cumulative real tab counts
+// so chunked and fresh Local AI embedding progress reflects real tab weights.
+const buildHostnameProgressMapper = (reps, allTabs) => {
+  const countByHost = new Map();
+  for (const tab of allTabs) {
+    if (!tab?.hostname) continue;
+    countByHost.set(tab.hostname, (countByHost.get(tab.hostname) || 0) + 1);
+  }
+  const prefix = [0];
+  for (const rep of reps) {
+    const prev = prefix[prefix.length - 1];
+    prefix.push(prev + (countByHost.get(rep?.hostname) || 0));
+  }
+  return (completedReps) => {
+    const idx = Math.max(0, Math.min(reps.length, Math.floor(Number(completedReps) || 0)));
+    return idx >= reps.length ? allTabs.length : prefix[idx];
+  };
 };
 
-/**
- * Safely invoke an optional progress callback so listener errors never abort
- * tab classification or hide real pipeline failures.
- */
-export const emitProgress = (onProgress, payload) => {
-  try {
-    onProgress?.(payload);
-  } catch {
-    // Ignore progress callback failures so sorting continues cleanly.
-  }
+// Wrap an onProgress callback so EMBEDDING events carry additive real-tab
+// counts and stage metadata without altering raw embedBatch payloads.
+const wrapEmbeddingProgress = (onProgress, enrich) => {
+  if (!onProgress) return undefined;
+  return (ev) => {
+    if (ev?.phase === PROGRESS_PHASE.EMBEDDING) {
+      emitProgress(onProgress, { ...ev, ...enrich(ev) });
+      return;
+    }
+    emitProgress(onProgress, ev);
+  };
 };
 
 // Embed an array of {title, hostname} inputs in chunks. `opts.yieldBetween` inserts
@@ -375,7 +392,7 @@ const nameClusterWithTopic = async (members, opts = {}) => {
       emitProgress(onProgress, {
         phase: PROGRESS_PHASE.MODEL_LOAD,
         indeterminate: true,
-        message: "Loading local AI model...",
+        message: "Loading topic naming model...",
       });
     }
     const engine = await loadTopicEngine();
@@ -469,9 +486,22 @@ export const runPass2 = async (unmatched, rules, workspaceId, runContext = {}) =
       progressTotal = unmatchedInputCount + existingWork.totalInputs;
       console.log(`${LOG} AI: large workspace (${unmatched.length} > ${CONFIG.AI_LOCAL_CHUNK_THRESHOLD}) - chunking on, deduped to ${reps.length} unique hostname(s), batchSize=${batchSize}`);
 
+      const mapRepToTabs = buildHostnameProgressMapper(reps, unmatched);
+      const unmatchedProgress = wrapEmbeddingProgress(onProgress, (ev) => ({
+        stage: PROGRESS_STAGE.UNMATCHED,
+        tabsCompleted: mapRepToTabs(ev.completed),
+        tabsTotal: unmatched.length,
+      }));
       const repEmbeddings = await embedBatch(
         reps.map((t) => ({ title: t.title, hostname: t.hostname })),
-        { batchSize, yieldBetween: true, signal, onProgress, progressOffset: 0, progressTotal },
+        {
+          batchSize,
+          yieldBetween: true,
+          signal,
+          onProgress: unmatchedProgress,
+          progressOffset: 0,
+          progressTotal,
+        },
       );
       if (signal?.aborted) return { ...empty, aborted: true };
       const hostToEmb = new Map();
@@ -482,9 +512,20 @@ export const runPass2 = async (unmatched, rules, workspaceId, runContext = {}) =
     } else {
       unmatchedInputCount = unmatched.length;
       progressTotal = unmatchedInputCount + existingWork.totalInputs;
+      const unmatchedProgress = wrapEmbeddingProgress(onProgress, (ev) => ({
+        stage: PROGRESS_STAGE.UNMATCHED,
+        tabsCompleted: Math.min(unmatched.length, Math.max(0, Math.floor(Number(ev.completed) || 0))),
+        tabsTotal: unmatched.length,
+      }));
       const tabEmbeddings = await embedBatch(
         unmatched.map((t) => ({ title: t.title, hostname: t.hostname })),
-        { batchSize, signal, onProgress, progressOffset: 0, progressTotal },
+        {
+          batchSize,
+          signal,
+          onProgress: unmatchedProgress,
+          progressOffset: 0,
+          progressTotal,
+        },
       );
       if (signal?.aborted) return { ...empty, aborted: true };
       getEmbeddingForTab = (_tabInfo, idx) => tabEmbeddings[idx];
@@ -498,11 +539,16 @@ export const runPass2 = async (unmatched, rules, workspaceId, runContext = {}) =
 
   // 2. Collect per-tab embeddings for existing rule-matched groups (excludes the
   //    unmatched tabs themselves - see computeExistingGroupTabEmbeddings).
+  const existingProgress = wrapEmbeddingProgress(onProgress, () => ({
+    stage: PROGRESS_STAGE.EXISTING_GROUPS,
+    tabsCompleted: unmatched.length,
+    tabsTotal: unmatched.length,
+  }));
   const groupTabEmbeddings = await computeExistingGroupTabEmbeddings(workspaceId, rules, excludeSet, {
     batchSize: useChunking ? batchSize : undefined,
     yieldBetween: useChunking,
     signal,
-    onProgress,
+    onProgress: existingProgress,
     precollectedWork: existingWork,
     progressOffset: unmatchedInputCount,
     progressTotal,
@@ -853,11 +899,17 @@ export const runPass2Fresh = async (tabs, runContext = {}) => {
       if (snippets[i]) parts.push(snippets[i]);
       return parts.join(" ").trim() || t.hostname || t.title || "";
     });
+    const mapRepToTabs = buildHostnameProgressMapper(reps, tabs);
+    const freshProgress = wrapEmbeddingProgress(runContext?.onProgress, (ev) => ({
+      stage: PROGRESS_STAGE.UNMATCHED,
+      tabsCompleted: mapRepToTabs(ev.completed),
+      tabsTotal: tabs.length,
+    }));
     const repEmbeddings = await embedBatch(repInputs, {
       batchSize,
       yieldBetween: useChunking,
       signal: runContext?.signal,
-      onProgress: runContext?.onProgress,
+      onProgress: freshProgress,
     });
     if (runContext?.signal?.aborted) return { ...empty, aborted: true };
     hostToEmb = new Map();
@@ -1077,8 +1129,12 @@ export const applyPass2 = (pass2Result, workspaceId, rules) => {
 
   // Seed the in-use color set from existing rules so new AI groups don't
   // duplicate them. Updated as each new group is created within this batch.
+  const safeRules = Array.isArray(rules) ? rules : [];
+  const ruleByName = new Map(safeRules.map((r) => [r.name, r]));
+  const minimal = isMinimalStyle();
+  const customIcons = readCustomIconsPref();
   const usedColors = new Set(
-    (Array.isArray(rules) ? rules : [])
+    safeRules
       .map((r) => r.color)
       .filter((c) => typeof c === "string" && c.length > 0)
   );
@@ -1136,6 +1192,11 @@ export const applyPass2 = (pass2Result, workspaceId, rules) => {
           const existingColor = isZenColorName(existingGroup.color) ? existingGroup.color : null;
           newRuleAdditions.push({ name: cluster.name, hostnames, color: existingColor });
         }
+        applyGroupAppearance(existingGroup, ruleByName.get(cluster.name) || null, {
+          minimal,
+          customIcons,
+          syncMinimalClass: true,
+        });
       } catch (e) {
         console.error(`${LOG} AI: failed to merge cluster into existing group "${cluster.name}":`, e);
       }
@@ -1162,8 +1223,15 @@ export const applyPass2 = (pass2Result, workspaceId, rules) => {
       if (!newGroup) continue;
       newGroupsCreated++;
 
-      // Defensive: Zen's addTabGroup may ignore the color option on older APIs.
-      applyGroupColor(newGroup, color);
+      // Respect Look & Feel visual settings (minimal mode clears Zen's native
+      // color vars and adds .zao-minimal; otherwise apply any matching rule
+      // appearance or the picked color defensively).
+      applyGroupAppearance(newGroup, ruleByName.get(cluster.name) || null, {
+        minimal,
+        customIcons,
+        fallbackColor: color,
+        syncMinimalClass: true,
+      });
 
       if (isAutoAdd && hostnames.length > 0) {
         // Include the chosen color so syncAllGroupColors keeps it on future tidy-clicks.
@@ -1172,7 +1240,8 @@ export const applyPass2 = (pass2Result, workspaceId, rules) => {
         openZenEditModalForGroup(newGroup);
         // Persisting the renamed group as a rule requires the tab's "Add to Rule…" submenu.
       }
-      // "transient" - group exists in sidebar (with color) but rules aren't touched.
+      // "transient" / "fresh-categories" / "identify-only" - group exists in sidebar
+      // styled per Look & Feel without mutating saved rules.
     } catch (e) {
       console.error(`${LOG} AI: failed to create new group "${cluster.name}":`, e);
     }

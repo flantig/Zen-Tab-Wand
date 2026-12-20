@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.0.9 - 2026-12-19
+
+### Added
+- **Tab-sorted monotonic progress bar.** Unified Pass 1 and AI Pass 2 into a single monotonic determinate progress climb (`modules/progress-tracker.mjs`) with a smooth Pass 1 rapid fill, a determinate 0% to 8% metadata prep head, static main/tail bands, tab-count-only tooltips, and a brief 100% completion settle.
+- **Fill progress by tabs sorted toggle.** Added a Look & Feel checkbox (on by default) to switch between tab-sorted determinate fill and the classic continuous scrolling/spinning indeterminate animation during AI runs.
+- **Ollama NDJSON streaming progress.** Upgraded `ollamaGenerateJson` to stream NDJSON responses with `think: false` and an O(delta) JSON entry scanner (`modules/ollama-stream.mjs`), advancing progress live per completed tab across classify, fresh, merge, and title-learning passes with first-byte, idle, and hard-cap stream timeouts.
+
+### Fixed
+- **Local AI tab counts and Preview Modal lifecycle.** Prevented existing-group reference embeddings from inflating displayed tab counts, updated topic model load tooltips, cleared the wand indicator while the Preview Modal is open, and scoped each modal Re-assign action to its own progress tracker.
+- **Sidebar progress visibility and unsorted-tab ordering.** Kept the sidebar scrolled to the top with unsorted tabs ordered above Pass 1 groups while AI Pass 2 runs, cancelling scroll guards immediately on manual wheel input.
+- **Fresh Rebuild and transient AI group Look & Feel styling.** Applied minimal style (`.zao-minimal` with cleared native `--tab-group-*` colors) and rule appearance syncing consistently across Fresh Rebuild, Preview Only, Group Once, Zen Edit Prompt, and restored groups.
+
 ## 1.0.8 - 2026-12-19
 
 ### Added

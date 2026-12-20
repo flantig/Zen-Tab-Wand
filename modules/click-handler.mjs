@@ -4,7 +4,7 @@
 
 import { CONFIG, FOLDER_GROUP_SELECTOR, LOG, BUILD_VERSION, closestFolderGroup } from "./config.mjs";
 // (CONFIG is used inside the click pipeline for thresholds, pref names, and DOM ids.)
-import { loadRules, readRulesPref, readSkipDomainsPref, isMinimalStyle, isStrictRulesEnforced, isRuleOrderSortEnabled, getAIEngine, getOllamaHost, getOllamaModel, getAINewGroupBehavior, getAIExistingBehavior, getAITitleLearning } from "./rules.mjs";
+import { loadRules, readRulesPref, readSkipDomainsPref, isMinimalStyle, isStrictRulesEnforced, isRuleOrderSortEnabled, getProgressFillByTabs, getAIEngine, getOllamaHost, getOllamaModel, getAINewGroupBehavior, getAIExistingBehavior, getAITitleLearning } from "./rules.mjs";
 import { getEligibleTabs, isTabStillEligible } from "./tabs.mjs";
 import {
   applyRuleOrdering,
@@ -22,9 +22,14 @@ import { captureWorkspaceSnapshot, commitUndoSnapshotIfChanged } from "./undo.mj
 
 export { settleTabList };
 import { runPass1, applyPass1, matchesDomain } from "./pass1.mjs";
-import { runPass2, runPass2Fresh, applyPass2, PROGRESS_PHASE } from "./ai.mjs";
+import { runPass2, runPass2Fresh, applyPass2 } from "./ai.mjs";
+import { createProgressTracker } from "./progress-tracker.mjs";
 import { checkOllamaReady, reportOllamaError, normalizeOllamaHost, runPass2Ollama, runPass2OllamaFresh, classifyExistingGroupsBatch, proposeTitleTermPatches } from "./ollama.mjs";
-import { getWorkspaceWandButton, setWandProgressState } from "./browser-ui.mjs";
+import {
+  getWorkspaceWandButton,
+  scrollWorkspaceToTop,
+  setWandProgressState,
+} from "./browser-ui.mjs";
 import {
   DEFAULT_AI_EXISTING_BEHAVIOR,
   DEFAULT_AI_NEW_GROUP_BEHAVIOR,
@@ -112,95 +117,22 @@ const wiggleButton = (workspaceId) => {
   }
 };
 
-/**
- * Map a pipeline progress event to a `setWandProgressState` descriptor with a
- * phase-aware tooltip that reminds the user clicking again cancels the run.
- * Ollama inference and model loads remain indeterminate; metadata, embedding,
- * and naming switch to determinate ratios when valid counts are provided.
- */
-const formatProgressUpdate = (event, tabCount = 0) => {
-  const phase = event?.phase || "";
-  const completed = Number(event?.completed);
-  const total = Number(event?.total);
-  const hasRatio =
-    !event?.indeterminate &&
-    Number.isFinite(completed) &&
-    Number.isFinite(total) &&
-    total > 0;
-  const ratio = hasRatio ? Math.min(1, Math.max(0, completed / total)) : 0;
-  const pct = Math.round(ratio * 100);
-  const displayCount = hasRatio ? total : tabCount;
-  const tabLabel = `${displayCount} ${displayCount === 1 ? "tab" : "tabs"}`;
-
-  switch (phase) {
-    case PROGRESS_PHASE.METADATA:
-      return hasRatio
-        ? {
-            active: true,
-            indeterminate: false,
-            ratio,
-            tooltip: `Reading tab metadata (${completed}/${total}) - click to cancel`,
-          }
-        : {
-            active: true,
-            indeterminate: true,
-            tooltip: "Reading tab metadata... click to cancel",
-          };
-    case PROGRESS_PHASE.OLLAMA: {
-      const rawMsg = typeof event?.message === "string" ? event.message.trim() : "";
-      let tooltip = "Classifying tabs with Ollama... click to cancel";
-      if (rawMsg) {
-        if (/click to cancel/i.test(rawMsg)) {
-          tooltip = rawMsg;
-        } else {
-          tooltip = rawMsg.endsWith("...") ? `${rawMsg} click to cancel` : `${rawMsg} - click to cancel`;
-        }
-      }
-      return {
-        active: true,
-        indeterminate: true,
-        tooltip,
-      };
-    }
-    case PROGRESS_PHASE.MODEL_LOAD:
-      return {
-        active: true,
-        indeterminate: true,
-        tooltip: "Loading local AI model... click to cancel",
-      };
-    case PROGRESS_PHASE.NAMING:
-      return hasRatio
-        ? {
-            active: true,
-            indeterminate: false,
-            ratio,
-            tooltip: `Naming groups (${pct}%) - click to cancel`,
-          }
-        : {
-            active: true,
-            indeterminate: true,
-            tooltip: "Naming groups... click to cancel",
-          };
-    case PROGRESS_PHASE.EMBEDDING:
-      return hasRatio
-        ? {
-            active: true,
-            indeterminate: false,
-            ratio,
-            tooltip: `Classifying ${tabLabel} (${pct}%) - click to cancel`,
-          }
-        : {
-            active: true,
-            indeterminate: true,
-            tooltip: `Classifying ${tabLabel}... click to cancel`,
-          };
-    default:
-      return {
-        active: true,
-        indeterminate: true,
-        tooltip: "Organizing tabs... click to cancel",
-      };
-  }
+// Predict whether the current run configuration will pause at the Preview Modal
+// so tooltips use "Classifying" / "Classified" instead of "Sorting" / "Sorted".
+const willRunUsePreviewModal = ({
+  aiEngine,
+  isFreshMode,
+  isIdentifyOnly,
+  newGroupBehavior,
+  titleAuditGroups,
+}) => {
+  if (isIdentifyOnly) return true;
+  if (aiEngine !== "ollama" || isFreshMode || newGroupBehavior === "prompt") return false;
+  if (titleAuditGroups.length > 0) return true;
+  return (
+    getAIExistingBehavior() === DEFAULT_AI_EXISTING_BEHAVIOR ||
+    newGroupBehavior === DEFAULT_AI_NEW_GROUP_BEHAVIOR
+  );
 };
 
 // Map pending tabs into target rule buckets using Ollama batch classification.
@@ -264,6 +196,52 @@ const applyStickiness = (pass2) => {
 const defaultNow = () => globalThis.performance?.now?.() ?? Date.now();
 
 /**
+ * Push ungrouped tabs to the top of `workspaceId`, optionally apply rule-order
+ * sorting (with a preceding tab-index settle), and optionally sync rule styling
+ * while updating whether any DOM or style mutation occurred.
+ */
+const orderAndSyncWorkspace = (
+  workspaceId,
+  rules,
+  { isFreshLike, didMutateDom, settleStage, syncColors = true },
+) => {
+  let mutated = didMutateDom;
+
+  const movedUp = moveUngroupedToTop(workspaceId);
+  if (movedUp > 0) {
+    mutated = true;
+    console.log(`${LOG} moved ${movedUp} ungrouped tab(s) to the top of the list`);
+  }
+
+  if (!isFreshLike && isRuleOrderSortEnabled()) {
+    settleTabList(settleStage);
+    const ordered = applyRuleOrdering(workspaceId, rules);
+    if (ordered.groupsMoved > 0 || ordered.tabsMoved > 0) {
+      mutated = true;
+      console.log(
+        `${LOG} rule-order sort: moved ${ordered.groupsMoved} group(s), reordered ${ordered.tabsMoved} tab(s) across ${ordered.groupsSorted} group(s)`
+      );
+    }
+  }
+
+  if (syncColors) {
+    const preColorSnap = !mutated ? captureWorkspaceSnapshot(workspaceId) : null;
+    const colored = syncAllGroupColors(workspaceId, rules);
+    if (colored > 0) {
+      console.log(`${LOG} synced styling on ${colored} group(s) (minimal=${isMinimalStyle()})`);
+    }
+    if (preColorSnap && colored > 0) {
+      const postColorSnap = captureWorkspaceSnapshot(workspaceId);
+      if (postColorSnap && postColorSnap.signature !== preColorSnap.signature) {
+        mutated = true;
+      }
+    }
+  }
+
+  return mutated;
+};
+
+/**
  * Handle a wand button click with single-flight protection per window.
  * Ignores rapid double-clicks within DOUBLE_CLICK_GRACE_MS (400ms); later clicks
  * while a run is live abort it (or toast if still cancelling) and clear its
@@ -276,6 +254,9 @@ export const handleOrganizeClick = async (options = {}) => {
   const workspaceId = window.gZenWorkspaces?.activeWorkspace;
 
   if (activeRun) {
+    if (activeRun.completing) {
+      return;
+    }
     if (activeRun.cancelling) {
       console.debug(`${LOG} run in workspace ${activeRun.workspaceId} is still cancelling`);
       showToast("Still cancelling...");
@@ -305,12 +286,59 @@ export const handleOrganizeClick = async (options = {}) => {
 
   const controller = new AbortController();
   const { signal } = controller;
-  const currentRun = { workspaceId, controller, startedAt: clickTime, cancelling: false };
+  const currentRun = {
+    workspaceId,
+    controller,
+    startedAt: clickTime,
+    cancelling: false,
+    completing: false,
+  };
   activeRun = currentRun;
 
   let didMutateDom = false;
+  let didCompleteWork = false;
+  let shouldRunPass2 = false;
+  let pass2Succeeded = false;
+  let appliedViaModal = false;
+  let activeTracker = null;
   let settled = false;
+  let undoCommitted = false;
+  const fillByTabs = getProgressFillByTabs();
   const preSnapshot = captureWorkspaceSnapshot(workspaceId);
+
+  const emitWandProgress = (state) => {
+    if (signal.aborted || activeRun !== currentRun) return;
+    setWandProgressState(getWorkspaceElement(workspaceId), state);
+  };
+
+  // Scope each Preview Modal Re-assign action to its own fresh progress tracker
+  // over `pendingTabs` and clear the wand indicator again once the call settles.
+  const withReassignProgress = async (pendingTabs, fn) => {
+    const reassignFillByTabs = getProgressFillByTabs();
+    const reassignTracker = createProgressTracker({
+      totalTabs: pendingTabs.length,
+      pass1Sorted: 0,
+      isPreview: true,
+      determinate: reassignFillByTabs,
+      emit: emitWandProgress,
+    });
+    reassignTracker.start();
+    const reassignContext = {
+      workspaceId,
+      signal,
+      onProgress: (event) => {
+        if (signal.aborted || activeRun !== currentRun) return;
+        reassignTracker.update(event);
+      },
+    };
+    try {
+      return await fn(reassignContext);
+    } finally {
+      if (activeRun === currentRun) {
+        setWandProgressState(getWorkspaceElement(workspaceId), null);
+      }
+    }
+  };
 
   try {
     console.log(`${LOG} click START - v${BUILD_VERSION}`);
@@ -481,12 +509,65 @@ export const handleOrganizeClick = async (options = {}) => {
         (existingBehaviorForTitle === DEFAULT_AI_EXISTING_BEHAVIOR || newGroupBehavior === DEFAULT_AI_NEW_GROUP_BEHAVIOR);
       const titleAuditGroups = titleLearningWanted ? buildTitleAuditGroups(tabs, rules) : [];
 
-      // 7. Pass 2 (AI). Fresh-like modes run even when unmatched is empty — they
+      // 7. Pass 2 (AI). Fresh-like modes run even when unmatched is empty - they
       // see ALL tabs and may re-cluster rule-matched ones. Other modes only fire
       // when there's something Pass 1 couldn't place. Ollama title learning can
       // also run as a rule-audit pass over tabs already inside rule groups.
-      const shouldRunPass2 = aiEngine !== "off" &&
+      shouldRunPass2 = aiEngine !== "off" &&
         (isFreshLike ? tabs.length > 0 : unmatched.length > 0 || titleAuditGroups.length > 0);
+
+      // 6c. Order unsorted tabs to the top and keep the sidebar scrolled to the
+      // wand progress bar BEFORE Pass 2 starts so users see unsorted tabs at the
+      // top and progress in view while Pass 2 runs. Skipped for fresh-like modes
+      // so identify-only / fresh-categories never mutate DOM before Pass 2.
+      if (!isFreshLike) {
+        didMutateDom = orderAndSyncWorkspace(workspaceId, rules, {
+          isFreshLike: false,
+          didMutateDom,
+          settleStage: "pre-pass2 tab-index settle",
+          syncColors: !shouldRunPass2 || isRuleOrderSortEnabled(),
+        });
+        if (didMutateDom) settleTabList("pre-pass2 tab-index settle");
+        if (didMutateDom || shouldRunPass2) scrollWorkspaceToTop(workspaceId);
+      } else if (didMutateDom || shouldRunPass2) {
+        scrollWorkspaceToTop(workspaceId);
+      }
+      const isTitleAuditOnly = !isFreshLike && unmatched.length === 0 && titleAuditGroups.length > 0;
+      const pass1Sorted = (isFreshLike || isTitleAuditOnly) ? 0 : (tabs.length - unmatched.length);
+      const isPreviewRun = willRunUsePreviewModal({
+        aiEngine,
+        isFreshMode,
+        isIdentifyOnly,
+        newGroupBehavior,
+        titleAuditGroups,
+      });
+
+      if (shouldRunPass2) {
+        activeTracker = createProgressTracker({
+          totalTabs: tabs.length,
+          pass1Sorted,
+          isPreview: isPreviewRun,
+          determinate: fillByTabs,
+          emit: emitWandProgress,
+        });
+        if (fillByTabs && pass1Sorted > 0) {
+          await activeTracker.animatePass1Fill(signal);
+          if (signal.aborted) return;
+        } else {
+          activeTracker.start();
+        }
+      } else if (fillByTabs && didMutateDom && pass1Sorted > 0) {
+        activeTracker = createProgressTracker({
+          totalTabs: pass1Sorted,
+          pass1Sorted,
+          isPreview: false,
+          determinate: true,
+          emit: emitWandProgress,
+        });
+        await activeTracker.animatePass1Fill(signal);
+        if (signal.aborted) return;
+      }
+
       if (shouldRunPass2) {
         const inputCount = isFreshLike ? tabs.length : unmatched.length;
         const inputLabel = isFreshLike ? "ALL eligible tab(s)" : "unmatched tab(s)";
@@ -495,23 +576,14 @@ export const handleOrganizeClick = async (options = {}) => {
 
         const onProgress = (event) => {
           if (signal.aborted || activeRun !== currentRun) return;
-          setWandProgressState(
-            getWorkspaceElement(workspaceId),
-            formatProgressUpdate(event, inputCount),
-          );
+          activeTracker.update(event);
         };
         const runContext = { workspaceId, signal, onProgress };
 
-        setWandProgressState(
-          getWorkspaceElement(workspaceId),
-          formatProgressUpdate(
-            { phase: aiEngine === "ollama" ? PROGRESS_PHASE.OLLAMA : PROGRESS_PHASE.EMBEDDING },
-            inputCount,
-          ),
-        );
-
         try {
           let pass2;
+          let pass2Failed = false;
+          let pass2Declined = false;
           if (aiEngine === "ollama") {
             const host = getOllamaHost();
             const model = getOllamaModel();
@@ -522,7 +594,13 @@ export const handleOrganizeClick = async (options = {}) => {
             }
             if (!status.reachable || !status.modelAvailable) {
               reportOllamaError(host, model, status);
-              pass2 = { assignedToExisting: [], newGroups: [], skipped: isFreshMode ? tabs : unmatched };
+              pass2Failed = true;
+              pass2 = {
+                assignedToExisting: [],
+                newGroups: [],
+                skipped: isFreshMode ? tabs : unmatched,
+                failed: true,
+              };
             } else {
               console.debug(`${LOG} Ollama ready at ${normalizeOllamaHost(host)} (model: ${model})`);
               const t0 = performance.now();
@@ -537,6 +615,9 @@ export const handleOrganizeClick = async (options = {}) => {
               if (signal.aborted || pass2?.aborted) {
                 console.log(`${LOG} Pass 2 cancelled during Ollama classification`);
                 return;
+              }
+              if (pass2?.failed) {
+                pass2Failed = true;
               }
               console.log(`${LOG} Ollama Pass 2 took ${Math.round(performance.now() - t0)}ms`);
             }
@@ -556,7 +637,6 @@ export const handleOrganizeClick = async (options = {}) => {
             // produces an empty-plan pass2 result; the outer flow (color sync,
             // settle, etc.) still runs.
             const localInput = isFreshLike ? tabs : unmatched;
-            let cancelled = false;
             if (localInput.length > CONFIG.AI_LOCAL_CONFIRM_THRESHOLD) {
               const proceed = window.confirm(
                 `You have ${localInput.length} ${isFreshLike ? "" : "unmatched "}tabs.\n\n` +
@@ -566,10 +646,10 @@ export const handleOrganizeClick = async (options = {}) => {
               if (!proceed) {
                 console.log(`${LOG} Pass 2 cancelled by user (soft cap at ${CONFIG.AI_LOCAL_CONFIRM_THRESHOLD})`);
                 pass2 = { assignedToExisting: [], newGroups: [], skipped: localInput };
-                cancelled = true;
+                pass2Declined = true;
               }
             }
-            if (!cancelled) {
+            if (!pass2Declined) {
               if (isFreshLike) {
                 pass2 = await runPass2Fresh(tabs, runContext);
               } else {
@@ -580,12 +660,18 @@ export const handleOrganizeClick = async (options = {}) => {
                 console.log(`${LOG} Pass 2 cancelled during Local AI classification`);
                 return;
               }
+              if (pass2?.failed) {
+                pass2Failed = true;
+              }
             }
           }
-          if (titleAuditGroups.length > 0) {
+          const pass2Ok = Boolean(pass2) && !pass2Declined && !pass2Failed && !pass2.failed && !pass2.aborted && !signal.aborted;
+          let modalCancelled = false;
+
+          if (pass2Ok && titleAuditGroups.length > 0) {
             pass2.titleAuditGroups = titleAuditGroups;
           }
-          if (pass2.assignedToExisting.length > 0 || pass2.newGroups.length > 0 || titleAuditGroups.length > 0) {
+          if (pass2Ok && (pass2.assignedToExisting.length > 0 || pass2.newGroups.length > 0 || titleAuditGroups.length > 0)) {
             console.log(`${LOG} Pass 2 plan: ${pass2.assignedToExisting.length} to existing group(s), ${pass2.newGroups.length} new group(s), ${pass2.skipped.length} skipped`);
             if (pass2.assignedToExisting.length > 0) {
               console.table(pass2.assignedToExisting.map((a) => ({
@@ -672,54 +758,44 @@ export const handleOrganizeClick = async (options = {}) => {
             }
 
             if (showModal) {
-              console.debug(`${LOG} preview modal opening (${modalReason}) — user must confirm before applying`);
+              console.debug(`${LOG} preview modal opening (${modalReason}) - user must confirm before applying`);
+              setWandProgressState(getWorkspaceElement(workspaceId), null);
               planToApply = await showPreviewModal({
                 plan: pass2,
                 signal,
-                // "Re-assign to new" — open-ended clustering for pending tabs.
+                // "Re-assign to new" - open-ended clustering for pending tabs.
                 // Always uses a fresh classifier so the model isn't biased by
                 // existing-rule context (the user explicitly wants NEW). Routes
                 // to whichever engine the user picked.
-                onReassignToNew: async (pendingTabs) => {
+                onReassignToNew: (pendingTabs) => withReassignProgress(pendingTabs, async (reassignContext) => {
                   const r = aiEngine === "local"
-                    ? await runPass2Fresh(pendingTabs, runContext)
-                    : await runPass2OllamaFresh(pendingTabs, runContext);
+                    ? await runPass2Fresh(pendingTabs, reassignContext)
+                    : await runPass2OllamaFresh(pendingTabs, reassignContext);
                   return { newGroups: r.newGroups, skipped: r.skipped };
-                },
-                // "Re-assign to planned" — constrained-vocabulary classification.
+                }),
+                // "Re-assign to planned" - constrained-vocabulary classification.
                 // Treats each kept bucket (new group or existing-target) as a
                 // fake rule whose domains are its tabs' hostnames, then runs
                 // Phase-3-style classification into one of those names.
                 // Ollama-only: classifyExistingGroupsBatch always talks to the
                 // Ollama daemon, regardless of which engine produced the plan
-                // being previewed. Before TIDY_FUSION, Local could never reach
-                // this modal outside identify-only (which Local's settings UI
-                // doesn't even offer — see AI_NEW_GROUP_OPTIONS in prefs-ui.mjs),
-                // so this being unconditional was harmless dead code for Local.
-                // Now that Local's default "auto-add" can open this same modal
-                // for a genuine new-group preview, leaving it unconditional
-                // would silently try to reach Ollama for a Local-engine user —
-                // failing quietly (runWithSpinner swallows the rejection) if
-                // Ollama isn't installed/running, or using an engine the user
-                // never selected if it happens to be. Gate it like
-                // onAssignToExisting below: undefined disables the button.
-                onAssignToPlanned: aiEngine === "ollama" ? async (pendingTabs, keptBuckets) => {
-                  const fakeRules = keptBuckets.map((g) => ({
-                    name: g.name,
-                    domains: [...new Set(g.tabs.map((t) => t.hostname).filter((h) => h))],
-                  }));
-                  return classifyIntoRuleBuckets(pendingTabs, fakeRules, runContext);
-                } : undefined,
-                // "Re-assign to existing" — classifies pending tabs against the
+                // being previewed. Gate it like onAssignToExisting below:
+                // undefined disables the button.
+                onAssignToPlanned: aiEngine === "ollama" ? (pendingTabs, keptBuckets) =>
+                  withReassignProgress(pendingTabs, (reassignContext) => {
+                    const fakeRules = keptBuckets.map((g) => ({
+                      name: g.name,
+                      domains: [...new Set(g.tabs.map((t) => t.hostname).filter((h) => h))],
+                    }));
+                    return classifyIntoRuleBuckets(pendingTabs, fakeRules, reassignContext);
+                  }) : undefined,
+                // "Re-assign to existing" - classifies pending tabs against the
                 // user's full rules table, regardless of what's currently kept
-                // in the modal. Lets the user route a tab into any rule-named
-                // group (e.g., "Dev") that the AI didn't propose this run.
-                // Ollama-only for the same reason as onAssignToPlanned above —
-                // classifyExistingGroupsBatch is an Ollama call regardless of
-                // aiEngine. The callback is only provided when rules exist AND
-                // the engine is Ollama — modal disables the button when undefined.
+                // in the modal. Ollama-only; undefined disables the button.
                 onAssignToExisting: aiEngine === "ollama" && rules.length > 0
-                  ? (pendingTabs) => classifyIntoRuleBuckets(pendingTabs, rules, runContext)
+                  ? (pendingTabs) => withReassignProgress(pendingTabs, (reassignContext) =>
+                      classifyIntoRuleBuckets(pendingTabs, rules, reassignContext),
+                    )
                   : undefined,
               });
               if (signal.aborted) {
@@ -727,6 +803,7 @@ export const handleOrganizeClick = async (options = {}) => {
                 return;
               }
               if (planToApply === null) {
+                modalCancelled = true;
                 console.log(`${LOG} ${modalReason}: user cancelled — no changes applied`);
               }
             }
@@ -737,6 +814,9 @@ export const handleOrganizeClick = async (options = {}) => {
                 planToApply = filterPlanForLiveTabs(planToApply, workspaceId);
               }
               const ai = applyPass2(planToApply, workspaceId, rules);
+              if (showModal) {
+                appliedViaModal = true;
+              }
               if (ai.movedToExisting > 0 || ai.newGroupsCreated > 0) {
                 didMutateDom = true;
               }
@@ -775,8 +855,12 @@ export const handleOrganizeClick = async (options = {}) => {
                 }
               }
             }
-          } else if (pass2.skipped.length > 0) {
+          } else if (pass2Ok && pass2.skipped.length > 0) {
             console.log(`${LOG} Pass 2: nothing to group (skipped ${pass2.skipped.length} ${inputLabel})`);
+          }
+
+          if (pass2Ok && !modalCancelled && !signal.aborted) {
+            pass2Succeeded = true;
           }
         } catch (e) {
           if (signal.aborted) return;
@@ -786,35 +870,16 @@ export const handleOrganizeClick = async (options = {}) => {
 
       if (signal.aborted) return;
 
-      // 8. Push any remaining ungrouped tabs to the top of the list.
-      const movedUp = moveUngroupedToTop(workspaceId);
-      if (movedUp > 0) {
-        didMutateDom = true;
-        console.log(`${LOG} moved ${movedUp} ungrouped tab(s) to the top of the list`);
-      }
-
-      // 8b. Order rule-matched group folders by rule row order and tabs inside
-      // each rule group by pill order (skipped in fresh-like modes, which ignore rules).
-      if (!isFreshLike && isRuleOrderSortEnabled()) {
-        settleTabList("pre-order tab-index settle");
-        const ordered = applyRuleOrdering(workspaceId, rules);
-        if (ordered.groupsMoved > 0 || ordered.tabsMoved > 0) {
-          didMutateDom = true;
-          console.log(
-            `${LOG} rule-order sort: moved ${ordered.groupsMoved} group(s), reordered ${ordered.tabsMoved} tab(s) across ${ordered.groupsSorted} group(s)`
-          );
-        }
-      }
-
-      // 9. Sync per-rule styling on every rule-matched group (covers groups Pass 1 didn't touch).
-      const preColorSnap = !didMutateDom ? captureWorkspaceSnapshot(workspaceId) : null;
-      const colored = syncAllGroupColors(workspaceId, rules);
-      if (colored > 0) console.log(`${LOG} synced styling on ${colored} group(s) (minimal=${isMinimalStyle()})`);
-      if (preColorSnap && colored > 0) {
-        const postColorSnap = captureWorkspaceSnapshot(workspaceId);
-        if (postColorSnap && postColorSnap.signature !== preColorSnap.signature) {
-          didMutateDom = true;
-        }
+      // 8, 8b, 9. Final ungrouped-to-top, rule-order sort, and styling sync
+      // when Pass 2 ran or in fresh-like modes (non-fresh Pass-1-only runs
+      // already finished orderAndSyncWorkspace in step 6c above).
+      if (isFreshLike || shouldRunPass2) {
+        didMutateDom = orderAndSyncWorkspace(workspaceId, rules, {
+          isFreshLike,
+          didMutateDom,
+          settleStage: "pre-order tab-index settle",
+          syncColors: true,
+        });
       }
 
       // DIAGNOSTIC: detect folder tab-group nesting (ignoring Zen's split-view-group
@@ -836,8 +901,27 @@ export const handleOrganizeClick = async (options = {}) => {
 
       settleTabList();
       settled = true;
+      if (didMutateDom) {
+        scrollWorkspaceToTop(workspaceId);
+      }
     } finally {
       console.groupEnd();
+    }
+
+    if (didMutateDom && !settled) {
+      settleTabList();
+      settled = true;
+    }
+    if (didMutateDom && preSnapshot && !undoCommitted) {
+      commitUndoSnapshotIfChanged(workspaceId, preSnapshot);
+      undoCommitted = true;
+    }
+
+    didCompleteWork = (didMutateDom && !shouldRunPass2) || pass2Succeeded;
+    if (fillByTabs && didCompleteWork && activeTracker && !signal.aborted && activeRun === currentRun) {
+      currentRun.completing = true;
+      activeTracker.complete({ applied: appliedViaModal });
+      await activeTracker.dwellCompletion(signal);
     }
 
     console.log(`${LOG} click END`);
@@ -845,9 +929,11 @@ export const handleOrganizeClick = async (options = {}) => {
     try {
       if (didMutateDom && !settled) {
         settleTabList(signal.aborted ? "abort tab-list settle" : "early-return tab-list settle");
+        settled = true;
       }
-      if (didMutateDom && preSnapshot) {
+      if (didMutateDom && preSnapshot && !undoCommitted) {
         commitUndoSnapshotIfChanged(workspaceId, preSnapshot);
+        undoCommitted = true;
       }
     } finally {
       if (activeRun === currentRun) {

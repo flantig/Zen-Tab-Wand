@@ -1,6 +1,7 @@
 // Zen Tab Wand - browser-context UI: tidy button, progress states, workspace hooks.
 
 import { ARIA_LABEL_ATTR, CONFIG, LOG, isValidHex, isValidProgressStyle } from "./config.mjs";
+import { getWorkspaceElement } from "./groups.mjs";
 import { getProgressColor, getProgressStyle } from "./rules.mjs";
 import { domCache } from "./tabs.mjs";
 import { handleOrganizeClick } from "./click-handler.mjs";
@@ -52,6 +53,196 @@ const SEPARATOR_SELECTOR = ".pinned-tabs-container-separator";
 // Stores active progress state keyed by workspace element so separator
 // re-injection only re-applies state within its owning workspace.
 const activeProgressByWorkspace = new WeakMap();
+
+const USER_SCROLL_EVENTS = ["wheel", "pointerdown", "touchstart"];
+const USER_SCROLL_LISTENER_OPTS = Object.freeze({ capture: true, passive: true });
+const SCROLL_GUARD_TIMEOUT_MS = 1000;
+const activeScrollGuardByBox = new WeakMap();
+
+const cancelAnimFrame = (id) => {
+  if (!id) return;
+  const win = globalThis.window;
+  if (win?.cancelAnimationFrame) {
+    win.cancelAnimationFrame(id);
+  } else {
+    globalThis.cancelAnimationFrame?.(id);
+  }
+};
+
+const requestAnimFrame = (cb) => {
+  const win = globalThis.window;
+  if (win?.requestAnimationFrame) {
+    return win.requestAnimationFrame(cb);
+  }
+  return globalThis.requestAnimationFrame ? globalThis.requestAnimationFrame(cb) : 0;
+};
+
+const computeTargetScrollTop = (workspaceEl, scroller) => {
+  const clientHeight = Number(scroller.clientHeight);
+  if (!Number.isFinite(clientHeight) || clientHeight <= 0) return 0;
+
+  const sep = workspaceEl.querySelector?.(SEPARATOR_SELECTOR);
+  const scrollerRect = scroller.getBoundingClientRect?.();
+  const sepRect = sep?.getBoundingClientRect?.();
+  if (
+    !scrollerRect ||
+    !sepRect ||
+    !Number.isFinite(scrollerRect.top) ||
+    !Number.isFinite(sepRect.top) ||
+    !Number.isFinite(sepRect.bottom) ||
+    sepRect.bottom <= sepRect.top
+  ) {
+    return 0;
+  }
+
+  const curScrollTop = Number(scroller.scrollTop) || 0;
+  const sepContentTop = sepRect.top - scrollerRect.top + curScrollTop;
+  const sepContentBottom = sepRect.bottom - scrollerRect.top + curScrollTop;
+  if (sepContentBottom <= clientHeight) return 0;
+
+  const rawTarget = Math.max(0, Math.floor(sepContentTop));
+  const scrollHeight = Number(scroller.scrollHeight);
+  if (Number.isFinite(scrollHeight) && scrollHeight > 0) {
+    return Math.min(rawTarget, Math.max(0, scrollHeight - clientHeight));
+  }
+  return rawTarget;
+};
+
+/**
+ * Scroll `workspaceId`'s sidebar scrollbox back to the top (or the minimal
+ * offset keeping `.pinned-tabs-container-separator` visible) and neutralize
+ * Zen's async tab-move scroll jumps (`_backgroundTabScrollPromise`,
+ * `promiseDocumentFlushed`, and `_ensureElementIsVisibleAnimationFrame`).
+ * Cancels immediately if the user scrolls manually, a newer call supersedes it,
+ * or the bounded safety timeout elapses.
+ */
+export function scrollWorkspaceToTop(workspaceId, opts = {}) {
+  const workspaceEl = getWorkspaceElement(workspaceId);
+  const arrowScrollbox = workspaceEl?.scrollbox;
+  const scroller = arrowScrollbox?.scrollbox;
+  if (!scroller) return;
+
+  activeScrollGuardByBox.get(arrowScrollbox)?.();
+
+  // Capture on the ancestor workspace element so manual wheel scrolling cancels
+  // before Zen 1.27b's capture-phase wheel handler on arrowScrollbox calls
+  // stopImmediatePropagation().
+  const eventTarget = workspaceEl?.addEventListener ? workspaceEl : arrowScrollbox;
+  const targetTop = computeTargetScrollTop(workspaceEl, scroller);
+  let userCancelled = false;
+  let cleanedUp = false;
+  let pendingRafId = 0;
+  let fallbackTimer = null;
+
+  const snapTop = () => {
+    if (arrowScrollbox._ensureElementIsVisibleAnimationFrame) {
+      cancelAnimFrame(arrowScrollbox._ensureElementIsVisibleAnimationFrame);
+      arrowScrollbox._ensureElementIsVisibleAnimationFrame = 0;
+    }
+    if (scroller.scrollTo) {
+      try {
+        scroller.scrollTo({ top: targetTop, behavior: "instant" });
+        return;
+      } catch {}
+    }
+    scroller.scrollTop = targetTop;
+  };
+
+  const cleanup = () => {
+    if (cleanedUp) return;
+    cleanedUp = true;
+    if (activeScrollGuardByBox.get(arrowScrollbox) === cleanup) {
+      activeScrollGuardByBox.delete(arrowScrollbox);
+    }
+    if (fallbackTimer !== null) {
+      clearTimeout(fallbackTimer);
+      fallbackTimer = null;
+    }
+    if (pendingRafId) {
+      cancelAnimFrame(pendingRafId);
+      pendingRafId = 0;
+    }
+    for (const evt of USER_SCROLL_EVENTS) {
+      eventTarget.removeEventListener?.(evt, onUserScroll, USER_SCROLL_LISTENER_OPTS);
+    }
+  };
+
+  const onUserScroll = () => {
+    userCancelled = true;
+    cleanup();
+  };
+
+  activeScrollGuardByBox.set(arrowScrollbox, cleanup);
+  for (const evt of USER_SCROLL_EVENTS) {
+    eventTarget.addEventListener?.(evt, onUserScroll, USER_SCROLL_LISTENER_OPTS);
+  }
+
+  snapTop();
+
+  const win = globalThis.window;
+  const browser = win?.gBrowser || globalThis.gBrowser;
+  const pending = [];
+
+  const bgPromise = browser?.tabContainer?._backgroundTabScrollPromise;
+  if (bgPromise?.then) {
+    pending.push(
+      Promise.resolve(bgPromise).then(
+        () => {
+          if (!userCancelled && !cleanedUp) snapTop();
+        },
+        () => {},
+      ),
+    );
+  }
+
+  if (win?.promiseDocumentFlushed) {
+    try {
+      const flushPromise = win.promiseDocumentFlushed(() => {});
+      if (flushPromise?.then) {
+        pending.push(
+          Promise.resolve(flushPromise).then(
+            () => {
+              if (!userCancelled && !cleanedUp) snapTop();
+            },
+            () => {},
+          ),
+        );
+      }
+    } catch {}
+  }
+
+  const hasRaf = Boolean(win?.requestAnimationFrame || globalThis.requestAnimationFrame);
+
+  if (pending.length === 0 && !hasRaf) {
+    cleanup();
+    return;
+  }
+
+  const guardTimeoutMs =
+    Number(opts?.guardTimeoutMs) > 0 ? Number(opts.guardTimeoutMs) : SCROLL_GUARD_TIMEOUT_MS;
+  fallbackTimer = setTimeout(cleanup, guardTimeoutMs);
+  fallbackTimer?.unref?.();
+
+  Promise.all(pending).then(() => {
+    if (userCancelled || cleanedUp) return;
+    snapTop();
+    if (!hasRaf) {
+      cleanup();
+      return;
+    }
+    try {
+      pendingRafId = requestAnimFrame(() => {
+        pendingRafId = 0;
+        if (userCancelled || cleanedUp) return;
+        snapTop();
+        cleanup();
+      });
+      if (!pendingRafId) cleanup();
+    } catch {
+      cleanup();
+    }
+  });
+}
 
 const buttonXul = () => `
   <toolbarbutton
