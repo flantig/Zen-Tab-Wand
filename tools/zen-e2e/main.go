@@ -15,13 +15,15 @@ import (
 const (
 	scenarioWandFade        = "wand-fade"
 	scenarioProgressStyles  = "progress-styles"
+	scenarioSettingsV11     = "settings-v11"
+	scenarioPreviewModal    = "preview-modal"
 	recorderScriptTimeoutMs = 20000
 	marionetteDialTimeout   = 30 * time.Second
 )
 
 func isSupportedScenario(name string) bool {
 	switch name {
-	case scenarioWandFade, scenarioProgressStyles:
+	case scenarioWandFade, scenarioProgressStyles, scenarioSettingsV11, scenarioPreviewModal:
 		return true
 	default:
 		return false
@@ -75,7 +77,7 @@ func resolveOutDir(explicit, repoRoot string) (string, error) {
 func parseCLI(args []string) (cliConfig, error) {
 	var cfg cliConfig
 	fs := flag.NewFlagSet("zen-e2e", flag.ContinueOnError)
-	fs.StringVar(&cfg.scenario, "scenario", scenarioWandFade, "scenario to run (wand-fade, progress-styles)")
+	fs.StringVar(&cfg.scenario, "scenario", scenarioWandFade, "scenario to run (wand-fade, progress-styles, settings-v11, preview-modal)")
 	fs.StringVar(&cfg.outDir, "out", "", "output directory for video, keyframes, and frames (default: <repo>/tools/zen-e2e/out)")
 	fs.StringVar(&cfg.zenBinary, "zen", "", "path to Zen Browser binary (default: $ZEN_BIN, PATH, or ~/.local/share/zen/zen)")
 	fs.StringVar(&cfg.repoRoot, "repo", "", "path to Zen Tab Wand repo root (auto-detected if empty)")
@@ -103,7 +105,7 @@ func run(args []string) int {
 		return 2
 	}
 	if !isSupportedScenario(cfg.scenario) {
-		fmt.Fprintf(os.Stderr, "error: unknown scenario %q (supported: %s, %s)\n", cfg.scenario, scenarioWandFade, scenarioProgressStyles)
+		fmt.Fprintf(os.Stderr, "error: unknown scenario %q (supported: %s, %s, %s, %s)\n", cfg.scenario, scenarioWandFade, scenarioProgressStyles, scenarioSettingsV11, scenarioPreviewModal)
 		return 2
 	}
 
@@ -204,6 +206,10 @@ func run(args []string) int {
 		report, err = runWandFade(ctx, client, profile, outAbs)
 	case scenarioProgressStyles:
 		report, err = runProgressStyles(ctx, client, profile, outAbs)
+	case scenarioSettingsV11:
+		report, err = runSettingsV11(ctx, client, profile, outAbs, cfg.dark)
+	case scenarioPreviewModal:
+		report, err = runPreviewModal(ctx, client, profile, outAbs, cfg.dark)
 	}
 	if report != nil {
 		printReport(report, profile)
