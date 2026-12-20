@@ -1130,6 +1130,7 @@ describe("Fresh Rebuild and transient AI Look & Feel styling", () => {
         ...ollamaTransientPrefs(savedRules),
         [CONFIG.AI_NEW_GROUP_BEHAVIOR_PREF]: "fresh-categories",
         [CONFIG.MINIMAL_STYLE_PREF]: false,
+        [CONFIG.GRADIENT_STYLE_PREF]: "left-right",
         [CONFIG.CUSTOM_ICONS_PREF]: JSON.stringify([
           { id: "custom:star", name: "Star", dataUrl: customDataUrl },
         ]),

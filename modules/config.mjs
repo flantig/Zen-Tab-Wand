@@ -170,7 +170,7 @@ export const GRADIENT_STYLES = {
   "radial": (a, b, ...rest) => `radial-gradient(circle at center, ${[a, b, ...rest].filter(Boolean).join(", ")})`,
 };
 export const GRADIENT_STYLE_KEYS = Object.keys(GRADIENT_STYLES);
-export const DEFAULT_GRADIENT_STYLE = "left-right";
+export const DEFAULT_GRADIENT_STYLE = "none";
 
 /**
  * Extract non-empty color stops (`color`, `color2`, `color3`) from a rule in

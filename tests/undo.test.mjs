@@ -454,6 +454,7 @@ describe("transactional layout-only undo", () => {
     const { env, prefs } = setupUndoEnv(t, {
       [CONFIG.AI_ENGINE_PREF]: "off",
       [CONFIG.SORT_BY_RULE_ORDER_PREF]: false,
+      [CONFIG.GRADIENT_STYLE_PREF]: "left-right",
       [CONFIG.CUSTOM_ICONS_PREF]: JSON.stringify([
         { id: "custom:star", name: "Star", dataUrl },
       ]),

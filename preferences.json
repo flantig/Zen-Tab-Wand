@@ -50,10 +50,11 @@
   },
   {
     "type": "dropdown",
-    "label": "Gradient style — choose how two-color group gradients are drawn",
+    "label": "Gradient style - choose how multi-stop group gradients are drawn",
     "property": "extensions.zen-auto-organize.gradient-style",
-    "defaultValue": "left-right",
+    "defaultValue": "none",
     "options": [
+      { "label": "None (solid colors)", "value": "none" },
       { "label": "Left to right", "value": "left-right" },
       { "label": "Right to left", "value": "right-left" },
       { "label": "Top to bottom", "value": "top-bottom" },

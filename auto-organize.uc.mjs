@@ -5,7 +5,14 @@
 
 import { CONFIG, LOG, BUILD_VERSION } from "./modules/config.mjs";
 import { domCache } from "./modules/tabs.mjs";
-import { readRulesPref, getAIEngine, getOllamaHost, getOllamaModel, isOllamaWarmupEnabled } from "./modules/rules.mjs";
+import {
+  readRulesPref,
+  migrateGradientStylePref,
+  getAIEngine,
+  getOllamaHost,
+  getOllamaModel,
+  isOllamaWarmupEnabled,
+} from "./modules/rules.mjs";
 import { syncAllGroupColors } from "./modules/groups.mjs";
 import { warmupOllama } from "./modules/ollama.mjs";
 import {
@@ -53,6 +60,10 @@ const tryInitializeBrowser = () => {
       setupCollapsedStatePersistence();
       setupMinimalStylePrefObserver();
       setupUndoShortcut();
+
+      // Run one-time migration before painting restored groups so existing
+      // multi-stop rule users keep "left-right" instead of switching to "none".
+      migrateGradientStylePref();
 
       // Apply colors to groups that were restored before our hook installed
       // (the TabGroupCreate event already fired by the time the listener registered).
