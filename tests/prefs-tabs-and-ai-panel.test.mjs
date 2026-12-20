@@ -566,14 +566,16 @@ describe("installSettingsTabs", () => {
       assert.equal(sep.nextElementSibling.classList.contains(PREF_HIDDEN_CLASS), true);
     }
 
-    // Existing rows and widgets are reparented (identity preserved, not cloned).
-    assert.equal(tabPanel(dialog, "appearance").children.includes(minimalRow), true);
-    assert.equal(tabPanel(dialog, "appearance").children.includes(customIconsEditor), true);
-    assert.equal(tabPanel(dialog, "rules").children.includes(strictRow), true);
-    assert.equal(tabPanel(dialog, "rules").children.includes(matchModeRow), true);
-    assert.equal(tabPanel(dialog, "ai").children.includes(aiPanel), true);
-    assert.equal(tabPanel(dialog, "data").children.includes(skipEditor), true);
-    assert.equal(tabPanel(dialog, "data").children.includes(backupSection), true);
+    // Existing rows and widgets are reparented inside grouped card stacks (identity preserved, not cloned).
+    assert.equal(tabPanel(dialog, "appearance").contains(minimalRow), true);
+    assert.equal(tabPanel(dialog, "appearance").contains(customIconsEditor), true);
+    assert.equal(tabPanel(dialog, "rules").contains(strictRow), true);
+    assert.equal(tabPanel(dialog, "rules").contains(matchModeRow), true);
+    assert.equal(tabPanel(dialog, "ai").contains(aiPanel), true);
+    assert.equal(tabPanel(dialog, "data").contains(skipEditor), true);
+    assert.equal(tabPanel(dialog, "data").contains(backupSection), true);
+    assert.ok(dialog.querySelector(".zao-rules-divider"));
+    assert.equal(tabPanel(dialog, "appearance").querySelectorAll(".zao-ghead").length, 2);
 
     // Initial active tab is appearance.
     assert.equal(btns[0].getAttribute("aria-selected"), "true");

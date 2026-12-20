@@ -20,6 +20,7 @@ import {
   getOllamaModel,
   isOllamaWarmupEnabled,
 } from "./rules.mjs";
+import { splitRowLabel } from "./prefs-tabs.mjs";
 import {
   AI_INTENT_PRESETS,
   AI_TITLE_LEARNING_MODES,
@@ -369,8 +370,8 @@ export const maybeShowEngineWarning = (engine) => {
   else if (engine === "local") maybeShowLocalWarning();
 };
 
-const makeSegGroup = (label, options, onSelect) => {
-  const group = h("div", { class: "zao-seg" });
+const makeSegGroup = (label, options, onSelect, { compact = false } = {}) => {
+  const group = h("div", { class: compact ? "zao-seg is-compact" : "zao-seg" });
   group.setAttribute("role", "group");
   group.setAttribute(ARIA_LABEL_ATTR, label);
   const buttons = new Map();
@@ -396,12 +397,16 @@ const setSegState = (buttons, activeValue, { disabled = false, hiddenValues = nu
 };
 
 const makeFieldBlock = (headingText, controlNode, captionClass = "zao-ai-caption") => {
-  const block = h("div", { class: "zao-ai-block" });
+  const block = h("div", { class: "zao-glist zao-ai-block" });
+  const item = h("div", { class: "zao-gi is-stack" });
+  const head = h("div", { class: "zao-ai-engine-head" });
   const heading = h("div", { class: "zao-ai-heading", text: headingText });
   const caption = h("p", { class: captionClass });
-  block.appendChild(heading);
-  block.appendChild(controlNode);
-  block.appendChild(caption);
+  head.appendChild(heading);
+  head.appendChild(controlNode);
+  item.appendChild(head);
+  item.appendChild(caption);
+  block.appendChild(item);
   return { block, caption };
 };
 
@@ -468,7 +473,7 @@ export const buildAIPanel = (dialog, { findPrefRow } = {}) => {
   panel.appendChild(activeWrap);
 
   // 3a. 2x2 Intent radio cards.
-  const intentHeading = h("div", { class: "zao-ai-heading", text: "How should AI help?" });
+  const intentHeading = h("p", { class: "zao-ghead zao-ai-heading", text: "How should AI help?" });
   const intentGrid = h("div", { class: "zao-intent-grid" });
   intentGrid.setAttribute("role", "radiogroup");
   intentGrid.setAttribute(ARIA_LABEL_ATTR, "How should AI help?");
@@ -480,10 +485,15 @@ export const buildAIPanel = (dialog, { findPrefRow } = {}) => {
     btn.dataset.intent = card.id;
     btn.setAttribute("role", "radio");
     btn.setAttribute("aria-checked", "false");
+    const radioDot = h("span", { class: "zao-radio-dot" });
+    radioDot.setAttribute("aria-hidden", "true");
+    const copyWrap = h("span", { class: "zao-intent-copy" });
     const titleEl = h("span", { class: "zao-intent-title", text: card.title });
     const descEl = h("span", { class: "zao-intent-desc" });
-    btn.appendChild(titleEl);
-    btn.appendChild(descEl);
+    copyWrap.appendChild(titleEl);
+    copyWrap.appendChild(descEl);
+    btn.appendChild(radioDot);
+    btn.appendChild(copyWrap);
     btn.addEventListener("click", () => {
       const engine = getAIEngine();
       const patch = applyAIIntentPreset(card.id, { engine, lastRebuildPreview });
@@ -528,29 +538,44 @@ export const buildAIPanel = (dialog, { findPrefRow } = {}) => {
   const previewRow = makeInlineSubRow("Preview before rearranging tabs", previewSwitchBtn);
   subPanel.appendChild(previewRow.row);
 
-  const scopeSeg = makeSegGroup("What AI organizes", SCOPE_OPTIONS, (scope) => {
-    const engine = getAIEngine();
-    const nextMode =
-      scope === "rebuild"
-        ? lastRebuildPreview
-          ? "identify-only"
-          : "fresh-categories"
-        : getEffectiveNewGroupBehavior(engine, lastUnmatchedAction);
-    writePrefsBatch([[CONFIG.AI_NEW_GROUP_BEHAVIOR_PREF, nextMode]], syncPanel);
-  });
+  const scopeSeg = makeSegGroup(
+    "What AI organizes",
+    SCOPE_OPTIONS,
+    (scope) => {
+      const engine = getAIEngine();
+      const nextMode =
+        scope === "rebuild"
+          ? lastRebuildPreview
+            ? "identify-only"
+            : "fresh-categories"
+          : getEffectiveNewGroupBehavior(engine, lastUnmatchedAction);
+      writePrefsBatch([[CONFIG.AI_NEW_GROUP_BEHAVIOR_PREF, nextMode]], syncPanel);
+    },
+    { compact: true },
+  );
   const scopeRow = makeInlineSubRow("What AI organizes", scopeSeg.group);
   subPanel.appendChild(scopeRow.row);
 
-  const existingSeg = makeSegGroup("Existing matches", EXISTING_OPTIONS, (val) => {
-    writePrefsBatch([[CONFIG.AI_EXISTING_BEHAVIOR_PREF, val]], syncPanel);
-  });
+  const existingSeg = makeSegGroup(
+    "Existing matches",
+    EXISTING_OPTIONS,
+    (val) => {
+      writePrefsBatch([[CONFIG.AI_EXISTING_BEHAVIOR_PREF, val]], syncPanel);
+    },
+    { compact: true },
+  );
   const existingRow = makeInlineSubRow("Existing matches", existingSeg.group);
   subPanel.appendChild(existingRow.row);
 
-  const newGroupSeg = makeSegGroup("New groups", NEW_GROUP_OPTIONS, (val) => {
-    lastUnmatchedAction = val;
-    writePrefsBatch([[CONFIG.AI_NEW_GROUP_BEHAVIOR_PREF, val]], syncPanel);
-  });
+  const newGroupSeg = makeSegGroup(
+    "New groups",
+    NEW_GROUP_OPTIONS,
+    (val) => {
+      lastUnmatchedAction = val;
+      writePrefsBatch([[CONFIG.AI_NEW_GROUP_BEHAVIOR_PREF, val]], syncPanel);
+    },
+    { compact: true },
+  );
   const newGroupRow = makeInlineSubRow("New groups", newGroupSeg.group);
   subPanel.appendChild(newGroupRow.row);
 
@@ -561,6 +586,7 @@ export const buildAIPanel = (dialog, { findPrefRow } = {}) => {
     (val) => {
       writePrefsBatch([[CONFIG.AI_TITLE_LEARNING_PREF, val]], syncPanel);
     },
+    { compact: true },
   );
   const titleLearningBlock = makeFieldBlock(
     "Learn keyword rules from tabs",
@@ -584,17 +610,23 @@ export const buildAIPanel = (dialog, { findPrefRow } = {}) => {
   // 5. Collapsible <details> drawer reparenting the 4 native connection/perf rows.
   const drawer = h("details", { class: "zao-ai-drawer" });
   const drawerSummary = h("summary", { class: "zao-ai-drawer-summary" });
+  const drawerText = h("span", { class: "zao-ai-drawer-text" });
   const drawerTitle = h("span", { class: "zao-ai-drawer-title" });
   const drawerMeta = h("span", { class: "zao-ai-drawer-meta" });
-  drawerSummary.appendChild(drawerTitle);
-  drawerSummary.appendChild(drawerMeta);
-  const drawerBody = h("div", { class: "zao-ai-drawer-body" });
+  drawerText.appendChild(drawerTitle);
+  drawerText.appendChild(drawerMeta);
+  const drawerChev = h("span", { class: "zao-ai-drawer-chev", text: "\u25be" });
+  drawerChev.setAttribute("aria-hidden", "true");
+  drawerSummary.appendChild(drawerText);
+  drawerSummary.appendChild(drawerChev);
+  const drawerBody = h("div", { class: "zao-ai-drawer-body zao-glist" });
   drawer.appendChild(drawerSummary);
   drawer.appendChild(drawerBody);
 
   const ollamaRows = DRAWER_OLLAMA_PREFS.map((prefName) => lookupRow(prefName)).filter(Boolean);
   const localRows = DRAWER_LOCAL_PREFS.map((prefName) => lookupRow(prefName)).filter(Boolean);
   for (const row of [...ollamaRows, ...localRows]) {
+    splitRowLabel(row);
     drawerBody.appendChild(row);
   }
   panel.appendChild(drawer);
@@ -665,6 +697,7 @@ export const buildAIPanel = (dialog, { findPrefRow } = {}) => {
       (preset === AI_INTENT_PRESETS.CUSTOM && isRebuild);
     const showCustom = preset === AI_INTENT_PRESETS.CUSTOM;
     subPanel.hidden = !showPreviewSwitch && !showCustom;
+    subPanel.classList.toggle("is-auto-tidy-card", showPreviewSwitch && !showCustom);
 
     previewRow.row.hidden = !showPreviewSwitch;
     const previewOn = effectiveNewGroup === "identify-only";

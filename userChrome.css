@@ -2509,33 +2509,148 @@ dialog.zao-preview-dialog {
   }
 }
 
-/* === v1.1.0 T3.1: Tactile Switches & Segmented Tabs === */
+/* === v1.1.0 T3.1: Dialog Shell, Tactile Switches, Segmented Tabs & Grouped Cards === */
 
-.zao-checkbox-right .zao-sw-input,
-.zao-checkbox-right .zao-sw-btn {
-  grid-column: 2 !important;
-  grid-row: 1 !important;
-  justify-self: start !important;
-  margin-inline-start: 0 !important;
-  transform: none !important;
+dialog.sineItemPreferenceDialog.zao-our-dialog {
+  width: min(728px, 94vw) !important;
+  min-width: 0 !important;
+  max-width: 728px !important;
+  padding: 0 !important;
+  border-radius: 12px !important;
+  border: 1px solid var(--zao-modal-edge) !important;
+  background: var(--zao-modal-bg) !important;
+  color: var(--zao-ink) !important;
+  box-shadow: var(--zao-modal-shadow) !important;
+  overflow-y: auto !important;
+  overflow-x: hidden !important;
+  font-size: 13.5px;
+  line-height: 1.4;
 }
 
+.zao-our-dialog .sineItemPreferenceDialogTopBar {
+  padding: 13px 16px;
+  margin: 0;
+  gap: 10px;
+  border-bottom: 1px solid var(--zao-hair);
+}
+
+.zao-our-dialog .sineItemPreferenceDialogTopBar > h3 {
+  margin: 0;
+  font-size: 15.5px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+}
+
+:is(#sineInstalledGroup .zao-our-dialog, .zao-our-dialog) .sineItemPreferenceDialogTopBar > button {
+  height: 27px;
+  min-height: 27px;
+  min-width: 0;
+  margin: 0;
+  padding: 0 11px;
+  border-radius: 6px !important;
+  border: 1px solid var(--zao-line-in);
+  background: var(--zao-surface-tile);
+  color: var(--zao-ink);
+  font-size: 12px;
+  font-weight: 600;
+  transition: var(--zao-t-surface);
+}
+
+:is(#sineInstalledGroup .zao-our-dialog, .zao-our-dialog) .sineItemPreferenceDialogTopBar > button:enabled:hover {
+  background: var(--zao-surface-tile-hover);
+  border-color: var(--zao-primary);
+}
+
+.zao-our-dialog .zao-support-heart {
+  color: var(--zao-heart);
+}
+
+.zao-our-dialog .sineItemPreferenceDialogContent {
+  width: 100% !important;
+  max-width: 100% !important;
+  box-sizing: border-box !important;
+  padding: 14px 16px 18px !important;
+  display: flex !important;
+  flex-direction: column !important;
+  gap: 12px !important;
+}
+
+.zao-our-dialog .sineItemPreferenceDialogContent > * {
+  padding: 0;
+  box-sizing: border-box;
+}
+
+.zao-our-dialog .sineItemPreferenceDialogContent hbox.sineItemPreferenceCheckbox,
+.zao-our-dialog hbox label {
+  margin: 0 !important;
+}
+
+.zao-our-dialog .zao-rules-section-bar {
+  display: flex !important;
+  flex-direction: row !important;
+  align-items: baseline !important;
+  justify-content: space-between !important;
+  gap: 10px !important;
+  flex-wrap: wrap !important;
+  margin: 0 !important;
+  padding: 0 !important;
+}
+
+.zao-our-dialog .zao-rules-section-bar hr {
+  display: none !important;
+}
+
+.zao-our-dialog .zao-rules-section-bar .separator-label {
+  font-size: 13px !important;
+  font-weight: 700 !important;
+  color: var(--zao-ink) !important;
+  margin: 0 !important;
+  padding: 0 !important;
+}
+
+.zao-section-meta {
+  font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  font-size: 11.5px;
+  color: var(--zao-muted);
+}
+
+.zao-rules-divider {
+  border: 0;
+  border-top: 1px solid var(--zao-hair);
+  margin: 2px 0;
+  width: 100%;
+}
+
+/* Tactile switches: beat #sineInstalledGroup button, groupbox button,
+   common-shared.css :enabled:hover/:disabled, and .zao-checkbox-right input. */
 /* dupe:allow tactile switch track (40px wide), unrelated to emoji/icon tiles */
+:is(#sineInstalledGroup .zao-our-dialog, .zao-our-dialog) :is(.zao-checkbox-right input[type="checkbox"].zao-sw-input, .zao-sw-btn),
 .zao-sw-input,
 .zao-sw-btn {
   appearance: none !important;
   position: relative;
   display: inline-block;
   box-sizing: border-box;
-  width: 40px;
-  height: 22px;
-  padding: 0;
-  border: 0;
-  border-radius: 999px;
-  background: var(--zao-sw-off);
+  width: 40px !important;
+  min-width: 40px !important;
+  max-width: 40px !important;
+  height: 22px !important;
+  min-height: 22px !important;
+  max-height: 22px !important;
+  padding: 0 !important;
+  margin: 0 !important;
+  border: 0 !important;
+  border-radius: 999px !important;
+  background: var(--zao-sw-off) !important;
+  transform: none !important;
   cursor: pointer;
   flex: 0 0 auto;
-  transition: background-color 150ms ease;
+  transition: background-color var(--zao-t-fast);
+}
+
+:is(#sineInstalledGroup .zao-our-dialog, .zao-our-dialog) :is(.zao-sw-input:enabled:hover, .zao-sw-btn:enabled:hover) {
+  background: var(--zao-sw-off) !important;
 }
 
 .zao-sw-input::after,
@@ -2546,15 +2661,22 @@ dialog.zao-preview-dialog {
   left: 3px;
   width: 16px;
   height: 16px;
-  border-radius: 50%;
-  background: var(--zao-surface-row);
-  box-shadow: var(--zao-seg-shadow);
-  transition: transform 150ms ease;
+  border-radius: 999px;
+  background: var(--zao-progress-sheen-color, white) !important;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.24);
+  transition: transform 160ms cubic-bezier(0.2, 0.9, 0.2, 1);
 }
 
+:is(#sineInstalledGroup .zao-our-dialog, .zao-our-dialog) :is(
+  .zao-checkbox-right input[type="checkbox"].zao-sw-input:checked,
+  .zao-sw-input:checked,
+  .zao-sw-btn[aria-checked="true"],
+  .zao-sw-btn[aria-checked="true"]:enabled:hover,
+  .zao-sw-btn[aria-checked="true"]:enabled:hover:active
+),
 .zao-sw-input:checked,
 .zao-sw-btn[aria-checked="true"] {
-  background: var(--zao-primary);
+  background: var(--zao-primary) !important;
 }
 
 .zao-sw-input:checked::after,
@@ -2562,6 +2684,7 @@ dialog.zao-preview-dialog {
   transform: translateX(18px);
 }
 
+:is(#sineInstalledGroup .zao-our-dialog, .zao-our-dialog) :is(.zao-sw-input:disabled, .zao-sw-btn:disabled),
 .zao-sw-input:disabled,
 .zao-sw-btn:disabled {
   opacity: 0.45;
@@ -2580,62 +2703,114 @@ dialog.zao-preview-dialog {
   pointer-events: none !important;
 }
 
+/* Pill-in-track segmented tabs and controls (999px) */
 .zao-tab-bar {
-  display: flex;
+  display: inline-flex;
   align-items: center;
+  align-self: flex-start;
+  width: fit-content !important;
+  max-width: 100%;
   gap: 2px;
-  margin: 12px 0 8px;
+  margin: 0;
   padding: 3px;
-  border-radius: 9px;
-  background: var(--zao-seg-track);
-  border: 1px solid var(--zao-hair);
+  border: 0;
+  border-radius: 999px;
+  background: var(--zao-seg-track-in);
+  overflow-x: auto;
+  scrollbar-width: none;
 }
 
+/* Shared flex-between layout across settings cards, AI headers, sub-rows, and drawer summary. */
+.zao-backup-card .zao-backup-section,
+.zao-ai-engine-head,
+.zao-inline-sub-row,
+.zao-ai-drawer-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.zao-backup-card .zao-backup-section,
+.zao-ai-engine-head,
+.zao-inline-sub-row {
+  flex-wrap: wrap;
+}
+
+:is(#sineInstalledGroup .zao-our-dialog, .zao-our-dialog) :is(.zao-tab-btn, .zao-seg-btn),
 .zao-tab-btn,
 .zao-seg-btn {
   appearance: none !important;
+  flex: 0 0 auto;
+  min-width: 0;
+  margin: 0;
   border: 0;
-  border-radius: 7px;
+  border-radius: 999px !important;
   background: transparent;
   color: var(--zao-seg-ink);
   font: inherit;
-  font-size: 12px;
-  font-weight: 500;
+  font-weight: 600;
+  line-height: 1;
   white-space: nowrap;
   cursor: pointer;
-  transition: background-color 140ms ease, color 140ms ease, box-shadow 140ms ease;
+  transition: background-color var(--zao-t-fast), color var(--zao-t-fast), box-shadow var(--zao-t-fast);
 }
 
+/* dupe:allow legacy button blocks in sections 4-6 stay untouched on this PR */
+.zao-tab-btn,
+.zao-seg-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+:is(#sineInstalledGroup .zao-our-dialog, .zao-our-dialog) .zao-tab-btn,
 .zao-tab-btn {
-  flex: 1 1 0;
-  min-width: 0;
-  padding: 6px 12px;
+  height: 30px;
+  min-height: 30px;
+  padding: 0 12px;
+  font-size: 12.5px;
 }
 
+:is(#sineInstalledGroup .zao-our-dialog, .zao-our-dialog) .zao-tab-btn:enabled:hover:not([aria-selected="true"]),
+:is(#sineInstalledGroup .zao-our-dialog, .zao-our-dialog) .zao-seg-btn:enabled:hover:not([aria-pressed="true"]),
 .zao-tab-btn:hover:not([aria-selected="true"]),
 .zao-seg-btn:hover:not([aria-pressed="true"]):not(:disabled) {
-  background: var(--zao-seg-hover);
-  color: var(--zao-ink);
+  background: var(--zao-seg-hover) !important;
+  color: var(--zao-ink) !important;
 }
 
+:is(#sineInstalledGroup .zao-our-dialog, .zao-our-dialog) :is(
+  .zao-tab-btn[aria-selected="true"],
+  .zao-tab-btn[aria-selected="true"]:enabled:hover,
+  .zao-tab-btn[aria-selected="true"]:enabled:hover:active,
+  .zao-seg-btn[aria-pressed="true"],
+  .zao-seg-btn[aria-pressed="true"]:enabled:hover,
+  .zao-seg-btn[aria-pressed="true"]:enabled:hover:active
+),
 .zao-tab-btn[aria-selected="true"],
 .zao-seg-btn[aria-pressed="true"] {
-  background: var(--zao-seg-on);
-  color: var(--zao-seg-on-ink);
+  background: var(--zao-seg-on) !important;
+  color: var(--zao-seg-on-ink) !important;
   box-shadow: var(--zao-seg-shadow);
-  font-weight: 600;
 }
 
 .zao-sw-input:focus-visible,
 .zao-sw-btn:focus-visible,
 .zao-tab-btn:focus-visible {
-  outline: 2px solid var(--zao-primary, AccentColor);
+  outline: 2px solid var(--zao-focus, AccentColor);
   outline-offset: 2px;
 }
 
+.zao-tab-panels {
+  width: 100%;
+}
+
 .zao-tab-panel {
-  display: block;
-  padding-top: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding-top: 0;
 }
 
 .zao-tab-panel[hidden] {
@@ -2644,6 +2819,150 @@ dialog.zao-preview-dialog {
 
 .zao-hidden-native-prefs {
   display: none !important;
+}
+
+/* Grouped .zao-glist and .zao-gi setting cards */
+.zao-group-section {
+  display: flex;
+  flex-direction: column;
+}
+
+.zao-ghead {
+  margin: 2px 0 6px 2px;
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--zao-muted);
+}
+
+.zao-glist {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  border-radius: 12px;
+}
+
+.zao-glist > :is(
+  .zao-control-row,
+  .zao-checkbox-right,
+  .zao-action-pref,
+  .zao-gi,
+  .sineItemPreference,
+  .zao-custom-icons-editor
+) {
+  display: flex !important;
+  flex-direction: row !important;
+  align-items: center !important;
+  justify-content: space-between !important;
+  gap: 14px !important;
+  width: 100% !important;
+  box-sizing: border-box !important;
+  min-height: 48px;
+  padding: 10px 13px !important;
+  margin: 0 !important;
+  background: var(--zao-surface-row);
+  color: var(--zao-ink);
+  border-radius: 4px;
+}
+
+.zao-glist > :first-child {
+  border-top-left-radius: 12px;
+  border-top-right-radius: 12px;
+}
+
+.zao-glist > :last-child {
+  border-bottom-left-radius: 12px;
+  border-bottom-right-radius: 12px;
+}
+
+.zao-glist > :only-child {
+  border-radius: 12px;
+}
+
+.zao-glist > .zao-gi.is-stack {
+  flex-direction: column !important;
+  align-items: stretch !important;
+  gap: 7px !important;
+}
+
+/* Preserve Sine applyCheckbox DOM order (<checkbox> at children[0]) via flex order. */
+.zao-glist > :is(.zao-checkbox-right, .zao-control-row) > .sineItemPreferenceLabel {
+  flex: 1 1 0;
+  min-width: 0;
+  order: 1;
+  text-align: left;
+  margin: 0 !important;
+  padding: 0 !important;
+}
+
+.zao-glist > :is(.zao-checkbox-right, .zao-control-row) > :not(.sineItemPreferenceLabel) {
+  order: 2;
+  flex: 0 0 auto;
+}
+
+.zao-gi-t {
+  flex: 1 1 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  text-align: left;
+}
+
+.zao-row-title {
+  display: block;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--zao-ink);
+  line-height: 1.3;
+}
+
+.zao-row-desc {
+  display: block;
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--zao-muted);
+  line-height: 1.38;
+  margin-top: 2px;
+}
+
+.zao-custom-icons-editor > .zao-action-pref {
+  display: flex !important;
+  align-items: center !important;
+  justify-content: space-between !important;
+  gap: 14px !important;
+  width: 100% !important;
+  padding: 0 !important;
+  margin: 0 !important;
+}
+
+.zao-custom-icons-editor .zao-action-pref-text {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.zao-skip-card .zao-skip-editor {
+  border: 0 !important;
+  padding: 0 !important;
+  margin: 0 !important;
+  background: transparent;
+}
+
+.zao-backup-card .zao-backup-section {
+  gap: 14px;
+  width: 100%;
+}
+
+.zao-backup-card .zao-backup-actions-row {
+  padding: 0 !important;
+  flex: 0 0 auto;
+}
+
+.zao-backup-card .zao-backup-summary {
+  padding: 0;
+  margin-top: 2px;
+  font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  font-size: 11.5px;
+  color: var(--zao-muted);
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -2662,22 +2981,21 @@ dialog.zao-preview-dialog {
   display: flex;
   flex-direction: column;
   gap: 12px;
-  padding: 4px 0 2px;
+  padding: 0;
 }
 
-.zao-ai-block,
 .zao-ai-active {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 10px;
 }
 
 .zao-ai-panel [hidden] {
   display: none !important;
 }
 
-.zao-ai-heading {
-  font-size: 12px;
+.zao-ai-engine-head .zao-ai-heading {
+  font-size: 13px;
   font-weight: 600;
   color: var(--zao-ink);
 }
@@ -2688,7 +3006,7 @@ dialog.zao-preview-dialog {
 .zao-wand-text,
 .zao-wand-note {
   margin: 0;
-  font-size: 11.5px;
+  font-size: 12px;
   line-height: 1.4;
   color: var(--zao-muted);
 }
@@ -2699,36 +3017,50 @@ dialog.zao-preview-dialog {
 }
 
 .zao-ai-off-panel {
-  padding: 10px 12px;
-  border-radius: 8px;
+  padding: 11px 13px;
+  border-radius: 10px;
   border: 1px solid var(--zao-hair);
-  background: var(--zao-surface-inset);
+  background: var(--zao-surface-row);
   color: var(--zao-muted);
-  font-size: 12px;
-  line-height: 1.45;
+  font-size: 12.5px;
+  line-height: 1.42;
 }
 
 .zao-seg {
   display: inline-flex;
-  flex-wrap: wrap;
   align-items: center;
   gap: 2px;
   padding: 3px;
-  border-radius: 8px;
+  border: 0;
+  border-radius: 999px;
   background: var(--zao-seg-track-in);
-  border: 1px solid var(--zao-hair);
   width: fit-content;
   max-width: 100%;
+  overflow-x: auto;
+  scrollbar-width: none;
 }
 
+:is(#sineInstalledGroup .zao-our-dialog, .zao-our-dialog) .zao-seg-btn,
 .zao-seg-btn {
-  border-radius: 6px;
-  padding: 5px 10px;
+  height: 27px;
+  min-height: 27px;
+  padding: 0 11px;
+  font-size: 12px;
 }
 
+:is(#sineInstalledGroup .zao-our-dialog, .zao-our-dialog) .zao-seg.is-compact .zao-seg-btn,
+.zao-seg.is-compact .zao-seg-btn {
+  height: 25px;
+  min-height: 25px;
+  padding: 0 10px;
+  font-size: 11.5px;
+}
+
+:is(#sineInstalledGroup .zao-our-dialog, .zao-our-dialog) .zao-seg-btn:disabled,
 .zao-seg-btn:disabled {
-  opacity: 0.45;
+  opacity: 0.48;
   cursor: not-allowed;
+  background: transparent !important;
 }
 
 .zao-intent-grid {
@@ -2737,166 +3069,258 @@ dialog.zao-preview-dialog {
   gap: 8px;
 }
 
+:is(#sineInstalledGroup .zao-our-dialog, .zao-our-dialog) .zao-intent-card,
 .zao-intent-card {
   appearance: none !important;
   display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 3px;
-  padding: 10px 12px;
-  border-radius: 8px;
+  flex-direction: row;
+  align-items: flex-start !important;
+  justify-content: flex-start !important;
+  gap: 10px;
+  min-width: 0;
+  min-height: 0;
+  margin: 0;
+  padding: 11px 12px;
+  border-radius: 10px !important;
   border: 1px solid var(--zao-hair);
   background: var(--zao-surface-row);
   color: var(--zao-ink);
   text-align: left;
   font: inherit;
+  font-weight: 500 !important;
   cursor: pointer;
-  transition: background-color 140ms ease, border-color 140ms ease;
+  transition: var(--zao-t-surface);
 }
 
+:is(#sineInstalledGroup .zao-our-dialog, .zao-our-dialog) .zao-intent-card:enabled:hover:not(.is-selected),
 .zao-intent-card:hover:not(.is-selected) {
-  background: var(--zao-surface-row-hover);
-  border-color: var(--zao-line-in);
+  background: var(--zao-surface-row-hover) !important;
+  border-color: var(--zao-line-in) !important;
 }
 
+:is(#sineInstalledGroup .zao-our-dialog, .zao-our-dialog) .zao-intent-card.is-selected,
+:is(#sineInstalledGroup .zao-our-dialog, .zao-our-dialog) .zao-intent-card.is-selected:enabled:hover,
+:is(#sineInstalledGroup .zao-our-dialog, .zao-our-dialog) .zao-intent-card.is-selected:enabled:hover:active,
 .zao-intent-card.is-selected {
-  background: var(--zao-sel-bg);
-  border-color: var(--zao-sel-border);
+  background: var(--zao-sel-bg) !important;
+  border-color: var(--zao-sel-border) !important;
+}
+
+.zao-radio-dot {
+  width: 16px;
+  height: 16px;
+  margin-top: 2px;
+  border-radius: 999px;
+  border: 1.5px solid var(--zao-line-in);
+  background: transparent;
+  flex: none;
+  display: grid;
+  place-items: center;
+  transition: var(--zao-t-surface);
+}
+
+.zao-radio-dot::after {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--zao-primary);
+  transform: scale(0);
+  transition: transform var(--zao-t-fast);
+}
+
+.zao-intent-card.is-selected .zao-radio-dot {
+  border-color: var(--zao-primary);
+}
+
+.zao-intent-card.is-selected .zao-radio-dot::after {
+  transform: scale(1);
+}
+
+.zao-intent-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
 }
 
 .zao-intent-title {
-  font-size: 12.5px;
+  font-size: 13px;
   font-weight: 600;
+  line-height: 1.25;
   color: var(--zao-ink);
 }
 
 .zao-inline-sub {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  padding: 10px 12px;
+  padding: 4px 13px;
   border-radius: 8px;
   border: 1px solid var(--zao-hair);
   background: var(--zao-surface-inset);
 }
 
+.zao-inline-sub.is-auto-tidy-card {
+  border: 0;
+  border-radius: 12px;
+  background: var(--zao-surface-row);
+  padding: 10px 13px;
+}
+
+.zao-inline-sub.is-auto-tidy-card .zao-inline-sub-row {
+  padding: 0;
+}
+
 .zao-inline-sub-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  flex-wrap: wrap;
+  padding: 9px 0;
 }
 
 .zao-inline-sub-row + .zao-inline-sub-row:not([hidden]) {
-  padding-top: 8px;
-  border-top: 1px solid var(--zao-hair);
+  border-top: 1px dashed var(--zao-rule);
 }
 
 .zao-inline-sub-info {
   display: flex;
   flex-direction: column;
   gap: 2px;
-  flex: 1 1 200px;
+  flex: 1 1 180px;
   min-width: 0;
 }
 
 .zao-inline-sub-label {
-  font-size: 12px;
+  font-size: 12.5px;
   font-weight: 600;
   color: var(--zao-ink);
 }
 
-.zao-inline-sub-row.is-disabled,
+.zao-inline-sub-row.is-disabled .zao-seg,
+.zao-inline-sub-row.is-disabled .zao-inline-sub-label,
 .zao-ai-block.is-disabled .zao-seg {
-  opacity: 0.6;
+  opacity: 0.52;
 }
 
 .zao-wand-summary {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  padding: 10px 12px;
+  gap: 3px;
+  padding: 10px 13px;
   border-radius: 8px;
   border: 1px solid var(--zao-summary-edge);
   background: var(--zao-summary-bg);
 }
 
 .zao-wand-heading {
-  font-size: 11px;
-  font-weight: 600;
-  color: var(--zao-subtle);
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--zao-muted);
 }
 
 .zao-wand-text {
   color: var(--zao-ink);
-  font-size: 12px;
+  font-size: 12.5px;
+  line-height: 1.45;
 }
 
 .zao-ai-drawer {
-  border-radius: 8px;
-  border: 1px solid var(--zao-hair);
-  background: var(--zao-surface-inset);
+  display: flex;
+  flex-direction: column;
+  border: 0;
+  background: transparent;
 }
 
 .zao-ai-drawer-summary {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 8px 12px;
+  padding: 10px 13px;
   cursor: pointer;
   list-style: none;
-  font-size: 12px;
+  border-radius: 12px;
+  background: var(--zao-surface-row);
   color: var(--zao-ink);
-  border-radius: 8px;
+  transition: background-color var(--zao-t-fast), border-radius var(--zao-t-fast);
 }
 
 .zao-ai-drawer-summary::-webkit-details-marker {
   display: none;
 }
 
-.zao-ai-drawer-summary::before {
-  content: "\25b8";
-  font-size: 10px;
-  color: var(--zao-muted);
-  transition: transform 140ms ease;
+.zao-ai-drawer-summary:hover {
+  background: var(--zao-surface-row-hover);
 }
 
-.zao-ai-drawer[open] .zao-ai-drawer-summary::before {
-  transform: rotate(90deg);
+.zao-ai-drawer[open] > .zao-ai-drawer-summary {
+  border-radius: 12px 12px 4px 4px;
 }
 
-.zao-ai-drawer-title {
+.zao-ai-drawer-text {
+  font-size: 12.5px;
   font-weight: 600;
-  margin-inline-end: auto;
+  color: var(--zao-ink);
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  flex-wrap: wrap;
 }
 
 .zao-ai-drawer-meta {
+  font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
   font-size: 11.5px;
+  font-weight: 500;
   color: var(--zao-muted);
   font-variant-numeric: tabular-nums;
 }
 
-.zao-ai-drawer-body {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding: 6px 12px 10px;
-  border-top: 1px solid var(--zao-hair);
+.zao-ai-drawer-chev {
+  color: var(--zao-muted);
+  font-size: 12px;
+  line-height: 1;
+  transition: transform 160ms cubic-bezier(0.2, 0.9, 0.2, 1);
+}
+
+.zao-ai-drawer[open] > .zao-ai-drawer-summary .zao-ai-drawer-chev {
+  transform: rotate(180deg);
+}
+
+.zao-ai-drawer-body.zao-glist {
+  margin-top: 2px;
+  padding: 0;
+  border-top: 0;
+}
+
+.zao-ai-drawer-body.zao-glist > :first-child {
+  border-top-left-radius: 4px;
+  border-top-right-radius: 4px;
+}
+
+.zao-our-dialog .zao-ai-drawer-body input[type="text"] {
+  height: 30px;
+  width: 210px;
+  max-width: 100%;
+  padding: 0 9px;
+  border-radius: 6px;
+  border: 1px solid var(--zao-line-in);
+  background: var(--zao-surface-float);
+  color: var(--zao-ink);
+  font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  font-size: 12px;
+}
+
+.zao-our-dialog .zao-ai-drawer-body input[type="text"]:hover {
+  border-color: var(--zao-primary);
 }
 
 .zao-seg-btn:focus-visible,
 .zao-intent-card:focus-visible,
 .zao-ai-drawer-summary:focus-visible {
-  outline: 2px solid var(--zao-primary, AccentColor);
+  outline: 2px solid var(--zao-focus, AccentColor);
   outline-offset: 2px;
 }
 
 @media (prefers-reduced-motion: reduce) {
   .zao-seg-btn,
   .zao-intent-card,
-  .zao-ai-drawer-summary::before {
+  .zao-radio-dot,
+  .zao-radio-dot::after,
+  .zao-ai-drawer-summary,
+  .zao-ai-drawer-chev {
     transition: none;
   }
 }

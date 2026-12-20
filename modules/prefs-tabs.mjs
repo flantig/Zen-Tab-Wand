@@ -198,10 +198,101 @@ const wireTabKeyboard = (tabBar, buttons, activateTab) => {
 };
 
 /**
+ * Split a Sine preference row's `"Title - description"` (hyphen or long-dash)
+ * or `"Title (description)"` label text into `.zao-row-title` and `.zao-row-desc`
+ * spans inside the existing label element so Sine's native bindings stay intact.
+ * Idempotent: returns early if `.zao-row-title` is already mounted.
+ */
+export const splitRowLabel = (row) => {
+  if (!row) return;
+  const label =
+    row.querySelector?.(".sineItemPreferenceLabel") ||
+    row.querySelector?.(".zao-action-pref-title");
+  if (!label || label.querySelector?.(".zao-row-title")) return;
+
+  const raw = (label.textContent || label.getAttribute?.("value") || "").trim();
+  if (!raw) return;
+
+  let title = raw;
+  let desc = "";
+  const dashMatch = raw.match(/^(.+?)\s+(?:\u2014|\u2013|-)\s+(.+)$/);
+  if (dashMatch) {
+    title = dashMatch[1].trim();
+    desc = dashMatch[2].trim();
+  } else {
+    const parenMatch = raw.match(/^([^(]+?)\s+\(([^)]+)\)$/);
+    if (parenMatch) {
+      title = parenMatch[1].trim();
+      desc = parenMatch[2].trim();
+    }
+  }
+
+  if (desc) {
+    desc = desc.charAt(0).toUpperCase() + desc.slice(1);
+  }
+
+  if (label.hasAttribute?.("value")) {
+    label.removeAttribute("value");
+  }
+  const titleSpan = h("span", { class: "zao-row-title", text: title });
+  const parts = [titleSpan];
+  if (desc) {
+    parts.push(h("span", { class: "zao-row-desc", text: desc }));
+  }
+  label.replaceChildren(...parts);
+};
+
+const appendRowToList = (list, node) => {
+  if (!list || !node) return;
+  splitRowLabel(node);
+  list.appendChild(node);
+};
+
+const makeCardGroup = (headingText, rows) => {
+  const wrap = h("div", { class: "zao-group-section" });
+  if (headingText) {
+    wrap.appendChild(h("p", { class: "zao-ghead", text: headingText }));
+  }
+  const list = h("div", { class: "zao-glist" });
+  for (const row of rows) {
+    appendRowToList(list, row);
+  }
+  wrap.appendChild(list);
+  return { wrap, list };
+};
+
+const makeDataHeader = (titleText, descNodeOrText) => {
+  const head = h("div", { class: "zao-gi-t" });
+  head.appendChild(h("span", { class: "zao-row-title", text: titleText }));
+  if (typeof descNodeOrText === "string" && descNodeOrText) {
+    head.appendChild(h("span", { class: "zao-row-desc", text: descNodeOrText }));
+  } else if (descNodeOrText && typeof descNodeOrText === "object") {
+    head.appendChild(descNodeOrText);
+  }
+  return head;
+};
+
+const styleGroupRulesHeader = (dialog, lookupSeparator) => {
+  const groupSep = lookupSeparator(dialog, SECTION_LABELS.GROUP_RULES);
+  if (!groupSep) return;
+  groupSep.classList.add("zao-rules-section-bar");
+  if (!groupSep.querySelector(".zao-section-meta")) {
+    groupSep.appendChild(
+      h("span", { class: "zao-section-meta", text: "Changes save instantly" }),
+    );
+  }
+  const next = groupSep.nextElementSibling;
+  if (next?.classList?.contains(PREF_DESC_CLASS)) {
+    next.classList.add(PREF_HIDDEN_CLASS);
+  }
+};
+
+/**
  * Mount the 4-tab segmented settings bar and reparent existing Sine rows and
- * widgets into their tab panels (never cloning). Marks `dialog.dataset.zaoTabsMounted`
- * so `prefs-ai-panel.mjs` becomes the sole visibility owner for AI rows, and
- * hides moved Sine separators via `PREF_HIDDEN_CLASS` without removing them.
+ * widgets into grouped `.zao-glist` card stacks (never cloning). Marks
+ * `dialog.dataset.zaoTabsMounted` so `prefs-ai-panel.mjs` becomes the sole
+ * visibility owner for AI rows, and hides moved Sine separators via
+ * `PREF_HIDDEN_CLASS` without removing them.
  */
 export const installSettingsTabs = (
   dialog,
@@ -221,6 +312,7 @@ export const installSettingsTabs = (
   const lookupSeparator = findSepFn || findSeparatorContainer;
   const activeInitial = isValidTabId(lastActiveTab) ? lastActiveTab : SETTINGS_TABS[0].id;
 
+  const divider = h("hr", { class: "zao-rules-divider" });
   const tabBar = h("div", { class: "zao-tab-bar" });
   tabBar.setAttribute("role", "tablist");
   tabBar.setAttribute("aria-label", "Settings sections");
@@ -265,7 +357,7 @@ export const installSettingsTabs = (
 
   wireTabKeyboard(tabBar, buttons, activateTab);
 
-  // Anchor the tab bar directly beneath the pinned Group Rules editor.
+  // Anchor divider + tab bar directly beneath the pinned Group Rules editor.
   const rulesEditor = dialog.querySelector(".zao-rules-editor");
   let anchor = rulesEditor && rulesEditor.parentNode === content ? rulesEditor : null;
   if (!anchor) {
@@ -278,29 +370,60 @@ export const installSettingsTabs = (
   }
   insertAfter(content, panelsWrap, anchor);
   insertAfter(content, tabBar, anchor);
+  insertAfter(content, divider, anchor);
 
   const rowFor = (prefName) => (findPrefRow ? findPrefRow(dialog, prefName) : null);
 
   const appearancePanel = panelById.get("appearance");
-  appendIfPresent(appearancePanel, rowFor(CONFIG.MINIMAL_STYLE_PREF));
-  appendIfPresent(appearancePanel, rowFor(CONFIG.GRADIENT_STYLE_PREF));
-  appendIfPresent(appearancePanel, customIconsEditor);
-  appendIfPresent(appearancePanel, rowFor(CONFIG.PROGRESS_STYLE_PREF));
-  appendIfPresent(appearancePanel, rowFor(CONFIG.PROGRESS_COLOR_PREF));
-  appendIfPresent(appearancePanel, rowFor(CONFIG.PROGRESS_FILL_BY_TABS_PREF));
+  const groupAppearance = makeCardGroup("Group appearance", [
+    rowFor(CONFIG.MINIMAL_STYLE_PREF),
+    rowFor(CONFIG.GRADIENT_STYLE_PREF),
+    customIconsEditor,
+  ]);
+  const progressGroup = makeCardGroup("Progress indicator", [
+    rowFor(CONFIG.PROGRESS_STYLE_PREF),
+    rowFor(CONFIG.PROGRESS_COLOR_PREF),
+    rowFor(CONFIG.PROGRESS_FILL_BY_TABS_PREF),
+  ]);
+  appearancePanel.appendChild(groupAppearance.wrap);
+  appearancePanel.appendChild(progressGroup.wrap);
 
   const rulesPanel = panelById.get("rules");
-  appendIfPresent(rulesPanel, rowFor(CONFIG.SORT_BY_RULE_ORDER_PREF));
-  appendIfPresent(rulesPanel, rowFor(CONFIG.STRICT_RULES_PREF));
-  appendIfPresent(rulesPanel, rowFor(CONFIG.MATCH_MODE_PREF));
+  const ruleBehaviorList = h("div", { class: "zao-glist" });
+  appendRowToList(ruleBehaviorList, rowFor(CONFIG.SORT_BY_RULE_ORDER_PREF));
+  appendRowToList(ruleBehaviorList, rowFor(CONFIG.STRICT_RULES_PREF));
+  appendRowToList(ruleBehaviorList, rowFor(CONFIG.MATCH_MODE_PREF));
+  rulesPanel.appendChild(ruleBehaviorList);
 
   const aiTabPanel = panelById.get("ai");
   appendIfPresent(aiTabPanel, aiPanel);
 
   const dataPanel = panelById.get("data");
-  appendIfPresent(dataPanel, skipEditor);
-  appendIfPresent(dataPanel, backupSection);
+  const dataList = h("div", { class: "zao-glist" });
+  if (skipEditor) {
+    const skipCard = h("div", { class: "zao-gi is-stack zao-skip-card" });
+    skipCard.appendChild(
+      makeDataHeader(
+        SECTION_LABELS.SKIP_DOMAINS,
+        "Hostnames or wildcards like *.host.com ignored during tab sorting",
+      ),
+    );
+    skipCard.appendChild(skipEditor);
+    dataList.appendChild(skipCard);
+  }
+  if (backupSection) {
+    const backupCard = h("div", { class: "zao-gi zao-backup-card" });
+    const summaryEl = backupSection.querySelector?.(".zao-backup-summary");
+    if (!backupSection.querySelector?.(".zao-gi-t")) {
+      const head = makeDataHeader(SECTION_LABELS.BACKUP_RESTORE, summaryEl || "");
+      backupSection.insertBefore(head, backupSection.firstChild);
+    }
+    backupCard.appendChild(backupSection);
+    dataList.appendChild(backupCard);
+  }
+  dataPanel.appendChild(dataList);
 
+  styleGroupRulesHeader(dialog, lookupSeparator);
   hideMovedSeparators(dialog, lookupSeparator);
   dialog.dataset.zaoTabsMounted = "true";
   activateTab(activeInitial);

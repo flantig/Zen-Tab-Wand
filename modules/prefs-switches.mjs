@@ -36,6 +36,11 @@ const SWITCH_ROW_SELECTOR = ".zao-checkbox-right";
 const normalizeMatchModeLabel = (row) => {
   const label = row.querySelector(".sineItemPreferenceLabel") || row.firstElementChild;
   if (!label) return;
+  const titleSpan = label.querySelector?.(".zao-row-title");
+  if (titleSpan) {
+    titleSpan.textContent = titleSpan.textContent.replace(/^\s+/, "");
+    return;
+  }
   label.textContent = label.textContent.replace(/^\s+/, "");
   for (const attr of ["value", "label"]) {
     if (label.hasAttribute?.(attr)) {
@@ -102,6 +107,8 @@ const syncXulSwitchButton = (nativeEl, btn) => {
 
 const labelTextForRow = (row) => {
   const lbl = row?.querySelector?.(".sineItemPreferenceLabel");
+  const titleText = lbl?.querySelector?.(".zao-row-title")?.textContent?.trim?.();
+  if (titleText) return titleText;
   const text = lbl?.textContent?.trim?.() || lbl?.getAttribute?.("value")?.trim?.() || "";
   return text;
 };
