@@ -114,7 +114,7 @@ return (async () => {
     const box = el("div", "sineItemPreferenceDialogContent");
     box.appendChild(makeSep("Group Rules"));
     const rulesEditor = buildRulesEditor([
-      { name: "Dev", color: "blue", color2: "cyan", color3: "purple", domains: ["github.com"], titles: [] },
+      { name: "Dev", color: "blue", color2: "cyan", color3: "purple", domains: ["github.com"], titleTerms: [] },
     ]);
     box.appendChild(rulesEditor);
     box.appendChild(makeSep("Look & Feel"));
@@ -209,7 +209,7 @@ return (async () => {
   }
 
   if (step === "popover") {
-    const swatch = dialog.querySelector(".zao-color-swatch") || dialog.appendChild(document.createElement("button"));
+    const swatch = dialog.querySelector(".zao-swatch") || dialog.appendChild(document.createElement("button"));
     const sampleRule = { name: "Demo", color: "blue", color2: "cyan", color3: "purple" };
     openRuleColorPopover(sampleRule, swatch, { gradientStyle: "left-right", minimalStyle: false, onChange: () => {} });
     const pop = document.querySelector(".zao-color-popover");
@@ -239,7 +239,7 @@ return (async () => {
 
   if (step === "data") {
     selectTab("data");
-    const pill = dialog.querySelector(".zao-skip-domains .zao-pill") || dialog.querySelector(".zao-pill");
+    const pill = dialog.querySelector(".zao-skip-editor .zao-pill") || dialog.querySelector(".zao-pill");
     const skipPillRadius = pill ? getComputedStyle(pill).borderTopLeftRadius : "";
     const removeBtn = dialog.querySelector(".zao-remove-row");
     if (removeBtn) removeBtn.click();
@@ -441,6 +441,8 @@ func evalSettingsChecks(report *ScenarioReport, res settingsProbeResult, step st
 	case "ai":
 		report.record("settings_ai_off_writes_canonical", res.AIEngineOffValue == "off", fmt.Sprintf("pref=%q", res.AIEngineOffValue))
 	case "data":
+		report.record("settings_skip_pill_radius", res.SkipPillRadius == "999px", fmt.Sprintf("radius=%q", res.SkipPillRadius))
+		report.record("settings_remove_confirm_shown", res.HasRemoveConfirm, fmt.Sprintf("hasConfirm=%v", res.HasRemoveConfirm))
 		report.record("settings_reopen_idempotent", res.ReopenIdempotent, fmt.Sprintf("idempotent=%v", res.ReopenIdempotent))
 		recordZeroNested(report, "settings_data_zero_nested_buttons", res.NestedButtonCount)
 	}

@@ -1533,122 +1533,12 @@ dialog.zao-warning-dialog::backdrop {
   padding: 14px 18px;
 }
 
-.zao-preview-summary {
-  margin: 0 0 14px 0;
-  opacity: 0.8;
-}
-
-.zao-preview-section {
-  margin-bottom: 18px;
-}
-.zao-preview-section:last-child {
-  margin-bottom: 0;
-}
-.zao-preview-section-title {
-  margin: 0 0 8px 0;
-  font-size: 12px;
-  font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-  opacity: 0.65;
-}
-.zao-preview-skipped .zao-preview-section-title {
-  opacity: 0.55;
-}
-
-.zao-preview-group {
-  margin-bottom: 12px;
-  padding: 10px 12px;
-  border: 1px solid color-mix(in srgb, currentColor 12%, transparent);
-  border-radius: 8px;
-  cursor: pointer;
-  user-select: none;
-  transition: background 0.12s ease, border-color 0.12s ease, opacity 0.12s ease;
-}
-.zao-preview-group:hover {
-  border-color: color-mix(in srgb, currentColor 24%, transparent);
-}
-.zao-preview-group.zao-kept {
-  background: color-mix(in srgb, AccentColor 14%, transparent);
-  border-color: AccentColor;
-}
-.zao-preview-group:not(.zao-kept) {
-  opacity: 0.55;
-}
-.zao-preview-group:not(.zao-kept) .zao-preview-tab {
-  text-decoration: line-through;
-  text-decoration-color: color-mix(in srgb, currentColor 40%, transparent);
-}
-.zao-preview-group:focus-visible {
-  outline: 2px solid AccentColor;
-  outline-offset: 2px;
-}
-
-.zao-preview-group-head {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 8px;
-  margin-bottom: 6px;
-}
-.zao-preview-group-name {
-  font-weight: 600;
-}
-.zao-preview-group-state {
-  font-size: 11px;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-  opacity: 0.75;
-}
-.zao-preview-group.zao-kept .zao-preview-group-state {
-  color: AccentColor;
-  opacity: 1;
-}
-
-.zao-preview-rule-patches {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-  margin: 0 0 7px;
-}
 .zao-preview-title-chip {
   appearance: none;
   color: inherit;
   font: inherit;
   padding-inline: 4px 10px;
   cursor: pointer;
-}
-.zao-preview-title-chip-skipped {
-  opacity: 0.45;
-  text-decoration: line-through;
-}
-.zao-preview-title-chip-warning {
-  border-color: color-mix(in srgb, #ffbc4a 65%, transparent);
-  background: color-mix(in srgb, #ffbc4a 18%, transparent);
-}
-
-.zao-preview-tab-list {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-}
-.zao-preview-tab {
-  padding: 2px 0;
-  font-size: 12.5px;
-}
-.zao-preview-tab-host {
-  font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
-  font-size: 12px;
-  color: color-mix(in srgb, currentColor 85%, transparent);
-}
-.zao-preview-tab-title {
-  opacity: 0.75;
-}
-.zao-preview-tab-arrow {
-  opacity: 0.5;
-}
-.zao-preview-tab-target {
-  font-weight: 500;
 }
 
 .zao-preview-footer {
@@ -1660,7 +1550,6 @@ dialog.zao-warning-dialog::backdrop {
   border-top: 1px solid color-mix(in srgb, currentColor 12%, transparent);
   background: color-mix(in srgb, currentColor 3%, transparent);
 }
-.zao-preview-footer-left,
 .zao-preview-footer-right {
   display: flex;
   align-items: center;
@@ -3435,6 +3324,10 @@ dialog.zao-preview-dialog {
 
 .pm-section-title {
   margin: 0;
+  font-size: 12px;
+  font-weight: 600;
+  text-transform: none;
+  letter-spacing: 0.01em;
   color: var(--zao-muted);
   opacity: 1;
 }

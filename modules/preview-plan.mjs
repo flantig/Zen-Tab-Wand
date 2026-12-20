@@ -40,14 +40,16 @@ const createTabTracker = () => {
     add(tabInfo) {
       if (!tabInfo || typeof tabInfo !== "object") return;
       refs.add(tabInfo);
-      if (tabInfo.tab) tabRefs.add(tabInfo.tab);
+      const domTab = tabInfo._tab || tabInfo.tab;
+      if (domTab) tabRefs.add(domTab);
       const id = keyId(tabInfo);
       if (id !== undefined) ids.add(id);
     },
     has(tabInfo) {
       if (!tabInfo || typeof tabInfo !== "object") return false;
       if (refs.has(tabInfo)) return true;
-      if (tabInfo.tab && tabRefs.has(tabInfo.tab)) return true;
+      const domTab = tabInfo._tab || tabInfo.tab;
+      if (domTab && tabRefs.has(domTab)) return true;
       const id = keyId(tabInfo);
       return id !== undefined && ids.has(id);
     },

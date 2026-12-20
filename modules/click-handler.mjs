@@ -769,6 +769,9 @@ export const handleOrganizeClick = async (options = {}) => {
               setWandProgressState(getWorkspaceElement(workspaceId), null);
               planToApply = await showPreviewModal({
                 plan: pass2,
+                rules,
+                existingBehavior: getAIExistingBehavior(),
+                newGroupBehavior,
                 signal,
                 // "Re-assign to new" - open-ended clustering for pending tabs.
                 // Always uses a fresh classifier so the model isn't biased by
