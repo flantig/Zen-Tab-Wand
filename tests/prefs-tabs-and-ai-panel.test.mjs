@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { CONFIG, HTML_NS, PREF_HIDDEN_CLASS } from "../modules/config.mjs";
+import { CONFIG, HTML_NS, PREF_HIDDEN_CLASS, bgForName, buildGradientCss } from "../modules/config.mjs";
 import {
   SETTINGS_TABS,
   SECTION_LABELS,
@@ -849,6 +849,60 @@ describe("Single visibility owner, dual reopen hooks & teardown", () => {
       /0 skip domains/,
     );
     assert.equal(dialog.querySelectorAll(".zao-tab-bar").length, 1);
+  });
+
+  it("re-syncs visible custom dropdowns and rule swatches when prefs change before reopen", (t) => {
+    const modeDefault = "url-then-title"; // dupe:allow match-mode contract string under test
+    const modeTitle = "title-only"; // dupe:allow match-mode contract string under test
+    const { prefs, buildFullDialog } = createHarness(t, {
+      [CONFIG.MATCH_MODE_PREF]: modeDefault,
+      [CONFIG.GRADIENT_STYLE_PREF]: "none",
+      [CONFIG.MINIMAL_STYLE_PREF]: false,
+      [CONFIG.GRADIENT_STYLE_MIGRATED_PREF]: true,
+      [CONFIG.RULES_PREF]: JSON.stringify([
+        { name: "Dev", color: "blue", color2: "purple", domains: ["github.com"] },
+      ]),
+    });
+    const { dialog } = buildFullDialog();
+
+    setupSettingsObserver();
+
+    const matchBtn = findPrefRow(dialog, CONFIG.MATCH_MODE_PREF).querySelector(
+      ".zao-custom-dropdown-button",
+    );
+    const gradBtn = findPrefRow(dialog, CONFIG.GRADIENT_STYLE_PREF).querySelector(
+      ".zao-custom-dropdown-button",
+    );
+    const rulesEditor = dialog.querySelector(".zao-rules-editor");
+    const swatch = rulesEditor.querySelector(".zao-swatch");
+    assert.equal(matchBtn.dataset.value, modeDefault);
+    assert.equal(gradBtn.dataset.value, "none");
+    assert.equal(swatch.style.background, bgForName("blue"));
+
+    // Simulate external pref writes while settings observer is torn down (closed dialog).
+    teardownSettingsObserver();
+    prefs.setStringPref(CONFIG.MATCH_MODE_PREF, modeTitle);
+    prefs.setStringPref(CONFIG.GRADIENT_STYLE_PREF, "radial");
+    prefs.setBoolPref(CONFIG.MINIMAL_STYLE_PREF, true);
+
+    // Reopening the dialog via [open] attribute refreshes dropdowns and rule swatches.
+    let syncSwatchesCalls = 0;
+    const origSync = rulesEditor._zaoSyncSwatches;
+    rulesEditor._zaoSyncSwatches = () => {
+      syncSwatchesCalls += 1;
+      origSync();
+    };
+    dialog.setAttribute("open", "");
+
+    assert.equal(matchBtn.dataset.value, modeTitle);
+    assert.equal(matchBtn.textContent, "Title only");
+    assert.equal(gradBtn.dataset.value, "radial");
+    assert.equal(gradBtn.textContent, "Radial");
+    assert.equal(syncSwatchesCalls, 1);
+    assert.equal(
+      swatch.style.background,
+      buildGradientCss([bgForName("blue"), bgForName("purple")], "radial"),
+    );
   });
 });
 
