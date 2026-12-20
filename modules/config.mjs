@@ -31,6 +31,7 @@ export const ARIA_LABEL_ATTR = "aria-label";
 export const ARIA_PRESSED_ATTR = "aria-pressed";
 export const DISABLED_ATTR = "disabled";
 export const DIALOG_SELECTOR = ".sineItemPreferenceDialog";
+export const PREF_HIDDEN_CLASS = "zao-pref-hidden";
 export const isValidProgressStyle = (style) =>
   typeof style === "string" && Object.prototype.hasOwnProperty.call(PROGRESS_STYLES, style);
 

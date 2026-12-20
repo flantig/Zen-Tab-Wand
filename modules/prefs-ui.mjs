@@ -12,6 +12,7 @@ import {
   DEFAULT_PROGRESS_COLOR,
   DEFAULT_PROGRESS_STYLE,
   DIALOG_SELECTOR,
+  PREF_HIDDEN_CLASS,
   PROGRESS_STYLES,
   BUILD_VERSION,
   h,
@@ -46,10 +47,19 @@ import {
   openSingleColorPopover,
   updateSwatchAppearance,
 } from "./color-picker.mjs";
+import { alignSettingRows } from "./prefs-switches.mjs";
+import {
+  SECTION_LABELS,
+  SEPARATOR_LABEL_SELECTOR,
+  tagSeparatorContainers,
+  injectSectionDescriptions,
+  findSeparatorContainer,
+  insertAfter,
+  injectSupportButton,
+} from "./prefs-tabs.mjs";
 
 console.log(`[ZenTabWand] prefs-ui.mjs loaded — v${BUILD_VERSION}`);
 
-const PREF_HIDDEN_CLASS = "zao-pref-hidden";
 const RULES_EDITOR_SELECTOR = ".zao-rules-editor";
 const PREF_CHANGED_TOPIC = "nsPref:changed";
 
@@ -61,8 +71,8 @@ let settingsObserver = null;
 // has been inconsistent across versions and our id changed mid-flight.
 const isOurDialog = (dialog) => {
   if (!dialog) return false;
-  for (const lbl of dialog.querySelectorAll(".separator-label")) {
-    if (lbl.textContent.trim().startsWith("Group Rules")) return true;
+  for (const lbl of dialog.querySelectorAll(SEPARATOR_LABEL_SELECTOR)) {
+    if (lbl.textContent.trim().startsWith(SECTION_LABELS.GROUP_RULES)) return true;
   }
   return false;
 };
@@ -85,59 +95,6 @@ const injectStylesheet = async () => {
   }
 };
 
-// Inline section descriptions injected as siblings AFTER a Sine separator.
-// We can't put paragraph-length text in the separator's label itself — Sine
-// renders that as a bold section header and the long string visually breaks the
-// surrounding layout. Each entry: [labelPrefix, descriptionText].
-const SECTION_DESCRIPTIONS = [
-  [
-    "Group Rules",
-    "Add groups plus URL-domain and page-title matches below; changes save instantly.",
-  ],
-  [
-    "Skip Domains",
-    "Hostnames in this list are never touched by the tidy click — matching tabs are ejected from any group and parked at the top of the workspace. Useful for tabs you want to always keep visible and ungrouped.",
-  ],
-  [
-    "Backup & Restore",
-    "Export your rules, skip list, and custom icons as JSON for safekeeping, or import a previously-saved file to restore them.",
-  ],
-  [
-    "Look & Feel",
-    "Tweaks to how grouped tabs render, sort, and how URL/title rules are prioritized.",
-  ],
-  [
-    "AI Sorting",
-    "Optional second pass after the rule engine. Two backends available: a small built-in model (fast but only handles obvious matches into existing groups) or a local Ollama daemon (much smarter, also forms new groups — requires Ollama running on your machine).",
-  ],
-];
-
-// Tag each separator's outer container so CSS can style the row (border-bottom,
-// margins) without applying layout properties to the XUL <label> itself —
-// XUL labels behave unpredictably with `display: block` and pseudo-element
-// overrides.
-const tagSeparatorContainers = (dialog) => {
-  for (const lbl of dialog.querySelectorAll(".separator-label")) {
-    const container = lbl.closest("vbox") || lbl.parentElement;
-    container?.classList?.add("zao-section-header-row");
-  }
-};
-
-const injectSectionDescriptions = (dialog) => {
-  const seps = Array.from(dialog.querySelectorAll(".separator-label"));
-  for (const [prefix, text] of SECTION_DESCRIPTIONS) {
-    const sep = seps.find((lbl) => lbl.textContent.trim().startsWith(prefix));
-    if (!sep) continue;
-    const container = sep.closest("vbox") || sep.parentElement;
-    // Idempotency — re-injecting on dialog reopen shouldn't pile up <div>s.
-    if (container.nextElementSibling?.classList?.contains("zao-pref-description")) continue;
-    const desc = h("div");
-    desc.className = "zao-pref-description";
-    desc.textContent = text;
-    container.parentNode.insertBefore(desc, container.nextSibling);
-  }
-};
-
 // ─── Conditional field visibility ────────────────────────────────────────────
 // Sine's preferences.json has no native conditional show/hide, so each control
 // renders unconditionally and we toggle a `.zao-pref-hidden` class based on the
@@ -156,33 +113,6 @@ const findPrefRow = (dialog, prefName) => {
   const id = prefName.replace(/\./g, "-");
   return dialog.querySelector(`#${CSS.escape(id)}`);
 };
-
-const CHECKBOX_RIGHT_PREFS = [
-  CONFIG.MINIMAL_STYLE_PREF,
-  CONFIG.STRICT_RULES_PREF,
-  CONFIG.SORT_BY_RULE_ORDER_PREF,
-  CONFIG.PROGRESS_FILL_BY_TABS_PREF,
-  CONFIG.AI_OLLAMA_WARMUP_PREF,
-];
-
-const CONTROL_ROW_PREFS = [
-  CONFIG.MINIMAL_STYLE_PREF,
-  CONFIG.STRICT_RULES_PREF,
-  CONFIG.SORT_BY_RULE_ORDER_PREF,
-  CONFIG.MATCH_MODE_PREF,
-  CONFIG.GRADIENT_STYLE_PREF,
-  CONFIG.PROGRESS_STYLE_PREF,
-  CONFIG.PROGRESS_COLOR_PREF,
-  CONFIG.PROGRESS_FILL_BY_TABS_PREF,
-  CONFIG.AI_ENGINE_PREF,
-  CONFIG.AI_TITLE_LEARNING_PREF,
-  CONFIG.AI_EXISTING_BEHAVIOR_PREF,
-  CONFIG.AI_NEW_GROUP_BEHAVIOR_PREF,
-  CONFIG.AI_OLLAMA_HOST_PREF,
-  CONFIG.AI_OLLAMA_MODEL_PREF,
-  CONFIG.AI_OLLAMA_WARMUP_PREF,
-  CONFIG.AI_LOCAL_BATCH_SIZE_PREF,
-];
 
 const DROPDOWN_PREFS = [
   CONFIG.MATCH_MODE_PREF,
@@ -254,41 +184,6 @@ const DROPDOWN_CONFIGS = {
       ["identify-only", "Preview Only — Review/re-assign first; apply groups without saving rules"],
     ],
   },
-};
-
-const normalizeMatchModeLabel = (row) => {
-  const label = row.querySelector(".sineItemPreferenceLabel") || row.firstElementChild;
-  if (!label) return;
-  label.textContent = label.textContent.replace(/^\s+/, "");
-  for (const attr of ["value", "label"]) {
-    if (label.hasAttribute?.(attr)) {
-      label.setAttribute(attr, label.getAttribute(attr).replace(/^\s+/, ""));
-    }
-  }
-};
-
-const alignSettingRows = (dialog) => {
-  for (const prefName of CONTROL_ROW_PREFS) {
-    const row = findPrefRow(dialog, prefName);
-    if (!row) continue;
-    row.classList.add("zao-control-row");
-    if (prefName === CONFIG.MATCH_MODE_PREF) {
-      row.classList.add("zao-match-mode-row");
-      normalizeMatchModeLabel(row);
-    }
-  }
-  for (const prefName of CHECKBOX_RIGHT_PREFS) {
-    const row = findPrefRow(dialog, prefName);
-    if (!row) continue;
-    row.classList.add("zao-checkbox-right");
-    const checkbox = row.querySelector('input[type="checkbox"], checkbox, [role="checkbox"]');
-    if (checkbox) {
-      checkbox.classList.add("zao-checkbox-control");
-      if (row.firstElementChild !== checkbox) {
-        row.insertBefore(checkbox, row.firstElementChild);
-      }
-    }
-  }
 };
 
 const shortOptionLabel = (label) =>
@@ -693,7 +588,7 @@ export const updateConditionalFields = (dialog) => {
   for (const prefName of DROPDOWN_PREFS) {
     syncCustomDropdown(dialog, prefName, engine);
   }
-  alignSettingRows(dialog);
+  alignSettingRows(dialog, findPrefRow);
 };
 
 // First-time AI engine warning modals.
@@ -896,67 +791,6 @@ const teardownEnginePrefObserver = () => {
   enginePrefObserver = null;
 };
 
-// Locate a Sine separator by the prefix of its visible label, returning the
-// outer container element (so injectAfter places content as a sibling of it).
-const findSeparatorContainer = (dialog, prefix) => {
-  for (const lbl of dialog.querySelectorAll(".separator-label")) {
-    if (lbl.textContent.trim().startsWith(prefix)) {
-      return lbl.closest("vbox") || lbl.parentElement;
-    }
-  }
-  return null;
-};
-
-const insertAfter = (parent, newNode, refNode) => {
-  if (refNode && refNode.parentNode === parent) {
-    parent.insertBefore(newNode, refNode.nextSibling);
-  } else {
-    parent.insertBefore(newNode, parent.firstChild);
-  }
-};
-
-const injectSupportButton = (dialog) => {
-  const topBar = dialog.querySelector(".sineItemPreferenceDialogTopBar");
-  if (!topBar || topBar.querySelector(".zao-support-btn")) return;
-
-  // Use a real HTML <button> so both Support and Close share the scoped
-  // `.zao-our-dialog .sineItemPreferenceDialogTopBar > button` style in
-  // userChrome.css. Sine wires Close synchronously before loadPrefs().
-  const btn = h("button", { class: "zao-support-btn" });
-  btn.type = "button";
-  btn.title = `Support Zen Tab Wand (${CONFIG.DONATE_URL})`;
-
-  const heart = h("span", { class: "zao-support-heart", text: "♥" });
-  heart.setAttribute("aria-hidden", "true");
-  btn.appendChild(heart);
-  btn.appendChild(document.createTextNode("Support"));
-
-  btn.addEventListener("click", () => {
-    try {
-      const browserWin = Services.wm.getMostRecentWindow("navigator:browser");
-      if (browserWin?.openTrustedLinkIn) {
-        browserWin.openTrustedLinkIn(CONFIG.DONATE_URL, "tab");
-        return;
-      }
-    } catch {}
-    window.open(CONFIG.DONATE_URL, "_blank", "noopener,noreferrer");
-  });
-
-  const titleEl = topBar.querySelector(":scope > h3");
-  const closeBtn = topBar.querySelector(":scope > button");
-  // Inserting Support before Close would otherwise make Support the first
-  // focusable element for `<dialog>.showModal()`. Keep Close as the default
-  // dialog focus target so pressing Enter/Space never opens PayPal accidentally.
-  if (closeBtn && !dialog.querySelector("[autofocus]")) closeBtn.autofocus = true;
-  if (titleEl) {
-    topBar.insertBefore(btn, titleEl.nextSibling);
-  } else if (closeBtn) {
-    topBar.insertBefore(btn, closeBtn);
-  } else {
-    topBar.appendChild(btn);
-  }
-};
-
 const performInject = (dialog) => {
   if (dialog.querySelector(RULES_EDITOR_SELECTOR)) return;
 
@@ -985,10 +819,10 @@ const performInject = (dialog) => {
   // description paragraph BETWEEN the separator and our content (because it
   // checks `nextElementSibling` for a description and inserts at separator+1
   // when not found).
-  insertAfter(content, rulesEditor, findSeparatorContainer(dialog, "Group Rules"));
-  insertAfter(content, skipEditor, findSeparatorContainer(dialog, "Skip Domains"));
-  insertAfter(content, customIconsEditor, findSeparatorContainer(dialog, "Look & Feel"));
-  insertAfter(content, backupSection, findSeparatorContainer(dialog, "Backup & Restore"));
+  insertAfter(content, rulesEditor, findSeparatorContainer(dialog, SECTION_LABELS.GROUP_RULES));
+  insertAfter(content, skipEditor, findSeparatorContainer(dialog, SECTION_LABELS.SKIP_DOMAINS));
+  insertAfter(content, customIconsEditor, findSeparatorContainer(dialog, SECTION_LABELS.LOOK_AND_FEEL));
+  insertAfter(content, backupSection, findSeparatorContainer(dialog, SECTION_LABELS.BACKUP_RESTORE));
 
   tagSeparatorContainers(dialog);
   injectSectionDescriptions(dialog);
@@ -1036,9 +870,9 @@ const onOurDialogFound = (dialog) => {
     if (!dialog.isConnected) return;
     if (dialog.querySelector(RULES_EDITOR_SELECTOR)) return;
     let separator = null;
-    for (const lbl of dialog.querySelectorAll(".separator-label")) {
+    for (const lbl of dialog.querySelectorAll(SEPARATOR_LABEL_SELECTOR)) {
       const text = lbl.textContent.trim();
-      if (text.startsWith("Group Rules") || text.startsWith("Rules")) {
+      if (text.startsWith(SECTION_LABELS.GROUP_RULES) || text.startsWith("Rules")) {
         separator = lbl.closest("vbox") || lbl.parentElement;
         break;
       }
