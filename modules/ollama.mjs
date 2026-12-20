@@ -12,7 +12,6 @@ import { showToast } from "./ui-toast.mjs";
 import { ollamaGenerateJson } from "./ollama-transport.mjs";
 import {
   buildClassifyPrompt,
-  buildClusterPrompt,
   buildUnifiedPrompt,
   buildFreshPrompt,
   buildMergePrompt,
@@ -88,26 +87,64 @@ const generateJsonWithProgress = ({
 };
 
 /**
- * Run the optional merge pass and name-collision dedupe over newly proposed
- * Ollama groups, honoring `runContext.signal` before and after every step.
- * Returns `{ groups, aborted: true }` if cancelled so callers never swallow aborts.
+ * Decide whether newly proposed Ollama categories need a consolidation merge
+ * pass. Skips when fewer than 2 groups exist or when groups are already
+ * compact multi-tab buckets; runs at 6+ groups in Fresh mode (3+ otherwise)
+ * or whenever any 1-tab straggler group is present.
  */
-const finalizeOllamaNewGroups = async (newGroups, host, model, rules, runContext = {}) => {
+export const shouldRunMergePass = (groups, { isFresh = false } = {}) => {
+  if (!groups || groups.length < 2) return false;
+  const threshold = isFresh ? 6 : 3;
+  return groups.length >= threshold || groups.some((g) => (g?.tabs?.length || 0) === 1);
+};
+
+/**
+ * Run the optional merge pass, existing-target promotion, and name-collision
+ * dedupe over newly proposed Ollama groups, honoring `runContext.signal`.
+ * Promotes post-merge groups matching `existingTargets` into `promotedExisting`
+ * before collision dedupe so they route into existing groups rather than new ones.
+ */
+const finalizeOllamaNewGroups = async (
+  newGroups,
+  host,
+  model,
+  existingTargets,
+  runContext = {},
+  { isFresh = false } = {},
+) => {
   const { signal } = runContext || {};
   let groups = newGroups;
-  if (signal?.aborted) return { groups: [], aborted: true };
-  if (groups.length >= 2) {
+  if (signal?.aborted) return { groups: [], promotedExisting: [], aborted: true };
+  if (shouldRunMergePass(groups, { isFresh })) {
     try {
-      groups = await mergeNewCategoriesPass(groups, host, model, runContext);
+      groups = await mergeNewCategoriesPass(groups, host, model, runContext, existingTargets);
     } catch (e) {
-      if (signal?.aborted) return { groups: [], aborted: true };
+      if (signal?.aborted) return { groups: [], promotedExisting: [], aborted: true };
       console.warn(`${LOG} Ollama merge-pass errored - keeping un-merged groups:`, e);
     }
   }
-  if (signal?.aborted) return { groups: [], aborted: true };
-  groups = await resolveOllamaNameCollisions(groups, rules, runContext);
-  if (signal?.aborted) return { groups: [], aborted: true };
-  return { groups, aborted: false };
+  if (signal?.aborted) return { groups: [], promotedExisting: [], aborted: true };
+
+  const promotedExisting = [];
+  if (existingTargets?.length) {
+    const existingByLower = new Map(
+      existingTargets.filter((r) => r?.name).map((r) => [r.name.trim().toLowerCase(), r.name]),
+    );
+    const remaining = [];
+    for (const g of groups) {
+      const canonical = existingByLower.get(String(g?.name || "").toLowerCase());
+      if (canonical) {
+        promotedExisting.push({ name: canonical, tabs: g.tabs || [] });
+      } else {
+        remaining.push(g);
+      }
+    }
+    groups = remaining;
+  }
+
+  groups = await resolveOllamaNameCollisions(groups, existingTargets, runContext);
+  if (signal?.aborted) return { groups: [], promotedExisting: [], aborted: true };
+  return { groups, promotedExisting, aborted: false };
 };
 
 // Re-exported so click-handler can import these from here instead of ollama-transport.mjs directly.
@@ -241,6 +278,79 @@ const dedupByHostAndTitle = (tabs, label) => {
     console.log(`${LOG} ${label}: deduplicated ${tabs.length} tabs -> ${res.deduped.length} unique`);
   }
   return res;
+};
+
+const compareAscii = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+
+const compareTabCanonical = (a, b) =>
+  compareAscii(String(a?.hostname || "").toLowerCase(), String(b?.hostname || "").toLowerCase()) ||
+  compareAscii(String(a?.title || "").toLowerCase(), String(b?.title || "").toLowerCase()) ||
+  compareAscii(String(a?.url || "").toLowerCase(), String(b?.url || "").toLowerCase());
+
+/**
+ * Deduplicate tabs by hostname+title (preferring loaded tabs for Tier 1
+ * metadata) and sort into a deterministic, locale-independent order so
+ * prompt indices stay stable across tab-strip shuffles. Returns the sorted
+ * unique list and an `origToDeduped` index map aligned to sorted positions.
+ */
+export const preparePromptTabs = (tabs, label) => {
+  const { deduped, origToDeduped } = dedupByHostAndTitle(tabs, label);
+  const indexed = deduped.map((tab, oldIdx) => ({ tab, oldIdx }));
+  indexed.sort((a, b) => compareTabCanonical(a.tab, b.tab) || (a.oldIdx - b.oldIdx));
+  const sortedDeduped = new Array(indexed.length);
+  const oldToNew = new Array(indexed.length);
+  for (let newIdx = 0; newIdx < indexed.length; newIdx++) {
+    sortedDeduped[newIdx] = indexed[newIdx].tab;
+    oldToNew[indexed[newIdx].oldIdx] = newIdx;
+  }
+  return {
+    deduped: sortedDeduped,
+    origToDeduped: origToDeduped.map((oldIdx) => oldToNew[oldIdx]),
+  };
+};
+
+const pushExistingAssignment = (assignedToExisting, tabInfo, canonicalName, liveTargetByLower) => {
+  const isLiveGroup = Boolean(liveTargetByLower?.get(canonicalName.trim().toLowerCase()));
+  if (isLiveGroup && tabInfo?.currentGroup === canonicalName) return;
+  assignedToExisting.push({ tabInfo, groupName: canonicalName, similarity: 1.0 });
+};
+
+const parseIndexedAssignments = (
+  tabs,
+  origToDeduped,
+  parsed,
+  existingByLower = null,
+  liveTargetByLower = null,
+) => {
+  const assignedToExisting = [];
+  const newGroupsByKey = new Map();
+  const skipped = [];
+
+  for (let i = 0; i < tabs.length; i++) {
+    const dedupIdx = origToDeduped[i];
+    const value = parsed[dedupIdx] !== undefined ? parsed[dedupIdx] : parsed[String(dedupIdx)];
+    const raw = stripMetaPrefix(value == null ? "" : String(value).trim());
+    const lower = raw.toLowerCase();
+
+    if (!raw || lower === "skipped" || lower === "none") {
+      skipped.push(tabs[i]);
+      continue;
+    }
+
+    const canonicalExisting = existingByLower?.get(lower);
+    if (canonicalExisting) {
+      pushExistingAssignment(assignedToExisting, tabs[i], canonicalExisting, liveTargetByLower);
+      continue;
+    }
+
+    // Group by case-insensitive key so "Gaming" and "gaming" still co-cluster.
+    if (!newGroupsByKey.has(lower)) {
+      newGroupsByKey.set(lower, { name: raw, tabs: [] });
+    }
+    newGroupsByKey.get(lower).tabs.push(tabs[i]);
+  }
+
+  return { assignedToExisting, newGroups: [...newGroupsByKey.values()], skipped };
 };
 
 const fetchContentCandidateSnippets = async (groups, runContext = {}) => {
@@ -395,7 +505,9 @@ export const proposeTitleTermPatches = async (plan, rules, host, model, mode = "
 export const classifyExistingGroupsBatch = async (unmatched, rules, host, model, runContext = {}) => {
   const { signal, onProgress } = runContext || {};
   if (!unmatched?.length || !rules?.length || signal?.aborted) return new Map();
-  const prompt = buildClassifyPrompt(rules, unmatched);
+  const snippets = await readTabSnippets(unmatched, "classify", runContext);
+  if (signal?.aborted) return new Map();
+  const prompt = buildClassifyPrompt(rules, unmatched, snippets);
   const groupNames = rules.map((r) => r?.name).filter(Boolean);
 
   const r = await generateJsonWithProgress({
@@ -420,20 +532,21 @@ export const classifyExistingGroupsBatch = async (unmatched, rules, host, model,
 
   console.debug(`${LOG} Ollama raw classification:`, parsed);
 
-  // Case-insensitive match; small models occasionally hallucinate names not in the list — those fall back to null.
-  const nameByLower = new Map(groupNames.map((n) => [n.toLowerCase(), n]));
+  // Case-insensitive match; small models occasionally hallucinate names not in the list - those fall back to null.
+  const nameByLower = new Map(groupNames.map((n) => [n.trim().toLowerCase(), n]));
   const rejections = [];
   const out = new Map();
   for (const [key, value] of Object.entries(parsed)) {
     const idx = Number.parseInt(key, 10);
     if (!Number.isFinite(idx) || idx < 0 || idx >= unmatched.length) continue;
-    const v = String(value || "").trim();
-    if (!v || v.toLowerCase() === "none") { out.set(idx, null); continue; }
-    const canonical = nameByLower.get(v.toLowerCase());
+    const v = stripMetaPrefix(String(value || "").trim());
+    const lower = v.toLowerCase();
+    if (!v || lower === "none" || lower === "skipped") { out.set(idx, null); continue; }
+    const canonical = nameByLower.get(lower);
     if (canonical) {
       out.set(idx, canonical);
     } else {
-      rejections.push(`${unmatched[idx]?.hostname || `tab${idx}`} → "${v}"`);
+      rejections.push(`${unmatched[idx]?.hostname || `tab${idx}`} -> "${v}"`);
       out.set(idx, null);
     }
   }
@@ -444,57 +557,70 @@ export const classifyExistingGroupsBatch = async (unmatched, rules, host, model,
   return out;
 };
 
-// ─── Cluster leftover tabs into new groups ───────────────────────────────────
-// Still used when there are no existing rules — the unified prompt has nothing to compare against then.
+// --- Fresh classification (internal shared driver) --------------------------
+// Used both by Fresh Rebuild and as unifiedClassifyOllama's zero-targets fallback.
 
-const clusterUnmatchedNewGroups = async (leftover, host, model, runContext = {}) => {
+const freshClassifyOllama = async (allTabs, host, model, runContext = {}) => {
   const { signal, onProgress } = runContext || {};
-  if (!leftover?.length) return { groups: [], skipped: [] };
-  if (signal?.aborted) return { groups: [], skipped: [], aborted: true };
-  const prompt = buildClusterPrompt(leftover);
+  if (!allTabs?.length) return emptyPass2Result();
+  if (signal?.aborted) return emptyPass2Result(true);
 
-  emitOllamaProgress(onProgress);
-  const r = await ollamaGenerateJson(host, model, prompt, signal);
-  if (r.aborted || signal?.aborted) return { groups: [], skipped: [], aborted: true };
-  if (!r.ok) throw new Error(`Ollama cluster: ${r.error}`);
+  const { deduped, origToDeduped } = preparePromptTabs(allTabs, "Ollama fresh");
 
-  console.debug(`${LOG} Ollama raw clustering:`, r.parsed);
+  const snippets = await readTabSnippets(deduped, "Ollama fresh", runContext);
+  if (signal?.aborted) return emptyPass2Result(true);
 
-  const validIdx = (i) => Number.isFinite(i) && i >= 0 && i < leftover.length;
-  const seen = new Set();
-  const groups = [];
-  for (const g of Array.isArray(r.parsed?.groups) ? r.parsed.groups : []) {
-    const name = String(g?.name || "").trim();
-    if (!name) continue;
-    const indices = Array.isArray(g?.tabs) ? g.tabs.filter(validIdx) : [];
-    const tabs = [];
-    for (const i of indices) {
-      if (seen.has(i)) continue;
-      seen.add(i);
-      tabs.push(leftover[i]);
-    }
-    if (tabs.length > 0) groups.push({ name, tabs });
+  const prompt = buildFreshPrompt(deduped, snippets);
+  const r = await generateJsonWithProgress({
+    host,
+    model,
+    prompt,
+    signal,
+    onProgress,
+    stage: PROGRESS_STAGE.CLASSIFY,
+    weights: buildDedupTabWeights(origToDeduped, deduped.length),
+    total: allTabs.length,
+    message: OLLAMA_CLASSIFY_MESSAGE,
+  });
+  if (r.aborted || signal?.aborted) return emptyPass2Result(true);
+  if (!r.ok) throw new Error(`Ollama fresh: ${r.error}`);
+  const parsed = r.parsed;
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error("Ollama fresh: returned non-object JSON");
   }
-  const skipped = leftover.filter((_, i) => !seen.has(i));
-  return { groups, skipped };
+
+  console.debug(`${LOG} Ollama fresh classification:`, parsed);
+
+  const { newGroups, skipped } = parseIndexedAssignments(allTabs, origToDeduped, parsed);
+
+  // Merge pass and name-collision dedupe; no existingTargets since Fresh ignores rules.
+  const finalized = await finalizeOllamaNewGroups(
+    newGroups,
+    host,
+    model,
+    undefined,
+    runContext,
+    { isFresh: true },
+  );
+  if (finalized.aborted) return emptyPass2Result(true);
+  return { assignedToExisting: [], newGroups: finalized.groups, skipped };
 };
 
-// ─── Unified classification ──────────────────────────────────────────────────
-// Single call: each tab gets an existing category, a new one, or "skipped". Followed by a merge pass.
+// --- Unified classification -------------------------------------------------
+// Single call: each tab gets an existing group, a new one, or "skipped". Followed by a merge pass.
 
-export const unifiedClassifyOllama = async (unmatched, rules, host, model, runContext = {}) => {
+export const unifiedClassifyOllama = async (unmatched, existingTargets, host, model, runContext = {}) => {
   const { signal, onProgress } = runContext || {};
   if (!unmatched?.length) return emptyPass2Result();
   if (signal?.aborted) return emptyPass2Result(true);
 
-  // No existing rules -> falls back to the dedicated cluster prompt (unified prompt has no categories section to render).
-  if (!rules.some((r) => r?.name)) {
-    const c = await clusterUnmatchedNewGroups(unmatched, host, model, runContext);
-    if (c.aborted || signal?.aborted) return emptyPass2Result(true);
-    return { assignedToExisting: [], newGroups: c.groups, skipped: c.skipped };
+  const validTargets = (existingTargets || []).filter((r) => r?.name);
+  // No existing targets -> fall back to fresh classification with caller-supplied host/model.
+  if (validTargets.length === 0) {
+    return freshClassifyOllama(unmatched, host, model, runContext);
   }
 
-  const { deduped, origToDeduped } = dedupByHostAndTitle(unmatched, "Ollama");
+  const { deduped, origToDeduped } = preparePromptTabs(unmatched, "Ollama");
 
   // Read local page metadata (zero network requests); missing entries fall back to "".
   const snippets = await readTabSnippets(deduped, "Ollama", runContext);
@@ -502,11 +628,11 @@ export const unifiedClassifyOllama = async (unmatched, rules, host, model, runCo
   console.groupCollapsed(`${LOG} Ollama snippet detail (collapse)`);
   console.log(
     `${LOG} Ollama snippet detail:\n` +
-    deduped.map((t, i) => `  ${t.hostname || "(no host)"} → ${snippets[i] ? `"${snippets[i].slice(0, 80)}${snippets[i].length > 80 ? "…" : ""}"` : "(no snippet)"}`).join("\n")
+    deduped.map((t, i) => `  ${t.hostname || "(no host)"} -> ${snippets[i] ? `"${snippets[i].slice(0, 80)}${snippets[i].length > 80 ? "..." : ""}"` : "(no snippet)"}`).join("\n")
   );
   console.groupEnd();
 
-  const prompt = buildUnifiedPrompt(rules, deduped, snippets);
+  const prompt = buildUnifiedPrompt(validTargets, deduped, snippets);
   const r = await generateJsonWithProgress({
     host,
     model,
@@ -527,42 +653,37 @@ export const unifiedClassifyOllama = async (unmatched, rules, host, model, runCo
 
   console.debug(`${LOG} Ollama unified classification:`, parsed);
 
-  const ruleNameByLower = new Map(
-    rules.filter((r) => r?.name).map((r) => [r.name.toLowerCase(), r.name])
+  const existingByLower = new Map(validTargets.map((t) => [t.name.trim().toLowerCase(), t.name]));
+  const liveTargetByLower = new Map(
+    validTargets
+      .filter((t) => t.isLiveGroup === true)
+      .map((t) => [t.name.trim().toLowerCase(), true]),
   );
 
-  const assignedToExisting = [];
-  const newGroupsByKey = new Map();
-  const skipped = [];
+  const { assignedToExisting, newGroups, skipped } = parseIndexedAssignments(
+    unmatched,
+    origToDeduped,
+    parsed,
+    existingByLower,
+    liveTargetByLower,
+  );
 
-  for (let i = 0; i < unmatched.length; i++) {
-    const dedupIdx = origToDeduped[i];
-    const value = parsed[dedupIdx] !== undefined ? parsed[dedupIdx] : parsed[String(dedupIdx)];
-    const raw = stripMetaPrefix(value == null ? "" : String(value).trim());
-    const lower = raw.toLowerCase();
-
-    if (!raw || lower === "skipped" || lower === "none") {
-      skipped.push(unmatched[i]);
-      continue;
-    }
-
-    const canonicalExisting = ruleNameByLower.get(lower);
-    if (canonicalExisting) {
-      assignedToExisting.push({ tabInfo: unmatched[i], groupName: canonicalExisting, similarity: 1.0 });
-      continue;
-    }
-
-    // Group by case-insensitive key so "Gaming" and "gaming" still co-cluster.
-    if (!newGroupsByKey.has(lower)) {
-      newGroupsByKey.set(lower, { name: raw, tabs: [] });
-    }
-    newGroupsByKey.get(lower).tabs.push(unmatched[i]);
-  }
-
-  // Merge pass and name-collision dedupe. No post-filter: 1-tab survivors are
-  // honored as the model's intent; `rules` seeds disambiguation names.
-  const finalized = await finalizeOllamaNewGroups([...newGroupsByKey.values()], host, model, rules, runContext);
+  // Merge pass, existing-target promotion, and name-collision dedupe.
+  const finalized = await finalizeOllamaNewGroups(
+    newGroups,
+    host,
+    model,
+    validTargets,
+    runContext,
+    { isFresh: false },
+  );
   if (finalized.aborted) return emptyPass2Result(true);
+
+  for (const promoted of finalized.promotedExisting) {
+    for (const tabInfo of promoted.tabs) {
+      pushExistingAssignment(assignedToExisting, tabInfo, promoted.name, liveTargetByLower);
+    }
+  }
 
   return { assignedToExisting, newGroups: finalized.groups, skipped };
 };
@@ -645,10 +766,10 @@ const resolveOllamaNameCollisions = async (newGroups, rules, runContext = {}) =>
 // Flat { "Original Name": "Target Name" } schema - nested arrays-of-objects
 // consistently produced bad JSON from the model. Falls back to input newGroups on any error.
 
-const mergeNewCategoriesPass = async (newGroups, host, model, runContext = {}) => {
+const mergeNewCategoriesPass = async (newGroups, host, model, runContext = {}, existingTargets = []) => {
   const { signal, onProgress } = runContext || {};
   if (signal?.aborted || !newGroups || newGroups.length < 2) return newGroups;
-  const prompt = buildMergePrompt(newGroups);
+  const prompt = buildMergePrompt(newGroups, existingTargets);
   const t0 = performance.now();
 
   const r = await generateJsonWithProgress({
@@ -681,18 +802,17 @@ const mergeNewCategoriesPass = async (newGroups, host, model, runContext = {}) =
 
   for (const [origName, targetRaw] of Object.entries(parsed)) {
     const origKey = String(origName || "").trim().toLowerCase();
-    const targetName = String(targetRaw || "").trim();
-    if (!origKey || !targetName) continue;
+    const targetName = stripMetaPrefix(String(targetRaw || "").trim());
+    const targetLower = targetName.toLowerCase();
+    if (!origKey || !targetName || targetLower === "skipped" || targetLower === "none") continue;
     const src = origByLower.get(origKey);
-    if (!src) continue;
-    if (consumed.has(origKey)) continue;
+    if (!src || consumed.has(origKey)) continue;
     consumed.add(origKey);
 
-    const targetKey = targetName.toLowerCase();
-    if (!byTarget.has(targetKey)) {
-      byTarget.set(targetKey, { name: targetName, tabs: [] });
+    if (!byTarget.has(targetLower)) {
+      byTarget.set(targetLower, { name: targetName, tabs: [] });
     }
-    byTarget.get(targetKey).tabs.push(...src.tabs);
+    byTarget.get(targetLower).tabs.push(...src.tabs);
   }
 
   const merged = [...byTarget.values()];
@@ -700,7 +820,7 @@ const mergeNewCategoriesPass = async (newGroups, host, model, runContext = {}) =
   // Defensive: any category the model omitted from the merge plan is kept as-is.
   for (const g of newGroups) {
     if (!consumed.has(g.name.toLowerCase())) {
-      console.log(`${LOG} Ollama merge-pass omitted "${g.name}" — keeping unchanged`);
+      console.log(`${LOG} Ollama merge-pass omitted "${g.name}" - keeping unchanged`);
       merged.push(g);
     }
   }
@@ -709,99 +829,48 @@ const mergeNewCategoriesPass = async (newGroups, host, model, runContext = {}) =
 
 // ─── Pass 2 drivers (public API for click-handler) ───────────────────────────
 
-/**
- * Same return shape as runPass2 in ai.mjs so applyPass2() can consume it unchanged.
- * @returns Promise<{ assignedToExisting, newGroups, skipped, failed? }>
- */
-export const runPass2Ollama = async (unmatched, rules, runContext = {}) => {
+const runOllamaPass = async (tabs, runContext, label, toastPrefix, runFn) => {
   const { signal } = runContext || {};
-  if (!unmatched?.length) return emptyPass2Result();
+  if (!tabs?.length) return emptyPass2Result();
   if (signal?.aborted) return emptyPass2Result(true);
 
   const host = getOllamaHost();
   const model = getOllamaModel();
   try {
-    const result = await unifiedClassifyOllama(unmatched, rules, host, model, runContext);
+    const result = await runFn(host, model);
     if (result?.aborted || signal?.aborted) return emptyPass2Result(true);
     return result;
   } catch (e) {
     if (signal?.aborted) return emptyPass2Result(true);
-    console.error(`${LOG} Ollama unified classification failed:`, e);
-    showToast(`Ollama classification failed: ${e.message || e}`);
-    return { ...emptyPass2Result(), skipped: unmatched, failed: e.message || String(e) };
+    console.error(`${LOG} ${label} failed:`, e);
+    showToast(`${toastPrefix}: ${e.message || e}`);
+    return { ...emptyPass2Result(), skipped: tabs, failed: e.message || String(e) };
   }
 };
+
+/**
+ * Same return shape as runPass2 in ai.mjs so applyPass2() can consume it unchanged.
+ * @returns Promise<{ assignedToExisting, newGroups, skipped, failed? }>
+ */
+export const runPass2Ollama = (unmatched, rules, runContext = {}) =>
+  runOllamaPass(
+    unmatched,
+    runContext,
+    "Ollama unified classification",
+    "Ollama classification failed",
+    (host, model) => unifiedClassifyOllama(unmatched, rules, host, model, runContext),
+  );
 
 /**
  * "Fresh Rebuild" mode - considers ALL eligible tabs and re-groups from
  * scratch, ignoring existing rules. `assignedToExisting` is always empty.
  * @returns Promise<{ assignedToExisting, newGroups, skipped, aborted?, failed? }>
  */
-export const runPass2OllamaFresh = async (allTabs, runContext = {}) => {
-  const { signal, onProgress } = runContext || {};
-  if (!allTabs?.length) return emptyPass2Result();
-  if (signal?.aborted) return emptyPass2Result(true);
-
-  const host = getOllamaHost();
-  const model = getOllamaModel();
-
-  try {
-    const { deduped, origToDeduped } = dedupByHostAndTitle(allTabs, "Ollama fresh");
-
-    const snippets = await readTabSnippets(deduped, "Ollama fresh", runContext);
-    if (signal?.aborted) return emptyPass2Result(true);
-
-    const prompt = buildFreshPrompt(deduped, snippets);
-    const r = await generateJsonWithProgress({
-      host,
-      model,
-      prompt,
-      signal,
-      onProgress,
-      stage: PROGRESS_STAGE.CLASSIFY,
-      weights: buildDedupTabWeights(origToDeduped, deduped.length),
-      total: allTabs.length,
-      message: OLLAMA_CLASSIFY_MESSAGE,
-    });
-    if (r.aborted || signal?.aborted) return emptyPass2Result(true);
-    if (!r.ok) {
-      console.error(`${LOG} Ollama fresh failed (${r.errorType}):`, r.error);
-      showToast(`Ollama fresh classification failed: ${r.error}`);
-      return { ...emptyPass2Result(), skipped: allTabs, failed: r.error };
-    }
-    const parsed = r.parsed;
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-      console.warn(`${LOG} Ollama fresh: non-object JSON, returning all as skipped`);
-      return { ...emptyPass2Result(), skipped: allTabs };
-    }
-
-    console.debug(`${LOG} Ollama fresh classification:`, parsed);
-
-    const newGroupsByKey = new Map();
-    const skipped = [];
-    for (let i = 0; i < allTabs.length; i++) {
-      const dedupIdx = origToDeduped[i];
-      const value = parsed[dedupIdx] !== undefined ? parsed[dedupIdx] : parsed[String(dedupIdx)];
-      const raw = stripMetaPrefix(value == null ? "" : String(value).trim());
-      const lower = raw.toLowerCase();
-      if (!raw || lower === "skipped" || lower === "none") {
-        skipped.push(allTabs[i]);
-        continue;
-      }
-      if (!newGroupsByKey.has(lower)) {
-        newGroupsByKey.set(lower, { name: raw, tabs: [] });
-      }
-      newGroupsByKey.get(lower).tabs.push(allTabs[i]);
-    }
-
-    // Merge pass and name-collision dedupe; no `rules` arg since Fresh Rebuild ignores rules.
-    const finalized = await finalizeOllamaNewGroups([...newGroupsByKey.values()], host, model, undefined, runContext);
-    if (finalized.aborted) return emptyPass2Result(true);
-    return { assignedToExisting: [], newGroups: finalized.groups, skipped };
-  } catch (e) {
-    if (signal?.aborted) return emptyPass2Result(true);
-    console.error(`${LOG} Ollama fresh classification failed:`, e);
-    showToast(`Ollama fresh classification failed: ${e.message || e}`);
-    return { ...emptyPass2Result(), skipped: allTabs, failed: e.message || String(e) };
-  }
-};
+export const runPass2OllamaFresh = (allTabs, runContext = {}) =>
+  runOllamaPass(
+    allTabs,
+    runContext,
+    "Ollama fresh classification",
+    "Ollama fresh classification failed",
+    (host, model) => freshClassifyOllama(allTabs, host, model, runContext),
+  );
