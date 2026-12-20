@@ -1726,3 +1726,227 @@ dialog.zao-warning-dialog::backdrop {
 @keyframes zao-spin {
   to { transform: rotate(360deg); }
 }
+
+/* === v1.1.0 T2.1: 3-Stop Gradient Popover === */
+
+.zao-our-dialog,
+dialog.zao-preview-dialog {
+  --zao-surface-row: light-dark(#ffffff, #2a2934);
+  --zao-surface-row-hover: light-dark(#f2f2f6, #32313e);
+  --zao-surface-inset: light-dark(#f4f4f8, #23222d);
+  --zao-surface-tile: light-dark(#ebebf0, #2e2d39);
+  --zao-surface-tile-hover: light-dark(#e1e1e8, #393846);
+  --zao-surface-float: light-dark(#ffffff, #2b2a36);
+  --zao-surface-hover: light-dark(rgba(21, 20, 26, 0.03), rgba(251, 251, 254, 0.038));
+
+  --zao-ink: light-dark(#15141a, #fbfbfe);
+  --zao-muted: light-dark(#565662, #b1b1c0);
+  --zao-subtle: light-dark(#646472, #9292a5);
+
+  --zao-primary: light-dark(#0061e0, #7aa2f7);
+  --zao-primary-hover: light-dark(#0250bb, #91b3fa);
+  --zao-on-primary: light-dark(#ffffff, #141926);
+  --zao-sel-bg: light-dark(rgba(0, 97, 224, 0.06), rgba(122, 162, 247, 0.1));
+  --zao-sel-border: light-dark(rgba(0, 97, 224, 0.65), rgba(122, 162, 247, 0.72));
+
+  --zao-hair: light-dark(rgba(21, 20, 26, 0.1), rgba(251, 251, 254, 0.11));
+  --zao-line-in: light-dark(rgba(21, 20, 26, 0.22), rgba(251, 251, 254, 0.2));
+  --zao-rule: light-dark(rgba(21, 20, 26, 0.14), rgba(251, 251, 254, 0.14));
+
+  --zao-seg-track: light-dark(#e3e3e9, #16151c);
+  --zao-seg-track-in: light-dark(#e6e6ec, #181720);
+  --zao-seg-on: light-dark(#ffffff, #343341);
+  --zao-seg-on-ink: light-dark(#15141a, #fbfbfe);
+  --zao-seg-ink: light-dark(#4f4f5b, #a7a7b8);
+  --zao-seg-hover: light-dark(rgba(255, 255, 255, 0.6), rgba(251, 251, 254, 0.06));
+
+  --zao-summary-bg: light-dark(#efeff4, #1a1922);
+  --zao-summary-edge: light-dark(rgba(21, 20, 26, 0.14), rgba(251, 251, 254, 0.14));
+  --zao-sw-off: light-dark(#c7c7d2, #414050);
+
+  --zao-domain-accent: light-dark(#0e7490, #5bb3d6);
+  --zao-domain-ink: light-dark(#0e5a72, #b9e4f5);
+  --zao-title-accent: light-dark(#7a3db8, #b56cff);
+  --zao-title-ink: light-dark(#54218a, #dec6ff);
+  --zao-warn-accent: light-dark(#c47400, #f0b44c);
+  --zao-warn-ink: light-dark(#6f3f00, #ffd485);
+  --zao-note-warn: light-dark(#7d4e00, #e9c96c);
+  --zao-danger: light-dark(#c50042, #e0656d);
+  --zao-danger-ink: light-dark(#8a002d, #ffd2d5);
+
+  --zao-tooltip-bg: light-dark(#1e1d26, #14131a);
+  --zao-tooltip-edge: light-dark(rgba(21, 20, 26, 0.16), rgba(251, 251, 254, 0.18));
+  --zao-tooltip-ink: #fbfbfe;
+  --zao-tooltip-muted: light-dark(#b1b1c0, #a6a6b8);
+
+  --zao-seg-shadow: 0 1px 2px rgba(21, 20, 26, 0.12), 0 0 0 1px rgba(21, 20, 26, 0.05);
+  --zao-float-shadow: 0 10px 24px rgba(21, 20, 26, 0.14);
+  --zao-tooltip-shadow: 0 8px 20px rgba(21, 20, 26, 0.24);
+}
+
+@media (prefers-color-scheme: dark) {
+  .zao-our-dialog,
+  dialog.zao-preview-dialog {
+    --zao-seg-shadow: 0 1px 2px rgba(0, 0, 0, 0.36);
+    --zao-float-shadow: 0 10px 26px rgba(0, 0, 0, 0.45);
+    --zao-tooltip-shadow: 0 8px 22px rgba(0, 0, 0, 0.5);
+  }
+}
+
+.zao-color-popover.zao-rule-popover {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+  padding: 10px;
+  background: var(--zao-surface-float, Canvas);
+  color: var(--zao-ink, CanvasText);
+  border-color: var(--zao-line-in, color-mix(in srgb, currentColor 22%, transparent));
+  box-shadow: var(--zao-float-shadow, 0 10px 24px rgba(21, 20, 26, 0.14));
+}
+
+.zao-pop-top {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.grad-preview-bar {
+  height: 10px;
+  width: 100%;
+  border-radius: 5px;
+  border: 1px solid var(--zao-hair, color-mix(in srgb, currentColor 12%, transparent));
+  box-sizing: border-box;
+}
+
+.grad-preview-bar.is-empty,
+.grad-stop-swatch.is-empty {
+  background: var(--zao-surface-inset, color-mix(in srgb, currentColor 6%, transparent));
+  border-style: dashed;
+  border-color: var(--zao-line-in, color-mix(in srgb, currentColor 24%, transparent));
+}
+
+.grad-stops-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.grad-stop-slot {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.grad-stop-swatch,
+.grad-add-stop {
+  appearance: none !important;
+  box-sizing: border-box;
+  width: 28px;
+  height: 22px;
+  padding: 0;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+
+.grad-stop-swatch {
+  border: 1px solid var(--zao-line-in, color-mix(in srgb, currentColor 22%, transparent));
+}
+
+.grad-stop-slot.is-active .grad-stop-swatch {
+  border-color: var(--zao-primary, AccentColor);
+  box-shadow: 0 0 0 1px var(--zao-primary, AccentColor);
+}
+
+/* dupe:allow centering shared across sections we must not modify in T2.1 */
+.grad-stop-remove,
+.grad-add-stop {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 1;
+}
+
+.grad-stop-remove {
+  appearance: none !important;
+  position: absolute;
+  top: -6px;
+  right: -6px;
+  width: 15px;
+  height: 15px;
+  padding: 0;
+  border-radius: 50%;
+  border: 1px solid var(--zao-line-in, color-mix(in srgb, currentColor 25%, transparent));
+  background: var(--zao-surface-float, Canvas);
+  color: var(--zao-muted, CanvasText);
+  font-size: 11px;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+
+.grad-stop-remove:hover {
+  background: var(--zao-danger, #c50042);
+  border-color: var(--zao-danger, #c50042);
+  color: #ffffff; /* dupe:allow semantic contrast on danger fill, unrelated to progress sheen */
+}
+
+.grad-add-stop {
+  border: 1px dashed var(--zao-line-in, color-mix(in srgb, currentColor 28%, transparent));
+  background: var(--zao-surface-tile, transparent);
+  color: var(--zao-muted, inherit);
+  font-size: 14px;
+}
+
+.grad-add-stop:hover {
+  background: var(--zao-surface-tile-hover, color-mix(in srgb, currentColor 10%, transparent));
+  color: var(--zao-ink, inherit);
+}
+
+.zao-rule-popover .hex-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.zao-rule-popover .zao-color-hex {
+  flex: 1 1 auto;
+  min-width: 0;
+  width: auto;
+}
+
+.grad-action-btn {
+  appearance: none;
+  border: 1px solid var(--zao-hair, color-mix(in srgb, currentColor 18%, transparent));
+  border-radius: 5px;
+  background: var(--zao-surface-tile, transparent);
+  color: var(--zao-muted, inherit);
+  font-size: 11px;
+  padding: 3px 8px;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+
+.grad-action-btn:hover {
+  background: var(--zao-surface-tile-hover, color-mix(in srgb, currentColor 10%, transparent));
+  color: var(--zao-ink, inherit);
+  border-color: var(--zao-line-in, color-mix(in srgb, currentColor 28%, transparent));
+}
+
+.grad-stop-swatch:focus-visible,
+.grad-stop-remove:focus-visible,
+.grad-add-stop:focus-visible,
+.grad-action-btn:focus-visible {
+  outline: 2px solid var(--zao-primary, AccentColor);
+  outline-offset: 1px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .grad-stop-swatch,
+  .grad-stop-remove,
+  .grad-add-stop,
+  .grad-action-btn {
+    transition: none;
+  }
+}
