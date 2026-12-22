@@ -8,6 +8,7 @@ import {
   bgForName,
   buildGradientCss,
 } from "../modules/config.mjs";
+import { SVG_NS } from "../modules/svg-icons.mjs";
 import {
   clearRuleColor,
   openRuleColorPopover,
@@ -253,7 +254,7 @@ const installTestDom = (t, { confirmImpl } = {}) => {
       return makeNode(tag);
     },
     createElementNS(ns, tag) {
-      assert.equal(ns, HTML_NS);
+      assert.ok([HTML_NS, SVG_NS].includes(ns), `unexpected namespace ${ns}`);
       return makeNode(tag);
     },
     getElementById(id) {
@@ -618,7 +619,7 @@ describe("widget.mjs Group Rules QoL", () => {
 
     const section = buildBackupRestoreSection();
     const summary = section.querySelector(".zao-backup-summary");
-    assert.equal(summary.textContent, "0 rules \u00b7 0 skip domains \u00b7 0 icons");
+    assert.equal(summary.textContent, "0 rules \u00b7 0 skipped sites \u00b7 0 icons");
 
     const runImport = async (payload) => {
       const buttons = section.querySelectorAll(".zao-backup-btn");
@@ -639,22 +640,22 @@ describe("widget.mjs Group Rules QoL", () => {
     await runImport(multiStopBackup);
     assert.match(
       confirmMessages.at(-1),
-      /Note: gradient stops were saved, but Gradient Style is currently None\./,
+      /Note: gradient colors were saved, but Gradient Style is currently None\./,
     );
-    assert.equal(summary.textContent, "1 rule \u00b7 1 skip domain \u00b7 0 icons");
+    assert.equal(summary.textContent, "1 rule \u00b7 1 skipped site \u00b7 0 icons");
 
     // In gradient mode, the quiet note must not appear.
     prefs.setStringPref(CONFIG.GRADIENT_STYLE_PREF, "left-right");
     await runImport(multiStopBackup);
     assert.doesNotMatch(
       confirmMessages.at(-1),
-      /Note: gradient stops were saved/,
+      /Note: gradient colors were saved/,
     );
 
     // _zaoRefresh picks up external pref changes.
     prefs.setStringPref(CONFIG.SKIP_DOMAINS_PREF, JSON.stringify(["a.com", "b.com"]));
     section._zaoRefresh();
-    assert.equal(summary.textContent, "1 rule \u00b7 2 skip domains \u00b7 0 icons");
+    assert.equal(summary.textContent, "1 rule \u00b7 2 skipped sites \u00b7 0 icons");
   });
 
   it("repaints swatches via _zaoSyncSwatches when gradient-style or minimal-style prefs change", (t) => {

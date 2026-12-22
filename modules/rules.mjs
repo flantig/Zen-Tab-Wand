@@ -11,6 +11,7 @@ import {
   FALLBACK_GRADIENT_STYLE,
   GRADIENT_STYLE_KEYS,
   LOG,
+  MATCH_MODE,
   PROGRESS_COLOR_PREF,
   PROGRESS_FILL_BY_TABS_PREF,
   PROGRESS_STYLE_PREF,
@@ -20,6 +21,8 @@ import {
 } from "./config.mjs";
 import {
   AI_TITLE_LEARNING_MODES,
+  CUSTOM_GROUP_NAMES,
+  CUSTOM_THINKING,
   DEFAULT_AI_EXISTING_BEHAVIOR,
   DEFAULT_AI_NEW_GROUP_BEHAVIOR,
   TRANSIENT_AI_BEHAVIOR,
@@ -247,6 +250,20 @@ export const isStrictRulesEnforced = () => {
   }
 };
 
+const readBoolPref = (pref, fallback) => {
+  try {
+    return Services.prefs.getBoolPref(pref, fallback);
+  } catch {
+    return fallback;
+  }
+};
+
+/** Whether a sort may move tabs out of groups with no saved rule. Off by default for both kinds of sort. */
+export const isBreakUpUnruledEnabled = (aiOn) =>
+  readBoolPref(aiOn ? CONFIG.BREAK_UP_AI_ON_PREF : CONFIG.BREAK_UP_AI_OFF_PREF, false);
+
+export const isKeepCollapsedEnabled = () => readBoolPref(CONFIG.KEEP_COLLAPSED_PREF, true);
+
 // Default true so rule row order and dragged pill order take effect out of the
 // box even before the user opens Sine's settings dialog.
 export const isRuleOrderSortEnabled = () => {
@@ -259,17 +276,17 @@ export const isRuleOrderSortEnabled = () => {
 
 export const getMatchMode = () => {
   try {
-    const mode = Services.prefs.getStringPref(CONFIG.MATCH_MODE_PREF, "url-then-title");
+    const mode = Services.prefs.getStringPref(CONFIG.MATCH_MODE_PREF, MATCH_MODE.URL_THEN_TITLE);
     if (
-      mode === "url-only" ||
-      mode === "title-only" ||
-      mode === "url-then-title" ||
+      mode === MATCH_MODE.URL_ONLY ||
+      mode === MATCH_MODE.TITLE_ONLY ||
+      mode === MATCH_MODE.URL_THEN_TITLE ||
       mode === "title-then-url"
     ) {
       return mode;
     }
   } catch {}
-  return "url-then-title";
+  return MATCH_MODE.URL_THEN_TITLE;
 };
 
 export const getGradientStyle = () => {
@@ -389,6 +406,33 @@ export const getAITitleLearning = () => {
   }
 };
 
+/** Read the persisted Ollama Custom selection separately from its saved controls. */
+export const isOllamaCustomActive = () => {
+  try {
+    return Services.prefs.getStringPref(CONFIG.AI_OLLAMA_CUSTOM_ACTIVE_PREF, "") === "custom";
+  } catch {
+    return false;
+  }
+};
+
+/** Unknown preference values use Off, including profiles predating Thinking. */
+export const getOllamaCustomThinking = () => {
+  try {
+    const value = Services.prefs.getStringPref(CONFIG.AI_OLLAMA_CUSTOM_THINKING_PREF, CUSTOM_THINKING.OFF);
+    if (Object.values(CUSTOM_THINKING).includes(value)) return value;
+  } catch {}
+  return CUSTOM_THINKING.OFF;
+};
+
+/** Anything but Shared, including a missing pref, names groups per batch. */
+export const getOllamaCustomGroupNames = () => {
+  try {
+    const value = Services.prefs.getStringPref(CONFIG.AI_OLLAMA_CUSTOM_GROUP_NAMES_PREF, "");
+    if (value === CUSTOM_GROUP_NAMES.SHARED) return value;
+  } catch {}
+  return CUSTOM_GROUP_NAMES.PER_BATCH;
+};
+
 export const getOllamaHost = () => {
   try {
     const v = Services.prefs.getStringPref(CONFIG.AI_OLLAMA_HOST_PREF, "").trim();
@@ -430,17 +474,39 @@ export const isLocalAIAcknowledged = () => {
 
 // Stored as a string pref (Sine's schema has no native int type); parsed and
 // clamped on read so a stray about:config edit can't break the pipeline.
-export const getLocalAIBatchSize = () => {
+// Missing, non-numeric and below-1 values give `fallback`.
+const readClampedIntPref = (name, fallback, min, max) => {
+  try {
+    const v = parseInt(Services.prefs.getStringPref(name, String(fallback)), 10);
+    if (!Number.isFinite(v) || v < 1) return fallback;
+    return Math.min(max, Math.max(min, v));
+  } catch {
+    return fallback;
+  }
+};
+
+export const getLocalAIBatchSize = () =>
+  readClampedIntPref(CONFIG.AI_LOCAL_BATCH_SIZE_PREF, CONFIG.AI_LOCAL_BATCH_SIZE_DEFAULT, 1, 200);
+
+// Group names each later Ollama batch is told about, 10 to 500.
+export const getOllamaSharedNamesLimit = () =>
+  readClampedIntPref(CONFIG.AI_OLLAMA_SHARED_NAMES_LIMIT_PREF, CONFIG.AI_OLLAMA_SHARED_NAMES_LIMIT_DEFAULT, 10, 500);
+
+/**
+ * Read the Ollama batch size pref (tabs per classification request). Accepts
+ * any positive safe integer with no upper clamp; missing or invalid values
+ * (zero, negative, fractional, non-numeric) fall back to the default of 50.
+ */
+export const getOllamaBatchSize = () => {
   try {
     const raw = Services.prefs.getStringPref(
-      CONFIG.AI_LOCAL_BATCH_SIZE_PREF,
-      String(CONFIG.AI_LOCAL_BATCH_SIZE_DEFAULT),
+      CONFIG.AI_OLLAMA_BATCH_SIZE_PREF,
+      String(CONFIG.AI_OLLAMA_BATCH_SIZE_DEFAULT),
     );
-    const v = parseInt(raw, 10);
-    if (!Number.isFinite(v) || v < 1) return CONFIG.AI_LOCAL_BATCH_SIZE_DEFAULT;
-    return Math.min(200, Math.max(1, v));
+    const v = Number(String(raw).trim());
+    return Number.isSafeInteger(v) && v >= 1 ? v : CONFIG.AI_OLLAMA_BATCH_SIZE_DEFAULT;
   } catch {
-    return CONFIG.AI_LOCAL_BATCH_SIZE_DEFAULT;
+    return CONFIG.AI_OLLAMA_BATCH_SIZE_DEFAULT;
   }
 };
 

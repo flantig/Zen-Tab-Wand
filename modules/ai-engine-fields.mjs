@@ -6,7 +6,21 @@ export const DEFAULT_AI_EXISTING_BEHAVIOR = "always-add";
 export const DEFAULT_AI_NEW_GROUP_BEHAVIOR = "auto-add";
 export const TRANSIENT_AI_BEHAVIOR = "transient";
 const FRESH_CATEGORIES_BEHAVIOR = "fresh-categories";
-const IDENTIFY_ONLY_BEHAVIOR = "identify-only";
+export const BRAINSTORM_BEHAVIOR = "brainstorm";
+export const BRAINSTORM_REVIEW_POLICY = BRAINSTORM_BEHAVIOR;
+export const IDENTIFY_ONLY_BEHAVIOR = "identify-only";
+
+export const CUSTOM_THINKING = Object.freeze({
+  OFF: "off",
+  ENABLED: "thinking",
+  FINAL_PASS: "final",
+  RECONCILE: "reconcile",
+});
+
+export const CUSTOM_GROUP_NAMES = Object.freeze({
+  PER_BATCH: "per-batch",
+  SHARED: "shared",
+});
 
 export const AI_TITLE_LEARNING_MODES = Object.freeze({
   OFF: "off",
@@ -19,6 +33,7 @@ export const AI_INTENT_PRESETS = Object.freeze({
   SORT_ONCE: "sort-once",
   FRESH_REBUILD: "fresh-rebuild",
   CUSTOM: "custom",
+  BRAINSTORM: BRAINSTORM_BEHAVIOR,
 });
 
 export const AI_NEW_GROUP_OPTIONS = {
@@ -34,6 +49,7 @@ export const AI_NEW_GROUP_OPTIONS = {
     "prompt",
     FRESH_CATEGORIES_BEHAVIOR,
     IDENTIFY_ONLY_BEHAVIOR,
+    BRAINSTORM_BEHAVIOR,
   ]),
 };
 
@@ -80,6 +96,8 @@ export const getAIEngineFieldVisibility = (engine) => {
     ollamaHost: isOllama,
     ollamaModel: isOllama,
     ollamaWarmup: isOllama,
+    ollamaBatchSize: isOllama,
+    ollamaSharedNames: isOllama,
     localBatchSize: isLocal,
   };
 };
@@ -108,13 +126,13 @@ const LOCAL_WAND_SUMMARIES = {
   [TRANSIENT_AI_BEHAVIOR]:
     "Saved rules sort known tabs first. Built-in AI groups unmatched tabs for this run only and never modifies saved rules.",
   [DEFAULT_AI_NEW_GROUP_BEHAVIOR]:
-    "Saved rules sort known tabs first. Built-in AI moves existing matches silently (saving their domains) and opens a preview when creating brand-new groups.",
+    "Saved rules sort known tabs first. Built-in AI moves existing matches silently (saving their sites) and opens a preview when creating brand-new groups.",
 };
 
 const TITLE_LEARNING_SUFFIXES = {
-  [AI_TITLE_LEARNING_MODES.SIMPLE]: " It also proposes keyword rules from tab titles.",
+  [AI_TITLE_LEARNING_MODES.SIMPLE]: " It also suggests title keywords from tab titles.",
   [AI_TITLE_LEARNING_MODES.COMPLEX]:
-    " It also proposes keyword rules from cached titles and page descriptions (zero network).",
+    " It also suggests title keywords using page titles and descriptions your browser already has.",
 };
 
 /**
@@ -130,6 +148,7 @@ export const detectAIIntentPreset = ({
 } = {}) => {
   if (customForced) return AI_INTENT_PRESETS.CUSTOM;
   const ng = getEffectiveNewGroupBehavior(engine, newGroupBehavior);
+  if (engine === "ollama" && ng === BRAINSTORM_BEHAVIOR) return AI_INTENT_PRESETS.BRAINSTORM;
   if (ng === FRESH_CATEGORIES_BEHAVIOR || ng === IDENTIFY_ONLY_BEHAVIOR) {
     return AI_INTENT_PRESETS.FRESH_REBUILD;
   }
@@ -175,6 +194,8 @@ export const applyAIIntentPreset = (
         customForced: false,
         newGroupBehavior: lastRebuildPreview ? IDENTIFY_ONLY_BEHAVIOR : FRESH_CATEGORIES_BEHAVIOR,
       };
+    case AI_INTENT_PRESETS.BRAINSTORM:
+      return engine === "ollama" ? { customForced: false, newGroupBehavior: BRAINSTORM_BEHAVIOR } : {};
     case AI_INTENT_PRESETS.CUSTOM:
     default:
       return { customForced: true };
@@ -193,14 +214,15 @@ export const getTitleLearningPauseReason = ({
 } = {}) => {
   if (engine !== "ollama") return null;
   const ng = getEffectiveNewGroupBehavior(engine, newGroupBehavior);
+  if (ng === BRAINSTORM_BEHAVIOR) return "Brainstorm pauses keyword learning. Your choice stays saved.";
   if (ng === FRESH_CATEGORIES_BEHAVIOR || ng === IDENTIFY_ONLY_BEHAVIOR) {
-    return "Paused while Auto-Tidying all tabs. Your choice stays saved.";
+    return "Not used in Auto-Tidy mode, which skips saved rules. Your choice stays saved.";
   }
   if (ng === "prompt") {
-    return "Paused in Zen edit dialog mode because no preview modal runs. Your choice stays saved.";
+    return "Not used with Zen's group editor, which shows no preview. Your choice is saved.";
   }
   if (ng === TRANSIENT_AI_BEHAVIOR && existingBehavior === TRANSIENT_AI_BEHAVIOR) {
-    return "Paused while sorting once without saving. Your choice stays saved.";
+    return "Not used in Sort once mode, which saves nothing. Your choice stays saved.";
   }
   return null;
 };
@@ -249,6 +271,12 @@ export const getWandSummary = ({
       ? TITLE_LEARNING_SUFFIXES[titleLearning]
       : "";
 
+  if (ng === BRAINSTORM_BEHAVIOR) {
+    return {
+      sentence: "Brainstorm takes a slower, closer look at all your tabs, then shows a plan. Nothing moves until you click Apply.",
+      note: "Saving rules is optional. Needs a model that supports Thinking.",
+    };
+  }
   if (ng === IDENTIFY_ONLY_BEHAVIOR) {
     return {
       sentence:
@@ -266,21 +294,21 @@ export const getWandSummary = ({
   if (ng === "prompt") {
     return {
       sentence:
-        "Saved rules sort known tabs first. Ollama creates each new group and opens Zen's edit dialog; domain rules are not written silently.",
+        "Saved rules sort known tabs first. Ollama creates each new group and opens Zen's edit dialog; sites are not saved without your review.",
       note,
     };
   }
   if (ng === TRANSIENT_AI_BEHAVIOR && existingBehavior === TRANSIENT_AI_BEHAVIOR) {
     return {
       sentence:
-        "Saved rules sort known tabs first. Ollama groups unmatched tabs for this run only with no preview modal and no saved rule changes.",
+        "Saved rules sort known tabs first. Ollama groups unmatched tabs for this run only with no preview and no saved rule changes.",
       note,
     };
   }
   if (ng === TRANSIENT_AI_BEHAVIOR && existingBehavior === DEFAULT_AI_EXISTING_BEHAVIOR) {
     return {
       sentence:
-        "Saved rules sort known tabs first. Ollama opens a preview to approve saving domains for existing matches; brand-new groups stay temporary." +
+        "Saved rules sort known tabs first. Ollama opens a preview to approve saving sites for existing matches; brand-new groups stay temporary." +
         tlSuffix,
       note: null,
     };
@@ -288,14 +316,14 @@ export const getWandSummary = ({
   if (ng === DEFAULT_AI_NEW_GROUP_BEHAVIOR && existingBehavior === TRANSIENT_AI_BEHAVIOR) {
     return {
       sentence:
-        "Saved rules sort known tabs first. Ollama moves existing matches once without saving domains and opens a preview to approve new groups." +
+        "Saved rules sort known tabs first. Ollama moves existing matches once without saving sites and opens a preview to approve new groups." +
         tlSuffix,
       note: null,
     };
   }
   return {
     sentence:
-      "Saved rules sort known tabs first. Ollama organizes leftovers, then opens a preview so you can approve new groups and saved domain rules before anything changes." +
+      "Your rules sort first. The AI then suggests groups for the rest, and you approve them before those tabs move." +
       tlSuffix,
     note: null,
   };

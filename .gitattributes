@@ -1,2 +1,4 @@
 tests/ export-ignore
 tools/ export-ignore
+docs/handoff-2026-12-20.md export-ignore
+docs/ollama-batching-plan.md export-ignore

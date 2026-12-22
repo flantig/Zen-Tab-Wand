@@ -185,11 +185,11 @@ export { findExistingGroup as findGroupByLabel };
 // after its work is done so newly-added tabs join the collapse properly).
 export const expandIfCollapsed = (groupEl) => {
   if (!groupEl?.isConnected) return false;
-  if (!groupEl.hasAttribute("collapsed")) return false;
+  if (!groupEl.hasAttribute(COLLAPSED_ATTR)) return false;
   let didFlip = false;
   try { groupEl.collapsed = false; didFlip = true; } catch {}
   if (!didFlip) {
-    try { groupEl.removeAttribute("collapsed"); } catch {}
+    try { groupEl.removeAttribute(COLLAPSED_ATTR); } catch {}
     // Property setter wasn't available; manually clear aria-hidden so the
     // newly-visible tabs don't stay invisibly hidden by our CSS rule.
     for (const tab of groupEl.querySelectorAll(`tab[${ARIA_HIDDEN_ATTR}]`)) {
@@ -209,7 +209,7 @@ export const collapseGroup = (groupEl) => {
   let didFlip = false;
   try { groupEl.collapsed = true; didFlip = true; } catch {}
   if (!didFlip) {
-    try { groupEl.setAttribute("collapsed", ""); } catch {}
+    try { groupEl.setAttribute(COLLAPSED_ATTR, ""); } catch {}
     // Fallback aria-hidden if property setter wasn't available
     for (const tab of groupEl.querySelectorAll("tab")) {
       if (!tab.hasAttribute("selected")) {
@@ -299,9 +299,9 @@ export const applyGroupColor = (groupEl, color) => {
     try {
       const invert = `color-mix(in srgb, ${color} ${CONFIG.HEX_INVERT_MIX_PERCENT}%, white)`;
       const pale = `color-mix(in srgb, ${color} ${CONFIG.HEX_PALE_MIX_PERCENT}%, white)`;
-      groupEl.style.setProperty("--tab-group-color", color, "important");
+      groupEl.style.setProperty("--tab-group-color", color, "important"); // dupe:allow CSS priority keyword
       groupEl.style.setProperty("--tab-group-color-invert", invert, "important");
-      groupEl.style.setProperty("--tab-group-color-pale", pale, "important");
+      groupEl.style.setProperty("--tab-group-color-pale", pale, "important"); // dupe:allow CSS priority keyword
       groupEl.style.setProperty("--tab-group-line-color", color, "important");
       console.debug(`${LOG} colored "${groupEl.getAttribute("label")}" → ${color} (hex)`);
     } catch (e) {
@@ -587,13 +587,14 @@ export const moveUngroupedToTop = (workspaceId) => {
 /**
  * Move every tab (or nested split-view unit) out of any folder tab-group in
  * `workspaceId` whose label isn't in the current rule set to the top of the
- * workspace's tab list, then remove the now-empty group.
+ * workspace's tab list, then remove the now-empty group. `keepCollapsed`
+ * leaves collapsed groups untouched.
  *
  * @returns {{ dissolved, ungrouped }} where:
  *   dissolved - number of stale groups whose <tab-group> element was removed
  *   ungrouped - number of units (tabs or split-view containers) moved out
  */
-export const dissolveStaleGroups = (workspaceId, rules) => {
+export const dissolveStaleGroups = (workspaceId, rules, { keepCollapsed = false } = {}) => {
   if (!workspaceId) return { dissolved: 0, ungrouped: 0 };
 
   const ruleNames = new Set(rules.map((r) => r.name));
@@ -611,6 +612,7 @@ export const dissolveStaleGroups = (workspaceId, rules) => {
     if (!groupEl.isConnected) continue;
     const label = groupEl.getAttribute("label");
     if (isUnsetLabel(label) || ruleNames.has(label)) continue;
+    if (keepCollapsed && groupEl.hasAttribute(COLLAPSED_ATTR)) continue;
 
     const units = collectGroupMoveUnits(groupEl, workspaceId);
     const wasCollapsed = units.length > 0 && expandIfCollapsed(groupEl);
@@ -785,11 +787,13 @@ export const dissolveEmptyGroups = (workspaceId) => {
  * Merge folder tab-groups in `workspaceId` that share a label.
  * First DOM-order occurrence is the canonical winner; tabs and nested
  * split-view containers from later duplicates move into it (split views move
- * intact as whole units), then empty duplicates are removed.
+ * intact as whole units), then empty duplicates are removed. With
+ * `keepCollapsed`, a merge involving any collapsed copy ends collapsed, so the
+ * break-up pass still skips it.
  *
  * @returns {{ mergedLabels, tabsMoved }}
  */
-export const consolidateDuplicateGroups = (workspaceId) => {
+export const consolidateDuplicateGroups = (workspaceId, { keepCollapsed = false } = {}) => {
   if (!workspaceId) return { mergedLabels: 0, tabsMoved: 0 };
 
   const groups = getWorkspaceFolderGroups(workspaceId);
@@ -812,6 +816,7 @@ export const consolidateDuplicateGroups = (workspaceId) => {
     const canonicalContainer = getGroupBodyContainer(canonical);
     const wasCollapsed = expandIfCollapsed(canonical);
     let movedThisLabel = 0;
+    let dupProtected = false;
 
     for (let i = 1; i < groupEls.length; i++) {
       const dup = groupEls[i];
@@ -819,6 +824,7 @@ export const consolidateDuplicateGroups = (workspaceId) => {
 
       const dupUnits = collectGroupMoveUnits(dup, workspaceId);
       const dupWasCollapsed = dupUnits.length > 0 && expandIfCollapsed(dup);
+      dupProtected ||= dupWasCollapsed;
       for (const unit of dupUnits) {
         if (!unit.isConnected) continue;
         try {
@@ -843,7 +849,7 @@ export const consolidateDuplicateGroups = (workspaceId) => {
       }
     }
 
-    if (wasCollapsed) collapseGroup(canonical);
+    if (wasCollapsed || (keepCollapsed && dupProtected)) collapseGroup(canonical);
     mergedLabels++;
     totalTabsMoved += movedThisLabel;
     console.log(`${LOG} consolidated ${groupEls.length} "${label}" groups -> 1 (moved ${movedThisLabel} item(s))`);
@@ -861,13 +867,13 @@ export const consolidateDuplicateGroups = (workspaceId) => {
 export const performTabTreeMove = (element, domMoveFn) => {
   const browser = globalThis.gBrowser;
   const moveApi =
-    typeof browser?.handleTabMove === "function"
+    typeof browser?.handleTabMove === "function" // dupe:allow JS typeof operator tag
       ? browser.handleTabMove.bind(browser)
       : typeof browser?.zenHandleTabMove === "function"
         ? browser.zenHandleTabMove.bind(browser)
         : null;
   const tag = element?.tagName?.toLowerCase();
-  const isContainer = tag === "tab-group" || tag === "tab-split-view-wrapper";
+  const isContainer = tag === TAB_GROUP_TAG || tag === "tab-split-view-wrapper";
   const hasTabs = !isContainer || (element.tabs ? element.tabs.length > 0 : Boolean(element.querySelector?.("tab")));
   if (moveApi && hasTabs) {
     moveApi(element, domMoveFn);
@@ -879,7 +885,7 @@ export const performTabTreeMove = (element, domMoveFn) => {
 const isWorkspaceFolderGroup = (el, escapedWs) =>
   Boolean(
     el?.isConnected &&
-    el.tagName?.toLowerCase() === "tab-group" &&
+    el.tagName?.toLowerCase() === TAB_GROUP_TAG &&
     !el.pinned &&
     !el.hasAttribute("split-view-group") &&
     el.querySelector(`tab[zen-workspace-id="${escapedWs}"]`)

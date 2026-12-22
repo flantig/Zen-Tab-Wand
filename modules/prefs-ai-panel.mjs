@@ -17,13 +17,24 @@ import {
   getAINewGroupBehavior,
   getAITitleLearning,
   getLocalAIBatchSize,
+  getOllamaHost,
+  getOllamaCustomGroupNames,
+  getOllamaCustomThinking,
+  isOllamaCustomActive,
   getOllamaModel,
+  readSkipDomainsPref,
   isOllamaWarmupEnabled,
 } from "./rules.mjs";
-import { splitRowLabel } from "./prefs-tabs.mjs";
+import { makeDrawer, openWebTab, splitRowLabel } from "./prefs-tabs.mjs";
+import { svgIcon } from "./svg-icons.mjs";
+import { getEligibleTabs, isSkippedDomainTab } from "./tabs.mjs";
+import { checkOllamaThinking, describeThinkingRequirement, normalizeOllamaHost } from "./ollama-transport.mjs";
 import {
   AI_INTENT_PRESETS,
   AI_TITLE_LEARNING_MODES,
+  BRAINSTORM_BEHAVIOR,
+  CUSTOM_GROUP_NAMES,
+  CUSTOM_THINKING,
   DEFAULT_AI_EXISTING_BEHAVIOR,
   DEFAULT_AI_NEW_GROUP_BEHAVIOR,
   TRANSIENT_AI_BEHAVIOR,
@@ -32,11 +43,12 @@ import {
   getEffectiveNewGroupBehavior,
   getTitleLearningPauseReason,
   getWandSummary,
+  IDENTIFY_ONLY_BEHAVIOR,
 } from "./ai-engine-fields.mjs";
 
 const PREF_CHANGED_TOPIC = "nsPref:changed";
 const COUNTDOWN_SECONDS = 3;
-const REBUILD_MODES = new Set(["identify-only", "fresh-categories"]);
+const REBUILD_MODES = new Set([IDENTIFY_ONLY_BEHAVIOR, "fresh-categories"]);
 const UNMATCHED_MODES = new Set([
   DEFAULT_AI_NEW_GROUP_BEHAVIOR,
   TRANSIENT_AI_BEHAVIOR,
@@ -53,7 +65,7 @@ const ENGINE_OPTIONS = [
   [
     "ollama",
     "Ollama",
-    "Runs a local LLM on your machine. Best naming and rule suggestions; requires Ollama running.",
+    "Uses an AI model you run with Ollama. Best group names. Ollama must be running.",
   ],
 ];
 
@@ -62,32 +74,48 @@ const ENGINE_SUBTITLES = new Map(ENGINE_OPTIONS.map(([id, , sub]) => [id, sub]))
 const OFF_STATE_TEXT =
   "AI sorting is turned off. Only the Group Rules table above moves tabs. Pick Built-in AI or Ollama above to organize unmatched tabs.";
 
+const REPO_URL = "https://github.com/flantig/Zen-Tab-Wand";
+const LLM_GUIDE_URL = "https://pelicanhouse.cc/zen-tab-wand/manual/llm-settings";
+
+const DRAWER_TIP_TEXT =
+  "Speed depends on your computer and model. Brainstorm can take several minutes. If it never finishes, see the";
+
 const INTENT_CARDS = [
   {
     id: AI_INTENT_PRESETS.REVIEW_LEARN,
     title: "Review & Learn",
+    icon: "memo",
     desc: (engine) =>
       engine === "local"
         ? "Moves existing rule matches silently; opens a preview when inventing new groups."
-        : "Preview AI suggestions and save kept groups and domains as reusable rules.",
+        : "Preview AI suggestions and save kept groups and sites as reusable rules.",
   },
   {
     id: AI_INTENT_PRESETS.SORT_ONCE,
     title: "Sort Once",
+    icon: "one",
     desc: () =>
       "Group unmatched tabs for this run only. Never adds or modifies saved rules.",
   },
   {
     id: AI_INTENT_PRESETS.FRESH_REBUILD,
     title: "Auto-Tidy",
+    icon: "broom",
     desc: () =>
       "Like Arc's Tidy: ignores saved rules and re-sorts every tab into fresh groups.",
   },
   {
+    id: AI_INTENT_PRESETS.BRAINSTORM,
+    title: "Brainstorm",
+    icon: "brain",
+    desc: () => "A thorough one-off sort of all your tabs. Takes a while.",
+  },
+  {
     id: AI_INTENT_PRESETS.CUSTOM,
     title: "Custom",
+    icon: "wrench",
     desc: () =>
-      "Mix separate rules for scope, existing groups, new groups, and previews.",
+      "Choose each option yourself.",
   },
 ];
 
@@ -97,7 +125,7 @@ const SCOPE_OPTIONS = [
 ];
 
 const EXISTING_OPTIONS = [
-  [DEFAULT_AI_EXISTING_BEHAVIOR, "Review & save domain"],
+  [DEFAULT_AI_EXISTING_BEHAVIOR, "Review & save site"],
   [TRANSIENT_AI_BEHAVIOR, "Move once"],
 ];
 
@@ -114,11 +142,11 @@ const TITLE_LEARNING_OPTIONS = [
 ];
 
 const TITLE_LEARNING_CAPTIONS = {
-  [AI_TITLE_LEARNING_MODES.OFF]: "Does not propose keyword rules from tab titles.",
+  [AI_TITLE_LEARNING_MODES.OFF]: "Does not suggest title keywords.",
   [AI_TITLE_LEARNING_MODES.SIMPLE]:
-    "Fast local scan of repeated words in tab titles. Review suggestions in the preview modal.",
+    "Suggests keywords from words repeated in tab titles. You review them in the preview.",
   [AI_TITLE_LEARNING_MODES.COMPLEX]:
-    "Zero-network local metadata only: cached page info, history cache, and tab descriptions. Never wakes sleeping tabs.",
+    "Uses page details your browser already has. Nothing is downloaded and sleeping tabs stay asleep.",
 };
 
 const HIDDEN_AI_PREFS = [
@@ -126,12 +154,15 @@ const HIDDEN_AI_PREFS = [
   CONFIG.AI_TITLE_LEARNING_PREF,
   CONFIG.AI_EXISTING_BEHAVIOR_PREF,
   CONFIG.AI_NEW_GROUP_BEHAVIOR_PREF,
+  CONFIG.AI_OLLAMA_CUSTOM_GROUP_NAMES_PREF,
 ];
 
 const DRAWER_OLLAMA_PREFS = [
   CONFIG.AI_OLLAMA_HOST_PREF,
   CONFIG.AI_OLLAMA_MODEL_PREF,
   CONFIG.AI_OLLAMA_WARMUP_PREF,
+  CONFIG.AI_OLLAMA_BATCH_SIZE_PREF,
+  CONFIG.AI_OLLAMA_SHARED_NAMES_LIMIT_PREF,
 ];
 
 const DRAWER_LOCAL_PREFS = [CONFIG.AI_LOCAL_BATCH_SIZE_PREF];
@@ -140,7 +171,18 @@ const AI_OBSERVED_PREFS = [
   ...HIDDEN_AI_PREFS,
   ...DRAWER_OLLAMA_PREFS,
   ...DRAWER_LOCAL_PREFS,
+  CONFIG.SKIP_DOMAINS_PREF,
+  CONFIG.AI_OLLAMA_CUSTOM_ACTIVE_PREF,
+  CONFIG.AI_OLLAMA_CUSTOM_THINKING_PREF,
 ];
+
+// Custom stays active only while a choice the sort run reads differs from its default.
+const customActiveValue = (
+  thinking = getOllamaCustomThinking(),
+  groupNames = getOllamaCustomGroupNames(),
+) => (thinking !== CUSTOM_THINKING.OFF || groupNames === CUSTOM_GROUP_NAMES.SHARED
+  ? AI_INTENT_PRESETS.CUSTOM
+  : "");
 
 let aiPrefObserver = null;
 let isWritingPrefs = false;
@@ -185,7 +227,7 @@ const ensureAIPrefObserver = () => {
       if (!AI_OBSERVED_PREFS.includes(data)) return;
       for (const listener of [...activeSyncListeners]) {
         if (!listener.panel?.isConnected) {
-          activeSyncListeners.delete(listener);
+          listener.panel._zaoDispose();
           continue;
         }
         listener.sync();
@@ -274,12 +316,27 @@ const showAckModal = ({ ackPref, contentNodes, logTag }) => {
   }
 };
 
-const makeWarningLink = () => {
-  const link = h("a", { class: "zao-warning-link", text: "See the model guide" });
-  link.href = "https://github.com/flantig/Zen-Tab-Wand";
+const makeExternalLink = (text, href) => {
+  const link = h("a", { class: "zao-warning-link", text });
+  link.href = href;
   link.target = "_blank";
   link.rel = "noopener noreferrer";
+  link.addEventListener("click", (event) => {
+    event.preventDefault();
+    openWebTab(href);
+  });
   return link;
+};
+
+const makeWarningLink = () => makeExternalLink("See the model guide", LLM_GUIDE_URL);
+
+// Last row of the "Connection & model" drawer.
+const makeDrawerTip = () => {
+  const row = h("div", { class: "zao-gi is-stack zao-ai-drawer-tip" });
+  const caption = h("p", { class: "zao-ai-caption", text: `${DRAWER_TIP_TEXT} ` });
+  caption.appendChild(makeExternalLink("LLM settings guide", LLM_GUIDE_URL));
+  row.appendChild(caption);
+  return row;
 };
 
 const makeWarningItem = (lead, body, trailingNodes = []) => {
@@ -327,36 +384,17 @@ const maybeShowOllamaWarning = () => {
 const maybeShowLocalWarning = () => {
   const title = h("h3", {
     class: "zao-warning-title",
-    text: "Heads up: Local AI runs inside Firefox",
+    text: "Heads up: Built-in AI runs inside Zen",
   });
   const lead = h("p", { class: "zao-warning-lead" });
-  lead.appendChild(document.createTextNode("The Local engine uses "));
-  lead.appendChild(h("strong", { text: "Firefox's built-in ML model" }));
-  lead.appendChild(document.createTextNode(" - no extra setup, but it runs inside the browser."));
-
-  const list = h("ul", { class: "zao-warning-list" });
-  list.appendChild(
-    makeWarningItem(
-      "Risk: ",
-      "with hundreds of tabs, the AI pass can briefly spike CPU and lag the browser.",
-    ),
-  );
-  list.appendChild(
-    makeWarningItem(
-      "Limited: ",
-      "creates simpler hostname/intent-based groups than Ollama.",
-    ),
-  );
-  list.appendChild(
-    makeWarningItem("Want stronger results? ", "Try Ollama for cluster-and-name. ", [
-      makeWarningLink(),
-      document.createTextNode("."),
-    ]),
-  );
+  lead.appendChild(document.createTextNode(
+    "Built-in AI runs inside Zen, with nothing to install. Hundreds of tabs may slow the browser for a moment. Its groups are simpler than Ollama's. ",
+  ));
+  lead.appendChild(makeWarningLink());
 
   showAckModal({
     ackPref: CONFIG.LOCAL_ACKNOWLEDGED_PREF,
-    contentNodes: [title, lead, list],
+    contentNodes: [title, lead],
     logTag: "local-warning",
   });
 };
@@ -423,6 +461,23 @@ const makeInlineSubRow = (labelText, controlNode) => {
 };
 
 /**
+ * Count the same eligible, non-skipped tabs as the wand using its browser
+ * window. Settings can be hosted in an about:preferences content document.
+ */
+const countOrganizableTabs = (dialog) => {
+  const ownWindow = dialog.ownerGlobal || globalThis.window;
+  const browserWindow = ownWindow?.gZenWorkspaces
+    ? ownWindow
+    : ownWindow?.browsingContext?.top?.embedderElement?.ownerGlobal ||
+      globalThis.Services?.wm?.getMostRecentWindow?.("navigator:browser");
+  const workspaceId = browserWindow?.gZenWorkspaces?.activeWorkspace;
+  if (!workspaceId) return 0;
+  const patterns = readSkipDomainsPref();
+  return getEligibleTabs(workspaceId, browserWindow.gBrowser).tabs
+    .filter((tab) => !isSkippedDomainTab(tab, patterns)).length;
+};
+
+/**
  * Build the Proposal B AI Sorting panel, hide the 4 native mode/engine dropdown
  * rows in `.zao-hidden-native-prefs`, and reparent the 4 connection/performance
  * rows into `<details class="zao-ai-drawer">`. Returns the panel root with a
@@ -436,6 +491,7 @@ export const buildAIPanel = (dialog, { findPrefRow } = {}) => {
   let customForced = false;
   let lastUnmatchedAction = DEFAULT_AI_NEW_GROUP_BEHAVIOR;
   let lastRebuildPreview = true;
+  let thinkingCheck = null;
 
   const rememberModeFromPrefs = () => {
     const engine = getAIEngine();
@@ -444,7 +500,7 @@ export const buildAIPanel = (dialog, { findPrefRow } = {}) => {
       DEFAULT_AI_NEW_GROUP_BEHAVIOR,
     );
     const ng = getEffectiveNewGroupBehavior(engine, rawNewGroup);
-    if (ng === "identify-only") lastRebuildPreview = true;
+    if (ng === IDENTIFY_ONLY_BEHAVIOR) lastRebuildPreview = true;
     else if (ng === "fresh-categories") lastRebuildPreview = false;
     else if (UNMATCHED_MODES.has(ng)) lastUnmatchedAction = ng;
   };
@@ -489,6 +545,7 @@ export const buildAIPanel = (dialog, { findPrefRow } = {}) => {
     radioDot.setAttribute("aria-hidden", "true");
     const copyWrap = h("span", { class: "zao-intent-copy" });
     const titleEl = h("span", { class: "zao-intent-title", text: card.title });
+    titleEl.appendChild(svgIcon(card.icon));
     const descEl = h("span", { class: "zao-intent-desc" });
     copyWrap.appendChild(titleEl);
     copyWrap.appendChild(descEl);
@@ -496,14 +553,21 @@ export const buildAIPanel = (dialog, { findPrefRow } = {}) => {
     btn.appendChild(copyWrap);
     btn.addEventListener("click", () => {
       const engine = getAIEngine();
+      if (btn.hidden) return;
       const patch = applyAIIntentPreset(card.id, { engine, lastRebuildPreview });
       customForced = Boolean(patch.customForced);
       const writes = [];
+      if (engine === "ollama") {
+        writes.push([CONFIG.AI_OLLAMA_CUSTOM_ACTIVE_PREF, customForced ? customActiveValue() : ""]);
+      }
       if (patch.newGroupBehavior !== undefined) {
         writes.push([CONFIG.AI_NEW_GROUP_BEHAVIOR_PREF, patch.newGroupBehavior]);
         if (UNMATCHED_MODES.has(patch.newGroupBehavior)) {
           lastUnmatchedAction = patch.newGroupBehavior;
         }
+      }
+      if (customForced && getAINewGroupBehavior() === BRAINSTORM_BEHAVIOR) {
+        writes.push([CONFIG.AI_NEW_GROUP_BEHAVIOR_PREF, lastUnmatchedAction]);
       }
       if (patch.existingBehavior !== undefined) {
         writes.push([CONFIG.AI_EXISTING_BEHAVIOR_PREF, patch.existingBehavior]);
@@ -514,6 +578,17 @@ export const buildAIPanel = (dialog, { findPrefRow } = {}) => {
     intentGrid.appendChild(btn);
     intentCards.set(card.id, { btn, descEl, card });
   }
+  intentGrid.addEventListener("keydown", (event) => {
+    const visible = [...intentCards.values()].map(({ btn }) => btn).filter((btn) => !btn.hidden);
+    const current = visible.indexOf(event.target);
+    if (current < 0) return;
+    const direction = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[event.key];
+    if (!direction) return;
+    event.preventDefault();
+    const next = visible[(current + direction + visible.length) % visible.length];
+    next.focus();
+    next.click();
+  });
   activeWrap.appendChild(intentHeading);
   activeWrap.appendChild(intentGrid);
 
@@ -528,10 +603,10 @@ export const buildAIPanel = (dialog, { findPrefRow } = {}) => {
   previewSwitchBtn.setAttribute("aria-checked", "true");
   previewSwitchBtn.addEventListener("click", () => {
     const ng = getAINewGroupBehavior();
-    const nextPreview = ng !== "identify-only";
+    const nextPreview = ng !== IDENTIFY_ONLY_BEHAVIOR;
     lastRebuildPreview = nextPreview;
     writePrefsBatch(
-      [[CONFIG.AI_NEW_GROUP_BEHAVIOR_PREF, nextPreview ? "identify-only" : "fresh-categories"]],
+      [[CONFIG.AI_NEW_GROUP_BEHAVIOR_PREF, nextPreview ? IDENTIFY_ONLY_BEHAVIOR : "fresh-categories"]],
       syncPanel,
     );
   });
@@ -546,7 +621,7 @@ export const buildAIPanel = (dialog, { findPrefRow } = {}) => {
       const nextMode =
         scope === "rebuild"
           ? lastRebuildPreview
-            ? "identify-only"
+            ? IDENTIFY_ONLY_BEHAVIOR
             : "fresh-categories"
           : getEffectiveNewGroupBehavior(engine, lastUnmatchedAction);
       writePrefsBatch([[CONFIG.AI_NEW_GROUP_BEHAVIOR_PREF, nextMode]], syncPanel);
@@ -579,9 +654,47 @@ export const buildAIPanel = (dialog, { findPrefRow } = {}) => {
   const newGroupRow = makeInlineSubRow("New groups", newGroupSeg.group);
   subPanel.appendChild(newGroupRow.row);
 
+  const thinkingSeg = makeSegGroup(
+    "Thinking",
+    [
+      [CUSTOM_THINKING.OFF, "Off"],
+      [CUSTOM_THINKING.ENABLED, "Per batch"],
+      [CUSTOM_THINKING.FINAL_PASS, "Final pass"],
+      [CUSTOM_THINKING.RECONCILE, "Both"],
+    ],
+    (mode) => {
+      writePrefsBatch([
+        [CONFIG.AI_OLLAMA_CUSTOM_THINKING_PREF, mode],
+        [CONFIG.AI_OLLAMA_CUSTOM_ACTIVE_PREF, customActiveValue(mode)],
+      ], syncPanel);
+    },
+    { compact: true },
+  );
+  const thinkingRow = makeInlineSubRow("Thinking", thinkingSeg.group);
+  setText(thinkingRow.desc, "Lets the model reason longer before answering. Slower.");
+  subPanel.appendChild(thinkingRow.row);
+
+  const groupNamesSeg = makeSegGroup(
+    "Group names",
+    [
+      [CUSTOM_GROUP_NAMES.PER_BATCH, "Per batch"],
+      [CUSTOM_GROUP_NAMES.SHARED, "Shared"],
+    ],
+    (mode) => {
+      writePrefsBatch([
+        [CONFIG.AI_OLLAMA_CUSTOM_GROUP_NAMES_PREF, mode],
+        [CONFIG.AI_OLLAMA_CUSTOM_ACTIVE_PREF, customActiveValue(undefined, mode)],
+      ], syncPanel);
+    },
+    { compact: true },
+  );
+  const groupNamesRow = makeInlineSubRow("Group names", groupNamesSeg.group);
+  setText(groupNamesRow.desc, "Shared reuses names across batches, giving fewer groups on large sets.");
+  subPanel.appendChild(groupNamesRow.row);
+
   // 3c. Learn keyword rules from tabs (Ollama only).
   const titleLearningSeg = makeSegGroup(
-    "Learn keyword rules from tabs",
+    "Suggest title keywords",
     TITLE_LEARNING_OPTIONS,
     (val) => {
       writePrefsBatch([[CONFIG.AI_TITLE_LEARNING_PREF, val]], syncPanel);
@@ -589,7 +702,7 @@ export const buildAIPanel = (dialog, { findPrefRow } = {}) => {
     { compact: true },
   );
   const titleLearningBlock = makeFieldBlock(
-    "Learn keyword rules from tabs",
+    "Suggest title keywords",
     titleLearningSeg.group,
   );
   activeWrap.appendChild(titleLearningBlock.block);
@@ -605,23 +718,17 @@ export const buildAIPanel = (dialog, { findPrefRow } = {}) => {
   wandSummary.appendChild(wandHeading);
   wandSummary.appendChild(wandText);
   wandSummary.appendChild(wandNote);
+  const timingNote = h("p", {
+    class: "zao-wand-note zao-wand-timing",
+    text: "With more than 100 eligible tabs, Ollama can take several minutes depending on your hardware and model.",
+  });
+  const thinkingNote = h("p", { class: "zao-wand-note zao-wand-thinking" });
+  wandSummary.appendChild(timingNote);
+  wandSummary.appendChild(thinkingNote);
   panel.appendChild(wandSummary);
 
-  // 5. Collapsible <details> drawer reparenting the 4 native connection/perf rows.
-  const drawer = h("details", { class: "zao-ai-drawer" });
-  const drawerSummary = h("summary", { class: "zao-ai-drawer-summary" });
-  const drawerText = h("span", { class: "zao-ai-drawer-text" });
-  const drawerTitle = h("span", { class: "zao-ai-drawer-title" });
-  const drawerMeta = h("span", { class: "zao-ai-drawer-meta" });
-  drawerText.appendChild(drawerTitle);
-  drawerText.appendChild(drawerMeta);
-  const drawerChev = h("span", { class: "zao-ai-drawer-chev", text: "\u25be" });
-  drawerChev.setAttribute("aria-hidden", "true");
-  drawerSummary.appendChild(drawerText);
-  drawerSummary.appendChild(drawerChev);
-  const drawerBody = h("div", { class: "zao-ai-drawer-body zao-glist" });
-  drawer.appendChild(drawerSummary);
-  drawer.appendChild(drawerBody);
+  // 5. Collapsible <details> drawer reparenting the native connection/perf rows.
+  const { drawer, title: drawerTitle, meta: drawerMeta, body: drawerBody } = makeDrawer();
 
   const ollamaRows = DRAWER_OLLAMA_PREFS.map((prefName) => lookupRow(prefName)).filter(Boolean);
   const localRows = DRAWER_LOCAL_PREFS.map((prefName) => lookupRow(prefName)).filter(Boolean);
@@ -629,6 +736,8 @@ export const buildAIPanel = (dialog, { findPrefRow } = {}) => {
     splitRowLabel(row);
     drawerBody.appendChild(row);
   }
+  const drawerTip = makeDrawerTip();
+  drawerBody.appendChild(drawerTip);
   panel.appendChild(drawer);
 
   // 6. Hide ONLY the 4 native mode/engine dropdown rows (never cloned).
@@ -643,6 +752,7 @@ export const buildAIPanel = (dialog, { findPrefRow } = {}) => {
     const isOllama = engine === "ollama";
     const isLocal = engine === "local";
     drawer.hidden = !isOllama && !isLocal;
+    drawerTip.classList.toggle(PREF_HIDDEN_CLASS, !isOllama);
     for (const row of ollamaRows) {
       row.classList.toggle(PREF_HIDDEN_CLASS, !isOllama);
     }
@@ -659,6 +769,37 @@ export const buildAIPanel = (dialog, { findPrefRow } = {}) => {
     }
   };
 
+  // Hold one capability request per displayed host and model. Reopening settings
+  // refreshes the status and the wand always verifies the actual run separately.
+  const syncThinkingNote = (enabled) => {
+    if (!enabled) {
+      thinkingNote.hidden = true;
+      thinkingCheck?.controller.abort();
+      thinkingCheck = null;
+      return;
+    }
+    const host = normalizeOllamaHost(getOllamaHost());
+    const model = getOllamaModel();
+    if (thinkingCheck?.host === host && thinkingCheck.model === model) {
+      // An unverified model leaves the note empty; the wand run still reports it.
+      thinkingNote.hidden = !thinkingNote.textContent;
+      return;
+    }
+    thinkingCheck?.controller.abort();
+    const controller = new AbortController();
+    thinkingCheck = { host, model, controller };
+    setText(thinkingNote, "Checking whether this model supports Thinking...");
+    thinkingNote.hidden = false;
+    void checkOllamaThinking(host, model, controller.signal).then((status) => {
+      if (thinkingCheck?.controller !== controller) return;
+      let message = "";
+      if (status.think) message = "This model supports Thinking.";
+      else if (status.unsupported) message = describeThinkingRequirement(status);
+      setText(thinkingNote, message);
+      thinkingNote.hidden = !message;
+    });
+  };
+
   syncPanel = () => {
     const engine = getAIEngine();
     const isOff = engine === "off";
@@ -670,11 +811,13 @@ export const buildAIPanel = (dialog, { findPrefRow } = {}) => {
     const effectiveNewGroup = getEffectiveNewGroupBehavior(engine, rawNewGroup);
     const existingBehavior = getAIExistingBehavior();
     const titleLearning = getAITitleLearning();
+    const thinkingMode = isOllama ? getOllamaCustomThinking() : CUSTOM_THINKING.OFF;
     const preset = detectAIIntentPreset({
       engine,
       newGroupBehavior: effectiveNewGroup,
       existingBehavior,
-      customForced,
+      customForced: customForced || (isOllama && effectiveNewGroup !== BRAINSTORM_BEHAVIOR &&
+        isOllamaCustomActive()),
     });
     const isRebuild = REBUILD_MODES.has(effectiveNewGroup);
     const isPrompt = effectiveNewGroup === "prompt";
@@ -684,8 +827,10 @@ export const buildAIPanel = (dialog, { findPrefRow } = {}) => {
 
     offNotice.hidden = !isOff;
     activeWrap.hidden = isOff;
+    intentGrid.classList.toggle("is-ollama", isOllama);
 
     for (const { btn, descEl, card } of intentCards.values()) {
+      btn.hidden = card.id === AI_INTENT_PRESETS.BRAINSTORM && !isOllama;
       const selected = card.id === preset;
       btn.setAttribute("aria-checked", selected ? "true" : "false");
       btn.classList.toggle("is-selected", selected);
@@ -700,12 +845,12 @@ export const buildAIPanel = (dialog, { findPrefRow } = {}) => {
     subPanel.classList.toggle("is-auto-tidy-card", showPreviewSwitch && !showCustom);
 
     previewRow.row.hidden = !showPreviewSwitch;
-    const previewOn = effectiveNewGroup === "identify-only";
+    const previewOn = effectiveNewGroup === IDENTIFY_ONLY_BEHAVIOR;
     previewSwitchBtn.setAttribute("aria-checked", previewOn ? "true" : "false");
     setText(
       previewRow.desc,
       previewOn
-        ? "Opens the preview modal so you can rename or adjust groups before tabs move."
+        ? "Shows a preview so you can change groups before tabs move."
         : "Rearranges tabs immediately and dissolves empty groups; saved rules stay untouched.",
     );
 
@@ -725,8 +870,8 @@ export const buildAIPanel = (dialog, { findPrefRow } = {}) => {
     setText(
       existingRow.desc,
       isPrompt
-        ? "Paused in Zen edit dialog mode so domain rules are never written silently."
-        : "Choose whether tabs moved into existing groups save their domain.",
+        ? "Paused in Zen edit dialog mode so sites are never saved without your review."
+        : "Choose whether tabs moved into existing groups save their site.",
     );
 
     const showNewGroup = showCustom && !isRebuild;
@@ -741,6 +886,11 @@ export const buildAIPanel = (dialog, { findPrefRow } = {}) => {
         : "Built-in AI applies the same save rule to existing matches and new groups.",
     );
 
+    thinkingRow.row.hidden = !showCustom || !isOllama;
+    setSegState(thinkingSeg.buttons, thinkingMode);
+    groupNamesRow.row.hidden = thinkingRow.row.hidden;
+    setSegState(groupNamesSeg.buttons, getOllamaCustomGroupNames());
+
     titleLearningBlock.block.hidden = !isOllama;
     const pauseReason = getTitleLearningPauseReason({
       engine,
@@ -748,12 +898,14 @@ export const buildAIPanel = (dialog, { findPrefRow } = {}) => {
       existingBehavior,
     });
     const isPaused = Boolean(pauseReason);
+    // A mode note only matters when the saved choice would otherwise run; Off keeps its normal caption.
+    const showPauseNote = isPaused && titleLearning !== AI_TITLE_LEARNING_MODES.OFF;
     titleLearningBlock.block.classList.toggle("is-disabled", isPaused);
     setSegState(titleLearningSeg.buttons, titleLearning, { disabled: isPaused });
-    titleLearningBlock.caption.classList.toggle("is-note", isPaused);
+    titleLearningBlock.caption.classList.toggle("is-note", showPauseNote);
     setText(
       titleLearningBlock.caption,
-      isPaused
+      showPauseNote
         ? pauseReason
         : TITLE_LEARNING_CAPTIONS[titleLearning] || TITLE_LEARNING_CAPTIONS.off,
     );
@@ -768,11 +920,15 @@ export const buildAIPanel = (dialog, { findPrefRow } = {}) => {
     wandNote.hidden = !summary.note;
     setText(wandNote, summary.note || "");
 
+    timingNote.hidden = !isOllama || countOrganizableTabs(dialog) <= 100;
+    syncThinkingNote(isOllama && (effectiveNewGroup === BRAINSTORM_BEHAVIOR ||
+      (showCustom && thinkingMode !== CUSTOM_THINKING.OFF)));
     syncDrawerRows(engine);
   };
 
   panel._zaoRefresh = ({ reopened = false } = {}) => {
     if (reopened) {
+      syncThinkingNote(false);
       customForced = false;
       rememberModeFromPrefs();
     }
@@ -781,7 +937,17 @@ export const buildAIPanel = (dialog, { findPrefRow } = {}) => {
 
   rememberModeFromPrefs();
   syncPanel();
-  ensureAIPrefObserver();
-  activeSyncListeners.add({ panel, sync: syncPanel });
+  const listener = { panel, sync: syncPanel };
+  panel._zaoObservePrefs = () => {
+    ensureAIPrefObserver();
+    activeSyncListeners.add(listener);
+  };
+  panel._zaoDispose = () => {
+    syncThinkingNote(false);
+    if (activeSyncListeners.delete(listener) && activeSyncListeners.size === 0) {
+      teardownAIPanelObserver();
+    }
+  };
+  panel._zaoObservePrefs();
   return panel;
 };

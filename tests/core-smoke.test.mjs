@@ -21,6 +21,7 @@ import {
   getAINewGroupBehavior,
   getAIExistingBehavior,
   getLocalAIBatchSize,
+  getOllamaSharedNamesLimit,
 } from "../modules/rules.mjs";
 import { installMockServices } from "./helpers/mock-prefs.mjs";
 
@@ -330,5 +331,16 @@ describe("rules.mjs", () => {
     assert.equal(getLocalAIBatchSize(), 30);
     prefs.setStringPref(CONFIG.AI_LOCAL_BATCH_SIZE_PREF, "abc");
     assert.equal(getLocalAIBatchSize(), 30);
+  });
+
+  it("getOllamaSharedNamesLimit defaults to 60 and stays within 10 to 500", (t) => {
+    const { prefs, restore } = installMockServices();
+    t.after(restore);
+
+    assert.equal(getOllamaSharedNamesLimit(), 60);
+    for (const [raw, want] of [["80", 80], ["3", 10], ["9999", 500], ["0", 60], ["abc", 60]]) {
+      prefs.setStringPref(CONFIG.AI_OLLAMA_SHARED_NAMES_LIMIT_PREF, raw);
+      assert.equal(getOllamaSharedNamesLimit(), want, raw);
+    }
   });
 });

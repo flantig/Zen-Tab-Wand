@@ -419,7 +419,7 @@ describe("setWandProgressState", () => {
     assert.equal(btn.style.getPropertyValue("--zao-progress-pct"), "100%");
     assert.equal(btn.style.getPropertyValue("--zao-progress-ratio"), "1");
     assert.equal(btn.style.getPropertyValue("--zao-progress-color"), "#11aa44");
-    assert.equal(btn.getAttribute("tooltiptext"), "Auto Organize Tabs (domain rules + AI fallback)");
+    assert.equal(btn.getAttribute("tooltiptext"), "Zen Tab Wand: sort tabs");
 
     setWandProgressState(ws, { active: true, style: "ring", color: "#abc", ratio: -0.4 });
     assert.equal(btn.getAttribute("data-zao-progress-style"), "ring");
@@ -441,7 +441,7 @@ describe("setWandProgressState", () => {
       assert.equal(el.style.getPropertyValue("--zao-progress-ratio"), "");
       assert.equal(el.style.getPropertyValue("--zao-progress-color"), "");
     }
-    assert.equal(btn.getAttribute("tooltiptext"), "Auto Organize Tabs (domain rules + AI fallback)");
+    assert.equal(btn.getAttribute("tooltiptext"), "Zen Tab Wand: sort tabs");
   });
 
   it("isolates active progress state per workspace and restores on separator refresh", (t) => {
@@ -490,7 +490,7 @@ describe("setWandProgressState", () => {
     assert.equal(a.btn.getAttribute("data-zao-progress-style"), null);
     assert.equal(a.sep.getAttribute("data-zao-progress-style"), null);
     assert.equal(a.btn.getAttribute("aria-busy"), null);
-    assert.equal(a.btn.getAttribute(ARIA_LABEL_ATTR), "Auto Organize Tabs (domain rules + AI fallback)");
+    assert.equal(a.btn.getAttribute(ARIA_LABEL_ATTR), "Zen Tab Wand: sort tabs");
   });
 
   it("supports workspaceEl === document, sep === null, and defaults { active: true } to indeterminate", (t) => {
@@ -965,7 +965,7 @@ describe("ring theme foreground CSS contract", () => {
   });
 
   it("keeps PROGRESS_STYLES labels and fill-by-tabs pref in sync with preferences.json", () => {
-    assert.equal(PROGRESS_STYLES.ring, "Stop square with progress ring");
+    assert.equal(PROGRESS_STYLES.ring, "Ring");
     const prefs = JSON.parse(readFileSync(new URL("../preferences.json", import.meta.url), "utf8"));
     const stylePref = prefs.find((entry) => entry.property === PROGRESS_STYLE_PREF);
     assert.ok(stylePref, "progress-style entry missing from preferences.json");
@@ -979,7 +979,7 @@ describe("ring theme foreground CSS contract", () => {
     assert.equal(fillIdx, colorIdx + 1, "progress-fill-by-tabs must follow progress-color");
     assert.deepEqual(prefs[fillIdx], {
       type: "checkbox",
-      label: "Fill progress by tabs sorted - advance the sidebar progress indicator per tab processed",
+      label: "Progress follows tabs sorted",
       property: PROGRESS_FILL_BY_TABS_PREF,
       defaultValue: true,
     });
@@ -988,5 +988,15 @@ describe("ring theme foreground CSS contract", () => {
   it("gives preview modal title chips trailing inline padding", () => {
     const css = readFileSync(new URL("../userChrome.css", import.meta.url), "utf8");
     assert.match(css, /\.zao-preview-title-chip\s*\{[^}]*padding-inline:\s*4px 10px;/s);
+  });
+});
+
+describe("preferences.json dropdown options", () => {
+  // Sine pastes option labels and values into XML unescaped; "&" or "<" drops every later row.
+  it("contain no XML markup characters", () => {
+    const prefs = JSON.parse(readFileSync(new URL("../preferences.json", import.meta.url), "utf8"));
+    for (const { label, value } of prefs.flatMap((pref) => pref.options ?? [])) {
+      assert.doesNotMatch(`${label}${value}`, /[&<>"]/, label);
+    }
   });
 });

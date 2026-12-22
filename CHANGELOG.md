@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.1.0 - 2026-12-20
+## 1.1.0 - 2026-12-22
 
 ### Added
 - **Redesigned Preview Modal (`Review tab plan`) with per-domain and per-tab exclusion.** Added stretched-button row toggles, `@` domain pills keyed by exact hostname (preserving `news.` subdomains and mapping blank hosts to `local page`), `Show titles` / `Hide titles` per-tab toggling, viewport-clamped `<dialog>`-mounted tooltips with Escape-first dismissal, purple `[T]` title chips with inline warning notes, a contextual Re-assign bar (`Planned groups`, `Existing groups`, `New groups`) with pre-clear title-proposal notices, and dynamic `Apply (...)` counts powered by the pure `modules/preview-plan.mjs` engine.
@@ -8,7 +8,20 @@
 - **Segmented 4-tab Settings UI, tactile switches, and Proposal B AI panel.** Organized settings into `Appearance`, `Rule Behavior`, `AI Sorting`, and `Data & Skip` tabs while keeping Group Rules pinned above, added accessible tactile switches, and introduced intent cards (`Review & Learn`, `Sort Once`, `Auto-Tidy`, `Custom`) with live wand summary text.
 - **Group Rules QoL upgrades.** Added hover/focus drag grips, inline `+@` / `+T` chip add buttons with duplicate pulsing hints, live rule counts, and inline `Remove?` confirmation for non-empty rules.
 
+- **Brainstorm (Ollama).** A slower pass over all eligible tabs: batches with Thinking off, then a final Thinking pass that combines related groups. It ends in a preview where saving sites to Group Rules is opt-in, chip by chip.
+- **Ollama batching and batch size.** Large sorts run as sequential batches, with an **Ollama: tabs at a time** setting (default 50).
+- **Custom Thinking options.** Off, Per batch, Final pass, or Both.
+- **Shared group names.** Brainstorm reuses names across batches above 250 tabs. Custom has a **Group names** choice: Per batch or Shared. **Ollama: group names to reuse** sets how many are passed on (default 60).
+- **User manual** under `docs/manual`.
+- **Preview chips and rename.** Click a site chip to skip it or save it, and click a new group's name to rename or merge it.
+
+### Changed
+- **Breaking up groups with no saved rule is now opt-in**, with separate switches for AI off and AI on, plus **Keep collapsed groups**.
+- **Plainer wording** across settings, menus, preview and messages. The menu items are now **Undo last sort** and **Remove group (keep tabs)**.
+
 ### Fixed
+- **Cancelled or failed Auto-Tidy and Preview Only runs leave the workspace untouched**, and tabs the model gives no answer for stay where they are.
+- **Only web (http and https) sites are saved to rules**; model-chosen group names are length and character checked, and tab titles are quoted as data in prompts.
 - **Solid-color and prompt-mode rule safety.** Prevented `gradient-style = "none"` from falling back to hidden `color2`/`color3` stops or leaking gradient CSS, and gated both `domainAdditions` paths in `applyPass2` so `prompt` mode never writes unreviewed domain rules.
 - **Local AI `identify-only` support and preview stability.** Allowed `identify-only` under Built-in AI (keeping `prompt` Ollama-only), rendered live non-rule workspace groups cleanly in the Preview Modal without counting them as saved domains, and preserved opaque `Canvas`/`CanvasText` modal surfaces for Windows Mica compatibility.
 

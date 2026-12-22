@@ -25,6 +25,7 @@ const GENERATE_TIMEOUT_MS = 180000;
 const STREAM_IDLE_TIMEOUT_MS = 45000;
 const STREAM_HARD_CAP_MS = 600000;
 const WARMUP_TIMEOUT_MS = 30000;
+const THINKING_CAPABILITY = "thinking";
 
 // Returns the keep_alive fragment to spread into a generate-call body —
 // `{ keep_alive: "30m" }` when warmup is on, `{}` otherwise. Single source
@@ -205,6 +206,48 @@ export const checkOllamaReady = async (host, model, signal) => {
   return { reachable: true, modelAvailable: found, availableModels: have };
 };
 
+/**
+ * Verify the selected model using fresh /api/show metadata.
+ * Older Ollama versions may advertise the capability without named controls.
+ */
+export const checkOllamaThinking = async (host, model, signal) => {
+  try {
+    const data = await withTimeoutAbort(PING_TIMEOUT_MS, signal, async (fetchSignal) => {
+      const res = await fetch(normalizeOllamaHost(host) + "/api/show", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ model }),
+        signal: fetchSignal,
+      });
+      return res.ok ? res.json() : null;
+    });
+    if (signal?.aborted) return abortedResult();
+    const { thinking, capabilities } = data || {};
+    if (Array.isArray(thinking?.values)) {
+      const enabled = thinking.values.filter((value) =>
+        value === true || (typeof value === "string" && value.trim().length > 0 &&
+          !/^(off|none|false|disabled)$/i.test(value.trim()))
+      );
+      const think = enabled.includes(thinking.default) ? thinking.default : enabled[0];
+      return think ? { think } : { unsupported: true };
+    }
+    if (!thinking && Array.isArray(capabilities)) {
+      return capabilities.includes(THINKING_CAPABILITY) ? { think: true } : { unsupported: true };
+    }
+  } catch {
+    if (signal?.aborted) return abortedResult();
+  }
+  return {};
+};
+
+/** Give settings and the wand the same guidance for an unconfirmed model. */
+export const describeThinkingRequirement = (status) => {
+  if (status.unsupported) {
+    return "This model does not support Thinking. Choose a Thinking-capable model under Connection & model.";
+  }
+  return "Could not verify Thinking. Check that Ollama is running and choose a Thinking-capable model under Connection & model.";
+};
+
 // Parse one trimmed NDJSON line (or single-line proxy JSON body) from Ollama's
 // /api/generate response into a delta/done/error step for the stream reader.
 const parseNdjsonLine = (line, lineIndex) => {
@@ -215,8 +258,10 @@ const parseNdjsonLine = (line, lineIndex) => {
   if (obj.error) {
     return { delta: "", done: true, error: String(obj.error) };
   }
-  if (typeof obj.response === "string") {
-    return { delta: obj.response, done: Boolean(obj.done), error: null };
+  const thinking = typeof obj.thinking === "string" && obj.thinking.length > 0;
+  if (typeof obj.response === "string" || typeof obj.thinking === "string") {
+    const delta = typeof obj.response === "string" ? obj.response : "";
+    return { delta, done: Boolean(obj.done), error: null, thinking };
   }
   if (!("done" in obj) && lineIndex === 1) {
     return { delta: line, done: true, error: null };
@@ -235,6 +280,7 @@ const readNdjsonResponse = async (res, { signal, onResponseDelta, onActivity }) 
   let lineBuf = "";
   let accumulated = "";
   let lineCount = 0;
+  let sawThinking = false;
 
   const consumeLine = async (rawLine) => {
     const trimmed = rawLine.trim();
@@ -251,6 +297,7 @@ const readNdjsonResponse = async (res, { signal, onResponseDelta, onActivity }) 
       await reader.cancel().catch(() => {});
       return { ok: false, errorType: "http", error: step.error };
     }
+    sawThinking ||= Boolean(step.thinking);
     if (step.delta.length > 0) {
       accumulated += step.delta;
       try {
@@ -299,7 +346,7 @@ const readNdjsonResponse = async (res, { signal, onResponseDelta, onActivity }) 
     reader.releaseLock?.();
   }
 
-  return { ok: true, text: accumulated };
+  return { ok: true, text: accumulated, sawThinking };
 };
 
 /**
@@ -307,7 +354,9 @@ const readNdjsonResponse = async (res, { signal, onResponseDelta, onActivity }) 
  *
  * Streams NDJSON when `opts.onResponseDelta` is a function (falling back to
  * `res.json()` when `res.body.getReader` is absent, such as mock responses).
- * Sets `think: false` so reasoning models emit clean JSON directly. Caller
+ * Uses structured JSON with Thinking off by default. Thinking requests use
+ * free generation, require a Thinking event, and parse only the final answer. Caller
+ * `opts.sampling` replaces the default temperature 0, seed 42 options. Caller
  * aborts via `signal` always return `{ ok: false, aborted: true, errorType:
  * "aborted", error: "Cancelled by user" }`.
  */
@@ -315,7 +364,8 @@ export const ollamaGenerateJson = async (host, model, prompt, signal, opts = {})
   if (signal?.aborted) return abortedResult();
   const base = normalizeOllamaHost(host);
   const onResponseDelta = isCallable(opts?.onResponseDelta) ? opts.onResponseDelta : null;
-  const useStream = Boolean(onResponseDelta);
+  const think = opts.think ?? false;
+  const useStream = Boolean(onResponseDelta || think);
   const firstByteTimeoutMs = Number.isFinite(opts?.firstByteTimeoutMs)
     ? opts.firstByteTimeoutMs
     : GENERATE_TIMEOUT_MS;
@@ -330,6 +380,8 @@ export const ollamaGenerateJson = async (host, model, prompt, signal, opts = {})
       }
     : {};
 
+  // Set once an OK response arrives, so callers can tell a silent daemon from a slow model.
+  let replied = false;
   try {
     return await withTimeoutAbort(firstByteTimeoutMs, signal, async (fetchSignal, timeoutCtrl) => {
       const res = await fetch(`${base}/api/generate`, {
@@ -339,9 +391,9 @@ export const ollamaGenerateJson = async (host, model, prompt, signal, opts = {})
           model,
           prompt,
           stream: useStream,
-          think: false,
-          format: "json",
-          options: { temperature: 0, seed: 42 },
+          think,
+          ...(!think && { format: "json" }),
+          options: opts.sampling ?? { temperature: 0, seed: 42 },
           ...withKeepAlive(),
         }),
         signal: fetchSignal,
@@ -350,10 +402,12 @@ export const ollamaGenerateJson = async (host, model, prompt, signal, opts = {})
       if (!res.ok) {
         const body = await res.text().catch(() => "");
         if (signal?.aborted) return abortedResult();
-        return { ok: false, errorType: "http", error: `HTTP ${res.status}: ${body.slice(0, 200)}` };
+        return { ok: false, errorType: "http", noReply: true, error: `HTTP ${res.status}: ${body.slice(0, 200)}` };
       }
+      replied = true;
 
       let text = "";
+      let sawThinking = false;
       if (useStream && res.body && isCallable(res.body.getReader)) {
         const streamed = await readNdjsonResponse(res, {
           signal,
@@ -362,20 +416,26 @@ export const ollamaGenerateJson = async (host, model, prompt, signal, opts = {})
         });
         if (!streamed.ok) return streamed;
         text = streamed.text.trim();
+        sawThinking = streamed.sawThinking;
       } else {
         const data = await res.json();
         if (signal?.aborted) return abortedResult();
         text = (data?.response || "").trim();
+        sawThinking = typeof data?.thinking === "string" && data.thinking.length > 0;
       }
 
       if (signal?.aborted) return abortedResult();
+      if (think && !sawThinking) {
+        return { ok: false, errorType: THINKING_CAPABILITY, error: "Ollama did not emit Thinking output" };
+      }
       if (!text) {
         return { ok: false, errorType: "empty", error: "Ollama returned empty response" };
       }
       try {
-        return { ok: true, parsed: JSON.parse(text) };
+        const fenced = think && text.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
+        return { ok: true, parsed: JSON.parse(fenced ? fenced[1] : text) };
       } catch {
-        return { ok: false, errorType: "parse", error: `Invalid JSON: ${text.slice(0, 200)}` };
+        return { ok: false, errorType: "parse", error: think ? "Invalid final JSON from Ollama" : `Invalid JSON: ${text.slice(0, 200)}` };
       }
     }, streamTimers);
   } catch (e) {
@@ -389,6 +449,7 @@ export const ollamaGenerateJson = async (host, model, prompt, signal, opts = {})
     return {
       ok: false,
       errorType: "network",
+      noReply: !replied,
       error: e?.name === ABORT_ERROR_NAME ? timeoutMessage : (e?.message || String(e)),
     };
   }

@@ -1,6 +1,7 @@
 // Zen Tab Wand — tab enumeration + DOM helpers.
 
 import { closestFolderGroup, isUnsetLabel } from "./config.mjs";
+import { matchesDomain } from "./ordering.mjs";
 
 export const getTabTitle = (tab) => {
   if (!tab?.isConnected) return "";
@@ -15,11 +16,11 @@ export const getTabTitle = (tab) => {
 //   tab.linkedBrowser      — normal steady-state (set after the browser binding loads)
 //   tab._linkedBrowser     — Zen's pre-binding cache during early init
 //   gBrowser.getBrowserForTab — API-style lookup; covers exotic tab types
-export const getTabUrl = (tab) => {
+export const getTabUrl = (tab, browserController = globalThis.gBrowser) => {
   const browser =
     tab.linkedBrowser ||
     tab._linkedBrowser ||
-    gBrowser?.getBrowserForTab?.(tab);
+    browserController?.getBrowserForTab?.(tab);
   return browser?.currentURI?.spec || "";
 };
 
@@ -107,15 +108,16 @@ export const isTabStillEligible = (tab, workspaceId, expectedUrl) => {
  */
 export const getEligibleTabs = (
   workspaceId = globalThis.window?.gZenWorkspaces?.activeWorkspace,
+  browserController = globalThis.gBrowser,
 ) => {
-  if (!workspaceId || typeof gBrowser === "undefined" || !gBrowser.tabs) {
+  if (!workspaceId || !browserController?.tabs) {
     return { workspaceId: null, tabs: [] };
   }
 
-  const tabs = Array.from(gBrowser.tabs)
+  const tabs = Array.from(browserController.tabs)
     .filter((tab) => isEligibleTabElement(tab, workspaceId))
     .map((tab, idx) => {
-      const url = getTabUrl(tab);
+      const url = getTabUrl(tab, browserController);
       const currentGroupEl = closestFolderGroup(tab);
       const rawLabel = currentGroupEl?.getAttribute("label") || "";
       return {
@@ -130,6 +132,10 @@ export const getEligibleTabs = (
 
   return { workspaceId, tabs };
 };
+
+/** Test the skip-domain patterns against a tab snapshot, including wildcard rules. */
+export const isSkippedDomainTab = (tabInfo, patterns) =>
+  patterns.some((pattern) => matchesDomain(tabInfo.hostname, pattern));
 
 // Cached DOM lookups for the toolbar button injection points.
 // Invalidate on workspace changes (the active workspace's separator changes).

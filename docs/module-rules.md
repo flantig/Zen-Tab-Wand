@@ -13,6 +13,8 @@ All read/write access to the rules pref + the file fallback. Cleans malformed in
 | `loadRules()` | async `Rule[]` | Precedence: pref → rules.json file → `DEFAULT_RULES`. |
 | `isMinimalStyle()` | bool | Reads the `minimal-style` pref. |
 | `isStrictRulesEnforced()` | bool | Reads the `strict-rules` pref (default false). When on, click-handler ejects tabs that do not match their current group under the active match mode. |
+| `isBreakUpUnruledEnabled(aiOn)` | bool | Reads the AI-on or AI-off break-up pref (both default false). |
+| `isKeepCollapsedEnabled()` | bool | Reads the keep-collapsed pref (default true). |
 | `isRuleOrderSortEnabled()` | bool | Reads the `sort-by-rule-order` pref (default true). When on, click-handler sorts rule-matched sidebar folders by rule row order and tabs inside each group by pill order. |
 | `getMatchMode()` | `"url-only" \| "title-only" \| "url-then-title" \| "title-then-url"` | Reads the global URL/title matching priority. Unknown values fall back to `"url-then-title"`. |
 | `getGradientStyle()` | string | Reads the global two-color gradient style. Unknown values fall back to `"left-right"`. |

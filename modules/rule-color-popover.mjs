@@ -18,6 +18,7 @@ import {
   swatchBackground,
   updateSwatchAppearance,
 } from "./color-picker.mjs";
+import { svgIcon } from "./svg-icons.mjs";
 
 const STOP_KEYS = ["color", "color2", "color3"];
 const MAX_STOPS = STOP_KEYS.length;
@@ -45,8 +46,10 @@ const clearContainer = (el) => {
   }
 };
 
-const createButton = (className, text, ariaLabel) => {
-  const btn = h("button", { class: className, text });
+// `label` is plain text, or an icon name ("x" | "plus") rendered as an SVG so it centers exactly.
+const createButton = (className, label, ariaLabel, { icon } = {}) => {
+  const btn = h("button", { class: className, text: icon ? null : label });
+  if (icon) btn.appendChild(svgIcon(icon));
   btn.type = "button";
   if (ariaLabel) btn.setAttribute(ARIA_LABEL_ATTR, ariaLabel);
   return btn;
@@ -218,8 +221,9 @@ export const openRuleColorPopover = (
       if (idx > 0) {
         const removeBtn = createButton(
           "grad-stop-remove",
-          "\u00d7",
+          "",
           `Remove stop ${idx + 1}`,
+          { icon: "x" },
         );
         removeBtn.addEventListener(
           "click",
@@ -232,7 +236,7 @@ export const openRuleColorPopover = (
     }
 
     if (getRuleStops(rule).length < MAX_STOPS) {
-      const addBtn = createButton("grad-add-stop", "+", "Add gradient stop");
+      const addBtn = createButton("grad-add-stop", "", "Add gradient stop", { icon: "plus" });
       addBtn.title = "Add gradient stop";
       addBtn.addEventListener("click", (e) => {
         e.preventDefault();
@@ -277,7 +281,7 @@ export const openRuleColorPopover = (
       titleRow.appendChild(
         h("span", { text: `${(rule.name || "").trim() || "Group"} color` }),
       );
-      const closeBtn = createButton("zao-pop-close", "\u00d7", "Close color picker");
+      const closeBtn = createButton("zao-pop-close", "", "Close color picker", { icon: "x" });
       closeBtn.addEventListener("click", (e) => {
         e.preventDefault();
         e.stopPropagation();

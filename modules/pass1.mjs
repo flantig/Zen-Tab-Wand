@@ -1,7 +1,7 @@
 // Zen Tab Wand — Pass 1: deterministic domain → group matching.
 // Pure logic over rules + tab info; applyPass1 mutates the DOM via gBrowser APIs.
 
-import { LOG, closestFolderGroup } from "./config.mjs";
+import { LOG, MATCH_MODE, closestFolderGroup } from "./config.mjs";
 import { readCustomIconsPref } from "./custom-icons.mjs";
 import {
   findExistingGroup,
@@ -40,8 +40,8 @@ const findByTitle = (tabInfo, rules) => {
 // URL or title terms are considered, and which source gets first crack.
 export const findGroupForTab = (tabInfo, rules) => {
   const mode = getMatchMode();
-  if (mode === "url-only") return findByDomain(tabInfo, rules);
-  if (mode === "title-only") return findByTitle(tabInfo, rules);
+  if (mode === MATCH_MODE.URL_ONLY) return findByDomain(tabInfo, rules);
+  if (mode === MATCH_MODE.TITLE_ONLY) return findByTitle(tabInfo, rules);
   if (mode === "title-then-url") {
     return findByTitle(tabInfo, rules) || findByDomain(tabInfo, rules);
   }

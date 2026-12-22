@@ -6,6 +6,9 @@ import { ARIA_LABEL_ATTR, CONFIG, DISABLED_ATTR, h } from "./config.mjs";
 const CHECKBOX_RIGHT_PREFS = [
   CONFIG.MINIMAL_STYLE_PREF,
   CONFIG.STRICT_RULES_PREF,
+  CONFIG.BREAK_UP_AI_OFF_PREF,
+  CONFIG.BREAK_UP_AI_ON_PREF,
+  CONFIG.KEEP_COLLAPSED_PREF,
   CONFIG.SORT_BY_RULE_ORDER_PREF,
   CONFIG.PROGRESS_FILL_BY_TABS_PREF,
   CONFIG.AI_OLLAMA_WARMUP_PREF,
@@ -14,6 +17,9 @@ const CHECKBOX_RIGHT_PREFS = [
 const CONTROL_ROW_PREFS = [
   CONFIG.MINIMAL_STYLE_PREF,
   CONFIG.STRICT_RULES_PREF,
+  CONFIG.BREAK_UP_AI_OFF_PREF,
+  CONFIG.BREAK_UP_AI_ON_PREF,
+  CONFIG.KEEP_COLLAPSED_PREF,
   CONFIG.SORT_BY_RULE_ORDER_PREF,
   CONFIG.MATCH_MODE_PREF,
   CONFIG.GRADIENT_STYLE_PREF,
@@ -27,6 +33,8 @@ const CONTROL_ROW_PREFS = [
   CONFIG.AI_OLLAMA_HOST_PREF,
   CONFIG.AI_OLLAMA_MODEL_PREF,
   CONFIG.AI_OLLAMA_WARMUP_PREF,
+  CONFIG.AI_OLLAMA_BATCH_SIZE_PREF,
+  CONFIG.AI_OLLAMA_SHARED_NAMES_LIMIT_PREF,
   CONFIG.AI_LOCAL_BATCH_SIZE_PREF,
 ];
 
@@ -113,6 +121,17 @@ const labelTextForRow = (row) => {
   return text;
 };
 
+// Observe the existing native control again after a detached row is reinserted.
+const observeXulSwitch = (row, nativeEl, btn) => {
+  if (!globalThis.MutationObserver || row._zaoSwObserver || !btn) return;
+  const observer = new globalThis.MutationObserver(() => syncXulSwitchButton(nativeEl, btn));
+  observer.observe(nativeEl, {
+    attributes: true,
+    attributeFilter: ["checked", DISABLED_ATTR],
+  });
+  row._zaoSwObserver = observer;
+};
+
 /**
  * Upgrade native checkbox controls inside `.zao-checkbox-right` rows to
  * tactile pill switches without removing Sine's native bindings. HTML
@@ -127,7 +146,9 @@ export const installTactileSwitches = (root) => {
 
     if (row._zaoSwInstalled) {
       if (isXulCheckbox(nativeEl)) {
-        syncXulSwitchButton(nativeEl, row.querySelector(".zao-sw-btn"));
+        const btn = row.querySelector(".zao-sw-btn");
+        syncXulSwitchButton(nativeEl, btn);
+        observeXulSwitch(row, nativeEl, btn);
       } else if (isHtmlCheckboxInput(nativeEl)) {
         nativeEl.classList.add("zao-sw-input");
       }
@@ -160,14 +181,7 @@ export const installTactileSwitches = (root) => {
       syncXulSwitchButton(nativeEl, btn);
     });
 
-    if (globalThis.MutationObserver) {
-      const obs = new globalThis.MutationObserver(() => syncXulSwitchButton(nativeEl, btn));
-      obs.observe(nativeEl, {
-        attributes: true,
-        attributeFilter: ["checked", DISABLED_ATTR],
-      });
-      row._zaoSwObserver = obs;
-    }
+    observeXulSwitch(row, nativeEl, btn);
 
     if (nativeEl.parentNode) {
       nativeEl.parentNode.insertBefore(btn, nativeEl.nextSibling);

@@ -40,6 +40,9 @@ RULES_PREF                    // string pref holding the JSON-encoded rules arra
 SKIP_DOMAINS_PREF             // string pref holding the JSON-encoded skip-domains array
 MINIMAL_STYLE_PREF            // bool pref for the address-bar styling toggle
 STRICT_RULES_PREF             // bool pref — eject unmatched tabs from rule-named groups
+BREAK_UP_AI_OFF_PREF          // bool pref (default false) - break up unruled groups on AI-off sorts
+BREAK_UP_AI_ON_PREF           // bool pref (default false) - same for non-fresh, non-preview-only AI sorts
+KEEP_COLLAPSED_PREF           // bool pref (default true) - never break up a collapsed group
 SORT_BY_RULE_ORDER_PREF       // bool pref (default true) — sort folders by rule rows & tabs by chip order
 MATCH_MODE_PREF               // string: url-only | title-only | url-then-title | title-then-url
 GRADIENT_STYLE_PREF           // string: none | left-right | right-left | top-bottom | bottom-top | diagonal-down | diagonal-up | radial
@@ -48,9 +51,14 @@ AI_ENGINE_PREF                // string: "" | "local" | "ollama"
 AI_TITLE_LEARNING_PREF        // string: off | review-save-simple | review-save-complex
 AI_EXISTING_BEHAVIOR_PREF     // "always-add" | "transient"
 AI_NEW_GROUP_BEHAVIOR_PREF    // "auto-add" | "transient" | "prompt" | "fresh-categories" | "identify-only"
+AI_OLLAMA_CUSTOM_ACTIVE_PREF // string, "custom" while a non-default Custom Thinking or Group names choice is selected
+AI_OLLAMA_CUSTOM_THINKING_PREF // string, off / thinking / final / reconcile (shown as Both)
+AI_OLLAMA_CUSTOM_GROUP_NAMES_PREF // string, per-batch (default) | shared; read only while Custom is active
 AI_OLLAMA_HOST_PREF           // string, default http://localhost:11434
 AI_OLLAMA_MODEL_PREF          // string, default qwen2.5:1.5b
 AI_OLLAMA_WARMUP_PREF         // bool, default true
+AI_OLLAMA_BATCH_SIZE_PREF     // string, tabs per Ollama request, default 50 (any positive safe integer)
+AI_OLLAMA_SHARED_NAMES_LIMIT_PREF // string, earlier group names told to each batch, default 60 (10 to 500)
 RULES_URL                     // chrome:// path to rules.json (legacy fallback)
 CSS_URL                       // chrome:// path to userChrome.css (fetched into prefs scope)
 DONATE_URL                    // PayPal support link used by the settings top-bar button

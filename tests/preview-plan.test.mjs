@@ -172,6 +172,20 @@ describe("toggle transitions and prevKeptTabs", () => {
 });
 
 describe("getKeptBuckets and computePlanStats", () => {
+  it("splits failed tabs from tabs that stay in place, including after an exclusion", () => {
+    const tabs = [1, 2, 3, 4, 5].map((tabId) => ({ tabId, hostname: `h${tabId}.test` }));
+    const state = createPlanState({
+      newGroups: [{ name: "Reading", tabs: tabs.slice(0, 2) }],
+      skipped: tabs.slice(2), unsorted: tabs.slice(3), mergeFailed: true,
+    });
+    const subtitle = () => computePlanStats(state, { reviewsRuleChanges: true }).subtitle;
+    assert.equal(state.mergeFailed, true);
+    assert.equal(subtitle(), "1 group kept (2 tabs), 1 stays in place, 2 failed. Click a site to skip it or save it as a rule.");
+    toggleTabInGroup(state.newGroups[0], 0);
+    assert.match(subtitle(), /\(1 tab\), 2 stay in place, 2 failed\./);
+    assert.deepEqual(buildFilteredPlan(state).skipped, [...tabs.slice(2), tabs[0]]);
+  });
+
   it("returns only active kept buckets with kept tabs only", () => {
     const t1 = makeTab(1, "github.com");
     const t2 = makeTab(2, "gitlab.com");
@@ -231,12 +245,11 @@ describe("getKeptBuckets and computePlanStats", () => {
     assert.equal(stats.keptTerms, 1);
     assert.equal(stats.excludedCount, 0);
     assert.equal(stats.pendingForReassign, 1);
-    assert.equal(stats.footerMeta, "Saves 1 rule, 1 domain, 1 term");
+    assert.equal(stats.footerMeta, "Saves 1 rule, 1 site, 1 keyword");
     assert.equal(
       stats.subtitle,
-      "3 groups kept (6 tabs), 1 tab ungrouped. Also saves 1 new rule, 1 domain, and 1 title term.",
+      "3 groups kept (6 tabs), 1 tab stays in place. Also saves 1 new rule, 1 site, and 1 title keyword.",
     );
-    assert.equal(stats.applyLabel, "Apply (3 groups)");
     assert.equal(stats.canApply, true);
   });
 
@@ -257,8 +270,8 @@ describe("getKeptBuckets and computePlanStats", () => {
     });
 
     assert.equal(stats.savedExistingCount, 2);
-    assert.equal(stats.footerMeta, "Saves 2 domains");
-    assert.match(stats.subtitle, /Also saves 2 domains\.$/);
+    assert.equal(stats.footerMeta, "Saves 2 sites");
+    assert.match(stats.subtitle, /Also saves 2 sites\.$/);
   });
 
   it("does not count live existing groups when neither ruleNameSet nor rules is given", () => {
@@ -273,15 +286,13 @@ describe("getKeptBuckets and computePlanStats", () => {
 
     assert.equal(stats.savedExistingCount, 0);
     assert.equal(stats.footerMeta, "No rules changed");
-    assert.equal(stats.subtitle, "1 group kept (1 tab), 0 tabs ungrouped. No saved rules will change.");
-    assert.equal(stats.applyLabel, "Apply (1 group)");
+    assert.equal(stats.subtitle, "1 group kept (1 tab), 0 tabs stay in place. No saved rules will change.");
   });
 
   it("handles empty plans, all-skipped plans, and title-term-only apply labels", () => {
     const empty = computePlanStats(createPlanState({}));
     assert.equal(empty.footerMeta, "No changes to apply");
     assert.equal(empty.subtitle, "No eligible tabs needed grouping.");
-    assert.equal(empty.applyLabel, "Apply");
     assert.equal(empty.canApply, false);
 
     const skippedState = createPlanState({
@@ -290,15 +301,13 @@ describe("getKeptBuckets and computePlanStats", () => {
     toggleGroupRow(skippedState.newGroups[0]);
     const allSkipped = computePlanStats(skippedState, { savesNewRules: true });
     assert.equal(allSkipped.footerMeta, "No rules changed");
-    assert.equal(allSkipped.applyLabel, "Apply (0 groups)");
     assert.equal(allSkipped.canApply, false);
 
     const termsOnlyState = createPlanState({
       rulePatches: [{ groupName: "Dev", titleTerms: [{ term: "docs" }, { term: "api" }] }],
     });
     const termsOnly = computePlanStats(termsOnlyState);
-    assert.equal(termsOnly.footerMeta, "Saves 2 terms");
-    assert.equal(termsOnly.applyLabel, "Apply (2 title terms)");
+    assert.equal(termsOnly.footerMeta, "Saves 2 keywords");
     assert.equal(termsOnly.canApply, true);
   });
 });
@@ -420,5 +429,20 @@ describe("buildFilteredPlan and applyReassignResult", () => {
     assert.equal(state.newGroups.length, 0);
     assert.equal(state.existingGroups.length, 1);
     assert.deepEqual(state.existingGroups[0].tabs.map((t) => t.tabInfo.id), [20, 10]);
+  });
+});
+
+describe("computePlanStats saved rules", () => {
+  it("counts only web hosts", () => {
+    const tab = (url) => ({ url, hostname: "abc.local" });
+    const state = createPlanState({
+      newGroups: [{ name: "Tools", tabs: [tab("moz-extension://abc.local/p")] }],
+      assignedToExisting: [{ groupName: "Dev", tabInfo: tab("chrome://abc.local/p") }],
+    });
+    const stats = computePlanStats(state, {
+      savesNewRules: true, savesExistingDomains: true, rules: [{ name: "Dev", domains: [] }],
+    });
+    assert.equal(stats.savedExistingCount, 0);
+    assert.equal(stats.footerMeta, "No rules changed");
   });
 });

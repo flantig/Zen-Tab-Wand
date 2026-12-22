@@ -21,7 +21,8 @@
 // re-evaluated (e.g. across module reloads during development).
 
 import { CONFIG, FOLDER_GROUP_SELECTOR, LOG, BUILD_VERSION, closestFolderGroup, isZenColorName, isUnsetLabel } from "./config.mjs";
-import { ARIA_HIDDEN_ATTR, COLLAPSED_ATTR, getTabUrl, getHostname } from "./tabs.mjs";
+import { ARIA_HIDDEN_ATTR, COLLAPSED_ATTR, getTabUrl, getHostname, TAB_GROUP_TAG } from "./tabs.mjs";
+import { isHttpUrl } from "./page-meta.mjs";
 import {
   getGradientStyle,
   isMinimalStyle,
@@ -42,7 +43,7 @@ import {
 import { hasUndoSnapshot, isUndoInProgress, undoLastOrganize } from "./undo.mjs";
 import { getActiveRun } from "./click-handler.mjs";
 
-const UNDO_MENU_LABEL = "Undo last organize";
+const UNDO_MENU_LABEL = "Undo last sort";
 const UNDO_TAB_ITEM_ID = "zao-undo-organize-tab-menuitem";
 const UNDO_TOOLBAR_ITEM_ID = "zao-undo-organize-menuitem";
 const EDITABLE_TAGS = new Set([
@@ -157,7 +158,8 @@ export const isUndoShortcutEvent = (event) => {
 // Add the tab's hostname to an existing rule, or create a new rule if the group
 // name isn't in the rules yet. Called from both the named-group and new-group paths.
 const applyToRule = (tab, groupName, group) => {
-  const hostname = getHostname(getTabUrl(tab));
+  const url = getTabUrl(tab);
+  const hostname = isHttpUrl(url) ? getHostname(url) : "";
   if (!hostname) return;
 
   // keepIncomplete: true so we can find an existing in-progress rule by
@@ -325,7 +327,7 @@ export const setupTabContextMenu = () => {
     applyToRule(currentTab, ruleName, groupEl);
   };
 
-  menu.addEventListener("popupshowing", onOuterShowing);
+  menu.addEventListener("popupshowing", onOuterShowing); // dupe:allow DOM event name
   popup.addEventListener("popupshowing", onSubmenuShowing);
   popup.addEventListener("command", onCommand);
   undoItem.addEventListener("command", onUndoCommand);
@@ -353,7 +355,7 @@ export const teardownTabContextMenu = () => {
     popup,
     undoItem,
   } = menu._zaoContextMenuInstalled;
-  try { menu.removeEventListener("popupshowing", onOuterShowing); } catch {}
+  try { menu.removeEventListener("popupshowing", onOuterShowing); } catch {} // dupe:allow DOM event name
   try { popup.removeEventListener("popupshowing", onSubmenuShowing); } catch {}
   try { popup.removeEventListener("command", onCommand); } catch {}
   if (undoItem) {
@@ -442,7 +444,7 @@ export const setupTabGroupContextMenu = () => {
 
   const item = document.createXULElement("menuitem");
   item.id = "zen-tab-wand-dissolve-group";
-  item.setAttribute("label", "Dissolve group");
+  item.setAttribute("label", "Remove group (keep tabs)");
   item.setAttribute("hidden", "true");
 
   const undoItem = document.createXULElement("menuitem");
@@ -462,7 +464,7 @@ export const setupTabGroupContextMenu = () => {
     item.hidden = !showDissolve;
     if (showDissolve) {
       const name = group.getAttribute?.("label") || "(unnamed)";
-      item.setAttribute("label", `Dissolve group "${name}"`);
+      item.setAttribute("label", `Remove group "${name}" (keep tabs)`);
     }
     _pendingUndoWorkspaceId = resolveUndoWorkspaceId(_pendingUndoTargetEl);
     const showUndo = isUndoMenuTarget(_pendingUndoTargetEl) && canUndoWorkspace(_pendingUndoWorkspaceId);
@@ -684,15 +686,15 @@ export const setupCollapsedStatePersistence = () => {
   };
 
   // Existing tab-groups
-  document.querySelectorAll("tab-group").forEach(watch);
+  document.querySelectorAll(TAB_GROUP_TAG).forEach(watch);
 
   // Future tab-groups (e.g. session restore, user-created via "New Group")
   const containerObs = new MutationObserver((muts) => {
     for (const m of muts) {
       for (const n of m.addedNodes) {
         if (n.nodeType !== 1) continue;
-        if (n.tagName?.toLowerCase() === "tab-group") watch(n);
-        else n.querySelectorAll?.("tab-group").forEach(watch);
+        if (n.tagName?.toLowerCase() === TAB_GROUP_TAG) watch(n);
+        else n.querySelectorAll?.(TAB_GROUP_TAG).forEach(watch);
       }
     }
   });

@@ -313,6 +313,11 @@ class FakeElement {
     }
   }
 
+  replaceWith(node) {
+    this.before(node);
+    this.remove();
+  }
+
   remove() {
     if (!this.parentNode) return;
     const idx = this.parentNode.children.indexOf(this);
@@ -455,6 +460,20 @@ const createGroupElement = (doc, { label = "", color = "", collapsed = false, is
  * TypeError when `insertBefore == null` and never unwraps `insertBefore.group`),
  * split-view containers, and per-workspace wand buttons.
  */
+/** Give every <dialog> the env creates a fake showModal/close; `onShow` receives it. */
+export const stubModalDialogs = (env, onShow) => {
+  const createNS = env.document.createElementNS.bind(env.document);
+  env.document.createElementNS = (ns, tag) => {
+    const el = createNS(ns, tag);
+    el.focus = () => {};
+    if (tag === "dialog") {
+      el.showModal = () => { el.open = true; onShow(el); };
+      el.close = () => { el.open = false; };
+    }
+    return el;
+  };
+};
+
 export const createFakeZenEnv = ({
   workspaces = ["ws-a", "ws-b"],
   activeWorkspace = workspaces[0],

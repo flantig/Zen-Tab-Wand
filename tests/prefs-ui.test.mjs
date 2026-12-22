@@ -99,6 +99,8 @@ const CONDITIONAL_ROW_KEYS = [
   "ollamaHost",
   "ollamaModel",
   "ollamaWarmup",
+  "ollamaBatchSize",
+  "ollamaSharedNames",
   "localBatchSize",
 ];
 
@@ -112,6 +114,8 @@ const EXPECT_VISIBLE = {
     "ollamaHost",
     "ollamaModel",
     "ollamaWarmup",
+    "ollamaBatchSize",
+    "ollamaSharedNames",
   ],
 };
 
@@ -142,6 +146,9 @@ describe("ai-engine-fields visibility matrix", () => {
     assert.equal(getAIEngineFieldVisibility("local").localBatchSize, true);
     assert.equal(getAIEngineFieldVisibility("ollama").localBatchSize, false);
     assert.equal(getAIEngineFieldVisibility("off").localBatchSize, false);
+    assert.equal(getAIEngineFieldVisibility("ollama").ollamaBatchSize, true);
+    assert.equal(getAIEngineFieldVisibility("local").ollamaBatchSize, false);
+    assert.equal(getAIEngineFieldVisibility("off").ollamaBatchSize, false);
 
     applyAIEngineFieldVisibility(rows, "mystery-engine");
     assertVisibilityState(rows, "mystery-engine");
@@ -172,6 +179,7 @@ describe("ai-engine-fields new-group behavior helpers", () => {
         "prompt",
         "fresh-categories",
         "identify-only",
+        "brainstorm",
       ],
     );
     for (const bad of ["off", "", null, undefined, "toString", "constructor", "__proto__"]) {
@@ -284,16 +292,16 @@ describe("updateConditionalFields regression", () => {
     t.after(restore);
 
     const engineDropdown = makeFakeDropdown("off", [
-      ["off", "None"],
-      ["local", "Local -- Built-in model"],
+      ["off", "Off"],
+      ["local", "Built-in AI"],
       ["ollama", "Ollama -- External model"],
     ]);
     const newGroupOptions = [
-      [DEFAULT_AI_NEW_GROUP_BEHAVIOR, "Preview + Save Rule"],
-      ["transient", "Group Once"],
-      ["prompt", "Zen Edit Prompt"],
-      ["fresh-categories", "Fresh Rebuild"],
-      ["identify-only", "Preview Only"],
+      [DEFAULT_AI_NEW_GROUP_BEHAVIOR, "Review & save rule"],
+      ["transient", "Group once"],
+      ["prompt", "Zen edit dialog"],
+      ["fresh-categories", "Auto-Tidy"],
+      ["identify-only", "Auto-Tidy with preview"],
     ];
     const newGroupDropdown = makeFakeDropdown("prompt", newGroupOptions);
     const newGroupSelect = makeFakeSelect(
@@ -311,6 +319,10 @@ describe("updateConditionalFields regression", () => {
       ollamaHost: makeFakeRow(),
       ollamaModel: makeFakeRow(),
       ollamaWarmup: makeFakeRow(),
+      ollamaBatchSize: makeFakeRow(),
+      ollamaSharedNames: makeFakeRow(),
+      ollamaSharedNames: makeFakeRow(),
+      ollamaSharedNames: makeFakeRow(),
       localBatchSize: makeFakeRow(),
     };
     const dialog = makeFakeDialog({
@@ -321,6 +333,10 @@ describe("updateConditionalFields regression", () => {
       [CONFIG.AI_OLLAMA_HOST_PREF]: rows.ollamaHost,
       [CONFIG.AI_OLLAMA_MODEL_PREF]: rows.ollamaModel,
       [CONFIG.AI_OLLAMA_WARMUP_PREF]: rows.ollamaWarmup,
+      [CONFIG.AI_OLLAMA_BATCH_SIZE_PREF]: rows.ollamaBatchSize,
+      [CONFIG.AI_OLLAMA_SHARED_NAMES_LIMIT_PREF]: rows.ollamaSharedNames,
+      [CONFIG.AI_OLLAMA_SHARED_NAMES_LIMIT_PREF]: rows.ollamaSharedNames,
+      [CONFIG.AI_OLLAMA_SHARED_NAMES_LIMIT_PREF]: rows.ollamaSharedNames,
       [CONFIG.AI_LOCAL_BATCH_SIZE_PREF]: rows.localBatchSize,
     });
 

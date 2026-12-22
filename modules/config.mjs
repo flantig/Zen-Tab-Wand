@@ -22,9 +22,9 @@ export const GRADIENT_STYLE_MIGRATED_PREF = "extensions.zen-auto-organize.gradie
 export const DEFAULT_PROGRESS_STYLE = "shimmer";
 export const DEFAULT_PROGRESS_COLOR = "#7aa2f7";
 export const PROGRESS_STYLES = {
-  shimmer: "Accent Shimmer fill",
-  solid: "Solid separator line fill",
-  ring: "Stop square with progress ring",
+  shimmer: "Shimmer",
+  solid: "Solid line",
+  ring: "Ring",
 };
 export const ARIA_INVALID_ATTR = "aria-invalid";
 export const ARIA_LABEL_ATTR = "aria-label";
@@ -37,13 +37,16 @@ export const MINIMAL_CLASS = "is-minimal";
 export const isValidProgressStyle = (style) =>
   typeof style === "string" && Object.prototype.hasOwnProperty.call(PROGRESS_STYLES, style);
 
+// Match-mode pref values shared by sorting, matching, and settings.
+export const MATCH_MODE = Object.freeze({
+  URL_ONLY: "url-only",
+  TITLE_ONLY: "title-only",
+  URL_THEN_TITLE: "url-then-title",
+});
+
 export const CONFIG = {
   MAX_INIT_CHECKS: 50,
   INIT_CHECK_INTERVAL: 100,
-
-  // Sine's loadPrefs() is async — the dialog is added to the DOM before its content is populated.
-  INJECT_POLL_INTERVAL_MS: 100,
-  INJECT_MAX_POLL_ATTEMPTS: 30,
 
   WIGGLE_DURATION_MS: 600,
 
@@ -63,6 +66,10 @@ export const CONFIG = {
   COLLAPSED_GROUPS_PREF: "extensions.zen-auto-organize.collapsed-groups-json",
   MINIMAL_STYLE_PREF: "extensions.zen-auto-organize.minimal-style",
   STRICT_RULES_PREF: "extensions.zen-auto-organize.strict-rules",
+  // Alone decide whether a sort breaks up groups that have no saved rule.
+  BREAK_UP_AI_OFF_PREF: "extensions.zen-auto-organize.break-up-unruled-ai-off",
+  BREAK_UP_AI_ON_PREF: "extensions.zen-auto-organize.break-up-unruled-ai-on",
+  KEEP_COLLAPSED_PREF: "extensions.zen-auto-organize.break-up-keep-collapsed",
   SORT_BY_RULE_ORDER_PREF: "extensions.zen-auto-organize.sort-by-rule-order",
   MATCH_MODE_PREF: "extensions.zen-auto-organize.match-mode",
   GRADIENT_STYLE_PREF: "extensions.zen-auto-organize.gradient-style",
@@ -76,9 +83,18 @@ export const CONFIG = {
   AI_TITLE_LEARNING_PREF: "extensions.zen-auto-organize.ai-title-learning",
   AI_EXISTING_BEHAVIOR_PREF: "extensions.zen-auto-organize.ai-existing-behavior",
   AI_NEW_GROUP_BEHAVIOR_PREF: "extensions.zen-auto-organize.ai-new-group-behavior",
+  AI_OLLAMA_CUSTOM_ACTIVE_PREF: "extensions.zen-auto-organize.ai-ollama-custom-active",
+  AI_OLLAMA_CUSTOM_THINKING_PREF: "extensions.zen-auto-organize.ai-ollama-custom-thinking",
+  AI_OLLAMA_CUSTOM_GROUP_NAMES_PREF: "extensions.zen-auto-organize.ai-ollama-custom-group-names",
   AI_OLLAMA_HOST_PREF: "extensions.zen-auto-organize.ai-ollama-host",
   AI_OLLAMA_MODEL_PREF: "extensions.zen-auto-organize.ai-ollama-model",
   AI_OLLAMA_WARMUP_PREF: "extensions.zen-auto-organize.ai-ollama-warmup",
+  // Max tabs per Ollama classification request; larger inputs run as sequential batches.
+  AI_OLLAMA_BATCH_SIZE_PREF: "extensions.zen-auto-organize.ai-ollama-batch-size",
+  AI_OLLAMA_BATCH_SIZE_DEFAULT: 50, // dupe:allow unrelated to the other 50s; this is the only definition of the Ollama batch default
+  // Max earlier group names each later batch is told about (large Brainstorm runs, Custom Shared).
+  AI_OLLAMA_SHARED_NAMES_LIMIT_PREF: "extensions.zen-auto-organize.ollama-shared-names-limit",
+  AI_OLLAMA_SHARED_NAMES_LIMIT_DEFAULT: 60,
   // Each AI engine gets its own one-shot resource-warning-modal acknowledgement.
   OLLAMA_ACKNOWLEDGED_PREF: "extensions.zen-auto-organize.ollama-acknowledged",
   LOCAL_ACKNOWLEDGED_PREF: "extensions.zen-auto-organize.local-acknowledged",

@@ -26,6 +26,7 @@ import {
 } from "../modules/groups.mjs";
 import { applyPass1, runPass1 } from "../modules/pass1.mjs";
 import { applyPass2 } from "../modules/ai.mjs";
+import { BRAINSTORM_REVIEW_POLICY } from "../modules/ai-engine-fields.mjs";
 import { handleOrganizeClick } from "../modules/click-handler.mjs";
 import { scrollWorkspaceToTop } from "../modules/browser-ui.mjs";
 import {
@@ -39,6 +40,7 @@ import {
   COLLAPSED_ATTR,
   createDeferred,
   createFakeZenEnv,
+  stubModalDialogs,
 } from "./helpers/fake-gbrowser.mjs";
 
 const AUTO_ADD_MODE = "auto-add"; // dupe:allow shared new-group-behavior pref value under test
@@ -424,7 +426,7 @@ describe("pre-commit re-validation, rule patches, collapsed & split-view safety"
     menu.dispatchEvent({ type: POPUP_SHOWING_EVENT, target: menu });
     const dissolveItem = menu.querySelector("#zen-tab-wand-dissolve-group");
     assert.ok(dissolveItem);
-    assert.equal(dissolveItem.getAttribute("label"), 'Dissolve group "Work"');
+    assert.equal(dissolveItem.getAttribute("label"), 'Remove group "Work" (keep tabs)');
 
     dissolveItem.dispatchEvent({ type: "command", target: dissolveItem });
     assert.equal(plain.parentNode, env.getWorkspace("ws-a").tabsContainer);
@@ -432,7 +434,7 @@ describe("pre-commit re-validation, rule patches, collapsed & split-view safety"
     assert.equal(st1.parentNode, split.groupContainer);
     assert.equal(st2.parentNode, split.groupContainer);
 
-    // Right-clicking a standalone split view must not offer "Dissolve group".
+    // Right-clicking a standalone split view must not offer "Remove group (keep tabs)".
     const soloSplit = env.addSplitView("ws-a");
     env.addTab("ws-a", { url: "https://solo1.test/", title: "Solo1", splitView: soloSplit });
     menu.dispatchEvent({ type: "popuphidden", target: menu });
@@ -1075,6 +1077,27 @@ describe("Fresh Rebuild and transient AI Look & Feel styling", () => {
     assert.equal(dev.style.getPropertyValue(GROUP_STYLE_PROPS.icon), JSON.stringify("💻"));
   });
 
+  it("keeps a collapsed duplicate protected from break-up after consolidation", async (t) => {
+    const { env } = setupPass2Env(t, {
+      extraPrefs: {
+        [CONFIG.AI_ENGINE_PREF]: "off",
+        [CONFIG.BREAK_UP_AI_OFF_PREF]: true,
+        [CONFIG.KEEP_COLLAPSED_PREF]: true,
+      },
+    });
+    for (const [host, collapsed] of [["a.test", false], ["b.test", true]]) {
+      const group = env.addGroup("ws-a", { label: "Work", collapsed });
+      env.addTab("ws-a", { url: `https://${host}/`, title: host, group });
+    }
+
+    await handleOrganizeClick({ now: () => 9500 });
+
+    const work = findGroupByLabel("Work", "ws-a");
+    assert.ok(work);
+    assert.equal(work.collapsed, true);
+    assert.equal(work.querySelectorAll("tab").length, 2);
+  });
+
   it("applies minimal style to Group Once (transient) and Preview Only (identify-only) groups", async (t) => {
     const { prefs, env } = setupPass2Env(t, {
       workspaces: ["ws-a"],
@@ -1186,5 +1209,162 @@ describe("Fresh Rebuild and transient AI Look & Feel styling", () => {
     assert.equal(dev.classList.contains(GROUP_STYLE_CLASSES.hasCustomIcon), true);
     assert.equal(docs.classList.contains(GROUP_STYLE_CLASSES.minimal), false);
     assert.equal(docs.style.getPropertyValue(GROUP_STYLE_PROPS.color), "#2288cc");
+  });
+});
+
+describe("applyPass2 with the Brainstorm review policy", () => {
+  const rules = [{ name: "Dev", domains: ["github.com"] }];
+  const snapshot = JSON.stringify(rules);
+
+  // Dev is an open rule group; "Reading" is proposed as a new group.
+  const run = (t, { canSave = () => true, rulesSnapshot = snapshot, approve = true, devOpen = true } = {}) => {
+    const { prefs, env } = setupPass2Env(t, {
+      newGroupBehavior: AUTO_ADD_MODE,
+      extraPrefs: { [CONFIG.RULES_PREF]: snapshot },
+    });
+    if (devOpen) {
+      env.addGroup("ws-a", { label: "Dev", tabs: [env.addTab("ws-a", { url: "https://github.com/a" })] });
+    }
+    const info = (url, opts) => makeTabInfo(env.addTab("ws-a", { url, ...opts }));
+    const linear = [info("https://linear.app/1"), info("https://linear.app/2")];
+    const unapproved = info("https://unapproved.test/1");
+    const reading = [info("https://lwn.net/1"), info("https://lwn.net/2"), info("https://other.test/1")];
+    const local = info("moz-extension://local.host/page.html");
+    const pinned = info("https://pinned.test/1", { pinned: true });
+    const navigated = info("https://moved.test/1");
+    navigated._tab.linkedBrowser.currentURI.spec = "https://elsewhere.test/";
+
+    const pass2Result = {
+      assignedToExisting: [...linear, unapproved].map((tabInfo) => ({ tabInfo, groupName: "Dev" })),
+      newGroups: [{ name: "Reading", tabs: [...reading, local, pinned, navigated] }],
+      // Title proposals are never written under review.
+      rulePatches: [{ groupName: "Dev", titleTerms: [{ term: "kernel" }] }],
+    };
+    if (approve) {
+      pass2Result.ruleApprovals = {
+        rulesSnapshot,
+        existingDomains: new Map([["Dev", new Set(["linear.app"])]]),
+        newRules: new Map([["Reading", new Set(["lwn.net", "local.host", "pinned.test", "moved.test"])]]),
+      };
+    }
+    const result = applyPass2(pass2Result, "ws-a", rules, {
+      policy: BRAINSTORM_REVIEW_POLICY,
+      canSaveApprovedRules: canSave,
+    });
+    return { result, saved: prefs.getStringPref(CONFIG.RULES_PREF) };
+  };
+
+  for (const devOpen of [true, false]) {
+    it(`saves only approved web hosts, once each (Dev group ${devOpen ? "open" : "missing"})`, (t) => {
+      const { result, saved } = run(t, { devOpen });
+      const [dev, reading, ...rest] = JSON.parse(saved);
+      assert.equal(rest.length, 0);
+      assert.deepEqual(dev.domains, ["github.com", "linear.app"]);
+      assert.equal(dev.titleTerms?.length ?? 0, 0);
+      assert.equal(reading.name, "Reading");
+      assert.deepEqual(reading.domains, ["lwn.net"]);
+      assert.deepEqual(
+        [result.rulesGrown, result.titleTermsGrown, result.newRulesCreated, result.newGroupsCreated],
+        [1, 0, 1, 1],
+      );
+    });
+  }
+
+  for (const [name, options] of [
+    ["there are no approvals", { approve: false }],
+    ["canSaveApprovedRules returns false", { canSave: () => false }],
+    ["the rules snapshot no longer matches", { rulesSnapshot: "[]" }],
+  ]) {
+    it(`moves tabs but writes no rules when ${name}`, (t) => {
+      const { result, saved } = run(t, options);
+      assert.equal(saved, snapshot);
+      assert.equal(result.rulesGrown + result.titleTermsGrown + result.newRulesCreated, 0);
+      assert.equal(result.movedToExisting, 3);
+      assert.equal(result.newGroupsCreated, 1);
+    });
+  }
+});
+
+describe("Auto-Tidy and Preview Only leave the workspace alone until they apply", () => {
+  // Two "Work" groups (the skip-domain tab sits in the first) and a loose tab below them.
+  const seed = (t, behavior) => {
+    const { env } = setupPass2Env(t, {
+      extraPrefs: {
+        ...ollamaTransientPrefs([]),
+        [CONFIG.AI_NEW_GROUP_BEHAVIOR_PREF]: behavior,
+        [CONFIG.SKIP_DOMAINS_PREF]: JSON.stringify(["skip.test"]),
+      },
+    });
+    const tab = (host, group) => env.addTab("ws-a", { url: `https://${host}/`, title: host, group });
+    const first = env.addGroup("ws-a", { label: "Work" });
+    const tabs = { kept: tab("a.test", first), parked: tab("skip.test", first) };
+    const second = env.addGroup("ws-a", { label: "Work" });
+    Object.assign(tabs, { placed: tab("b.test", second), placed2: tab("c.test", second), loose: tab("d.test") });
+    const layout = () => env.getWorkspace("ws-a").tabsContainer.children.map((el) => [
+      el.getAttribute("label"),
+      el.getAttribute("style"),
+      el.className,
+      el.querySelectorAll("tab").map((child) => child.getAttribute("label")),
+    ]);
+    return { env, tabs, layout };
+  };
+
+  it("changes nothing when an Auto-Tidy request fails", async (t) => {
+    const { layout } = seed(t, "fresh-categories");
+    installOllamaMockFetch(t, () => { throw new Error("boom"); });
+    const before = layout();
+    await handleOrganizeClick({ now: () => 9100 });
+    assert.deepEqual(layout(), before);
+  });
+
+  it("changes nothing when a Preview Only plan is cancelled", async (t) => {
+    const { env, layout } = seed(t, "identify-only");
+    let shown;
+    const opened = new Promise((resolve) => { shown = resolve; });
+    stubModalDialogs(env, shown);
+    // Prompt order is by hostname: a, b, c, d.
+    installOllamaMockFetch(t, () => ({ 0: "News", 1: "News", 2: "News", 3: "News" }));
+    const before = layout();
+    const run = handleOrganizeClick({ now: () => 9200 });
+    await opened;
+    assert.deepEqual(layout(), before);
+    const cancel = env.document.querySelector(".zao-preview-btn-cancel");
+    cancel.dispatchEvent({ type: "click", target: cancel, preventDefault() {}, stopPropagation() {} });
+    await run;
+    assert.deepEqual(layout(), before);
+  });
+
+  it("applies Auto-Tidy but leaves tabs the model omitted where they are", async (t) => {
+    const { env, tabs } = seed(t, "fresh-categories");
+    // a is omitted, b and c are placed, d is explicitly skipped.
+    installOllamaMockFetch(t, () => ({ 1: "News", 2: "News", 3: "skipped" }));
+    await handleOrganizeClick({ now: () => 9300 });
+    const work = findGroupByLabel("Work", "ws-a");
+    assert.equal(work.querySelectorAll("tab").length, 1);
+    assert.equal(work.contains(tabs.kept), true);
+    assert.equal(findGroupByLabel("News", "ws-a").contains(tabs.placed), true);
+    assert.equal(tabs.parked.parentNode, env.getWorkspace("ws-a").tabsContainer);
+  });
+});
+
+describe("rules only ever save web hosts", () => {
+  it("skips non-http hosts when auto-adding domains and new rules", (t) => {
+    const { prefs, env } = setupPass2Env(t, {
+      newGroupBehavior: AUTO_ADD_MODE,
+      extraPrefs: {
+        [CONFIG.RULES_PREF]: JSON.stringify([{ name: "Dev", domains: ["github.com"] }]),
+        [CONFIG.AI_ENGINE_PREF]: "ollama",
+        [CONFIG.AI_EXISTING_BEHAVIOR_PREF]: "always-add",
+      },
+    });
+    env.addGroup("ws-a", { label: "Dev", tabs: [env.addTab("ws-a", { url: "https://github.com/a" })] });
+    const info = (url) => makeTabInfo(env.addTab("ws-a", { url }));
+    const extension = "moz-extension://abc.local/page.html";
+    applyPass2({
+      assignedToExisting: [{ tabInfo: info(extension), groupName: "Dev" }],
+      newGroups: [{ name: "Tools", tabs: [info(extension)] }],
+      skipped: [],
+    }, "ws-a", [{ name: "Dev", domains: ["github.com"] }]);
+    assert.deepEqual(JSON.parse(prefs.getStringPref(CONFIG.RULES_PREF)), [{ name: "Dev", domains: ["github.com"] }]);
   });
 });

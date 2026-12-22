@@ -5,10 +5,11 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { CONFIG, HTML_NS, PREF_HIDDEN_CLASS, bgForName, buildGradientCss } from "../modules/config.mjs";
+import { SVG_NS } from "../modules/svg-icons.mjs";
+import { mountAnchoredPopover } from "../modules/color-picker.mjs";
 import {
   SETTINGS_TABS,
   SECTION_LABELS,
-  injectSectionDescriptions,
   installSettingsTabs,
   tagSeparatorContainers,
 } from "../modules/prefs-tabs.mjs";
@@ -27,7 +28,7 @@ import {
   teardownSettingsObserver,
   updateConditionalFields,
 } from "../modules/prefs-ui.mjs";
-import { buildSkipDomainsEditor } from "../modules/widget.mjs";
+import { buildCustomIconsEditor, buildSkipDomainsEditor } from "../modules/widget.mjs";
 import { installMockServices } from "./helpers/mock-prefs.mjs";
 import { installStubCSS, makeAttrs, makeClassList } from "./helpers/mock-dom.mjs";
 
@@ -44,6 +45,8 @@ const AI_OLLAMA_DRAWER_PREFS = [
   CONFIG.AI_OLLAMA_HOST_PREF,
   CONFIG.AI_OLLAMA_MODEL_PREF,
   CONFIG.AI_OLLAMA_WARMUP_PREF,
+  CONFIG.AI_OLLAMA_BATCH_SIZE_PREF,
+  CONFIG.AI_OLLAMA_SHARED_NAMES_LIMIT_PREF,
 ];
 
 const AI_LOCAL_DRAWER_PREFS = [CONFIG.AI_LOCAL_BATCH_SIZE_PREF];
@@ -112,11 +115,27 @@ const createHarness = (t, initialPrefs = {}, { queueChildListMutations = false }
   let textContentWrites = [];
   const MAX_OBSERVER_WAVES = 50;
 
-  const notifyAttr = (target, attrName) => {
+  const queueMutation = (obs, record) => {
+    obs.queue.push(record);
+    if (obs.scheduled) return;
+    obs.scheduled = true;
+    queueMicrotask(() => {
+      obs.scheduled = false;
+      if (!obs.active || obs.queue.length === 0 || obs.cbCalls >= MAX_OBSERVER_WAVES) return;
+      const records = obs.takeRecords();
+      obs.cbCalls += 1;
+      obs.recordCount += records.length;
+      obs.cb(records, obs);
+    });
+  };
+
+  const notifyAttr = (target, attrName, oldValue) => {
     for (const obs of [...observers]) {
       if (!obs.active || obs.target !== target || !obs.opts?.attributes) continue;
       if (obs.opts.attributeFilter && !obs.opts.attributeFilter.includes(attrName)) continue;
-      obs.cb([{ type: "attributes", target, attributeName: attrName }], obs);
+      const record = { type: "attributes", target, attributeName: attrName, oldValue };
+      if (queueChildListMutations) queueMutation(obs, record);
+      else obs.cb([record], obs);
     }
   };
 
@@ -124,21 +143,8 @@ const createHarness = (t, initialPrefs = {}, { queueChildListMutations = false }
     if (!queueChildListMutations) return;
     for (const obs of [...observers]) {
       if (!obs.active || !obs.opts?.childList || !obs.target) continue;
-      const matched =
-        obs.target === target || (obs.opts.subtree && obs.target.contains?.(target));
-      if (!matched) continue;
-      obs.queue.push({ type: "childList", target, addedNodes, removedNodes });
-      if (!obs.scheduled) {
-        obs.scheduled = true;
-        queueMicrotask(() => {
-          obs.scheduled = false;
-          if (!obs.active || obs.queue.length === 0) return;
-          if (obs.cbCalls >= MAX_OBSERVER_WAVES) return;
-          const records = obs.queue.splice(0);
-          obs.cbCalls += 1;
-          obs.recordCount += records.length;
-          obs.cb(records, obs);
-        });
+      if (obs.target === target || (obs.opts.subtree && obs.target.contains?.(target))) {
+        queueMutation(obs, { type: "childList", target, addedNodes, removedNodes });
       }
     }
   };
@@ -176,7 +182,9 @@ const createHarness = (t, initialPrefs = {}, { queueChildListMutations = false }
       hidden: false,
       tabIndex: 0,
       autofocus: false,
-      isConnected: true,
+      get isConnected() {
+        return docEl.contains(el);
+      },
       classList,
       get parentElement() {
         return el.parentNode;
@@ -219,18 +227,21 @@ const createHarness = (t, initialPrefs = {}, { queueChildListMutations = false }
       },
       setAttribute(name, val) {
         const s = String(val);
+        const oldValue = attrs.getAttribute(name);
         attrs.setAttribute(name, s);
         if (name === "class") el.className = s;
         else if (name === "id") el.id = s;
         else if (name === "type") el.type = s;
         else if (name === "disabled") el.disabled = true;
-        notifyAttr(el, name);
+        notifyAttr(el, name, oldValue);
       },
       getAttribute: attrs.getAttribute,
       removeAttribute(name) {
+        const oldValue = attrs.getAttribute(name);
+        if (oldValue === null) return;
         attrs.removeAttribute(name);
         if (name === "disabled") el.disabled = false;
-        notifyAttr(el, name);
+        notifyAttr(el, name, oldValue);
       },
       hasAttribute: attrs.hasAttribute,
       appendChild(child) {
@@ -258,6 +269,11 @@ const createHarness = (t, initialPrefs = {}, { queueChildListMutations = false }
         if (pos >= 0) siblings.splice(pos, 1);
         el.parentNode = null;
         if (parent && pos >= 0) notifyChildList(parent, { removedNodes: [el] });
+      },
+      replaceWith(node) {
+        if (!el.parentNode) return;
+        el.parentNode.insertBefore(node, el);
+        el.remove();
       },
       replaceChildren(...nodes) {
         const removedNodes = children.splice(0, children.length);
@@ -321,6 +337,7 @@ const createHarness = (t, initialPrefs = {}, { queueChildListMutations = false }
   const head = makeEl("head");
   docEl.appendChild(head);
 
+  const documentListeners = new Map();
   const doc = {
     documentElement: docEl,
     body,
@@ -328,7 +345,7 @@ const createHarness = (t, initialPrefs = {}, { queueChildListMutations = false }
     activeElement: null,
     createElement: makeEl,
     createElementNS(ns, tag) {
-      assert.equal(ns, HTML_NS);
+      assert.ok([HTML_NS, SVG_NS].includes(ns), `unexpected namespace ${ns}`);
       return makeEl(tag);
     },
     createTextNode(str) {
@@ -336,8 +353,13 @@ const createHarness = (t, initialPrefs = {}, { queueChildListMutations = false }
     },
     querySelector: (sel) => collectMatching(docEl, sel)[0] || null,
     querySelectorAll: (sel) => collectMatching(docEl, sel),
-    addEventListener() {},
-    removeEventListener() {},
+    addEventListener(type, listener) {
+      if (!documentListeners.has(type)) documentListeners.set(type, new Set());
+      documentListeners.get(type).add(listener);
+    },
+    removeEventListener(type, listener) {
+      documentListeners.get(type)?.delete(listener);
+    },
   };
 
   class FakeMutationObserver {
@@ -475,6 +497,7 @@ const createHarness = (t, initialPrefs = {}, { queueChildListMutations = false }
     body,
     prefs,
     trackedObservers,
+    documentListeners,
     observers,
     makeEl,
     makeSeparator,
@@ -521,7 +544,6 @@ describe("installSettingsTabs", () => {
     const matchModeRow = findPrefRow(dialog, CONFIG.MATCH_MODE_PREF);
 
     tagSeparatorContainers(dialog);
-    injectSectionDescriptions(dialog);
     installSettingsTabs(dialog, {
       aiPanel,
       customIconsEditor,
@@ -550,7 +572,14 @@ describe("installSettingsTabs", () => {
     const tabBarIdx = content.children.indexOf(tabBar);
     assert.ok(rulesIdx >= 0 && rulesIdx < tabBarIdx);
 
-    // Orphan separators and descriptions are hidden via class, never removed.
+    const groupSep = dialog
+      .querySelectorAll(".separator-label")
+      .find((el) => el.textContent.trim().startsWith(SECTION_LABELS.GROUP_RULES))
+      .closest("vbox");
+    assert.equal(groupSep.classList.contains("zao-rules-section-bar"), true);
+    assert.ok(groupSep.querySelector(".zao-section-meta"));
+
+    // Orphan separators are hidden via class, never removed.
     for (const prefix of [
       SECTION_LABELS.SKIP_DOMAINS,
       SECTION_LABELS.BACKUP_RESTORE,
@@ -563,7 +592,6 @@ describe("installSettingsTabs", () => {
       assert.ok(lbl, `separator "${prefix}" remains in DOM`);
       const sep = lbl.closest("vbox");
       assert.equal(sep.classList.contains(PREF_HIDDEN_CLASS), true);
-      assert.equal(sep.nextElementSibling.classList.contains(PREF_HIDDEN_CLASS), true);
     }
 
     // Existing rows and widgets are reparented inside grouped card stacks (identity preserved, not cloned).
@@ -679,7 +707,7 @@ describe("installTactileSwitches & teardownTactileSwitches", () => {
 });
 
 describe("buildAIPanel (Proposal B)", () => {
-  it("writes canonical 'off', reparents 4 drawer rows, and hides only the 4 mode/engine rows", (t) => {
+  it("writes canonical 'off', reparents 6 drawer rows, and hides only the 4 mode/engine rows", (t) => {
     const { prefs, trackedObservers, buildFullDialog } = createHarness(t, {
       [CONFIG.AI_ENGINE_PREF]: "ollama",
       [CONFIG.AI_OLLAMA_MODEL_PREF]: "llama3.2:3b",
@@ -694,10 +722,11 @@ describe("buildAIPanel (Proposal B)", () => {
     const panel = buildAIPanel(dialog, { findPrefRow });
     dialog.querySelector(".sineItemPreferenceDialogContent").appendChild(panel);
 
-    // Drawer reparents the 4 connection/performance rows without cloning.
+    // Drawer reparents the connection/performance rows without cloning.
     const drawer = panel.querySelector(".zao-ai-drawer");
     const drawerBody = drawer.querySelector(".zao-ai-drawer-body");
-    assert.equal(drawerBody.children.length, 4);
+    // The 6 pref rows plus the tip note.
+    assert.equal(drawerBody.children.length, ALL_AI_DRAWER_PREFS.length + 1);
     for (const p of ALL_AI_DRAWER_PREFS) {
       assert.equal(drawerBody.children.includes(originalRows.get(p)), true);
     }
@@ -745,6 +774,130 @@ describe("buildAIPanel (Proposal B)", () => {
     assert.equal(trackedObservers.length, 0);
   });
 
+  it("shows Brainstorm and workload warnings only for eligible Ollama settings", async (t) => {
+    const { prefs, buildFullDialog } = createHarness(t, {
+      [CONFIG.AI_ENGINE_PREF]: "ollama",
+      [CONFIG.AI_NEW_GROUP_BEHAVIOR_PREF]: "brainstorm",
+      [CONFIG.AI_OLLAMA_MODEL_PREF]: "thinker",
+      [CONFIG.SKIP_DOMAINS_PREF]: JSON.stringify(["skip.test"]),
+    });
+    const { dialog } = buildFullDialog();
+    const fakeTabs = Array.from({ length: 101 }, (_, index) => ({
+      tagName: "tab",
+      isConnected: true,
+      linkedBrowser: { currentURI: { spec: index === 100 ? "https://skip.test" : "https://include.test" } },
+      getAttribute: (name) => name === "zen-workspace-id" ? "ws-a" : "Example",
+      hasAttribute: () => false,
+    }));
+    dialog.ownerGlobal = {
+      gBrowser: { tabs: fakeTabs },
+      gZenWorkspaces: { activeWorkspace: "ws-a" },
+    };
+
+    const originalFetch = globalThis.fetch;
+    const checkedModels = [];
+    globalThis.fetch = async (url, opts) => {
+      assert.match(url, /\/api\/show$/);
+      const { model } = JSON.parse(opts.body);
+      checkedModels.push(model);
+      if (model === "unreachable") throw new Error("offline");
+      return { ok: true, json: async () => ({ capabilities: model === "thinker" ? ["thinking"] : [] }) };
+    };
+    t.after(() => { globalThis.fetch = originalFetch; });
+
+    const panel = buildAIPanel(dialog, { findPrefRow });
+    dialog.querySelector(".sineItemPreferenceDialogContent").appendChild(panel);
+    t.after(() => panel._zaoDispose());
+    const brainstorm = intentCard(panel, "brainstorm");
+    const custom = intentCard(panel, "custom");
+    const timing = panel.querySelector(".zao-wand-timing");
+    const thinking = panel.querySelector(".zao-wand-thinking");
+    await new Promise((done) => setImmediate(done));
+    assert.deepEqual(checkedModels, ["thinker"]);
+    assert.equal(brainstorm.hidden, false);
+    assert.equal(brainstorm.getAttribute("aria-checked"), "true");
+    assert.equal(brainstorm.querySelector(".zao-ic").getAttribute("aria-hidden"), "true");
+    assert.match(thinking.textContent, /This model supports Thinking/);
+    assert.equal(timing.hidden, true);
+
+    prefs.setStringPref(CONFIG.SKIP_DOMAINS_PREF, "[]");
+    assert.equal(timing.hidden, false);
+    assert.deepEqual(checkedModels, ["thinker"]);
+    prefs.setStringPref(CONFIG.AI_OLLAMA_MODEL_PREF, "unsupported");
+    await new Promise((done) => setImmediate(done));
+    assert.match(thinking.textContent, /does not support Thinking/);
+    prefs.setStringPref(CONFIG.AI_OLLAMA_MODEL_PREF, "unreachable");
+    await new Promise((done) => setImmediate(done));
+    assert.equal(thinking.hidden, true);
+    assert.equal(thinking.textContent, "");
+    prefs.setStringPref(CONFIG.SKIP_DOMAINS_PREF, "[]");
+    assert.equal(thinking.hidden, true);
+    prefs.setStringPref(CONFIG.AI_OLLAMA_MODEL_PREF, "thinker");
+    await new Promise((done) => setImmediate(done));
+    assert.equal(thinking.hidden, false);
+    assert.match(thinking.textContent, /This model supports Thinking/);
+
+    const tip = panel.querySelector(".zao-ai-drawer-tip");
+    const drawerBody = panel.querySelector(".zao-ai-drawer-body");
+    assert.equal(drawerBody.children[drawerBody.children.length - 1], tip);
+    const link = tip.querySelector(".zao-warning-link");
+    assert.equal(link.textContent, "LLM settings guide");
+    assert.equal(link.href, "https://pelicanhouse.cc/zen-tab-wand/manual/llm-settings");
+    assert.equal(link.target, "_blank");
+    const opened = [];
+    const { wm } = globalThis.Services;
+    globalThis.Services.wm = { getMostRecentWindow: () => ({ openTrustedLinkIn: (...args) => opened.push(args) }) };
+    assert.equal(link.dispatchEvent({ type: "click" }).defaultPrevented, true);
+    globalThis.Services.wm = wm;
+    assert.deepEqual(opened, [[link.href, "tab"]]);
+    assert.equal(tip.classList.contains(PREF_HIDDEN_CLASS), false);
+
+    prefs.setStringPref(CONFIG.AI_ENGINE_PREF, "local");
+    assert.equal(brainstorm.hidden, true);
+    assert.equal(tip.classList.contains(PREF_HIDDEN_CLASS), true);
+    assert.equal(timing.hidden, true);
+    assert.equal(thinking.hidden, true);
+    prefs.setStringPref(CONFIG.AI_ENGINE_PREF, "ollama");
+    assert.equal(brainstorm.getAttribute("aria-checked"), "true");
+
+    const grid = panel.querySelector(".zao-intent-grid");
+    custom.click();
+    grid.dispatchEvent({ type: "keydown", key: "ArrowLeft", target: custom });
+    assert.equal(brainstorm.getAttribute("aria-checked"), "true");
+    custom.click();
+    assert.equal(custom.getAttribute("aria-checked"), "true");
+    assert.equal(prefs.getStringPref(CONFIG.AI_NEW_GROUP_BEHAVIOR_PREF), "auto-add");
+    const both = panel.querySelector('[aria-label="Thinking"]')
+      .querySelectorAll("button").find((button) => button.textContent === "Both");
+    both.click();
+    panel._zaoRefresh({ reopened: true });
+    assert.equal(custom.getAttribute("aria-checked"), "true");
+    assert.equal(both.getAttribute("aria-pressed"), "true");
+    assert.equal(thinking.hidden, false);
+    intentCard(panel, "review-learn").click();
+    assert.equal(thinking.hidden, true);
+    assert.equal(prefs.getStringPref(CONFIG.AI_OLLAMA_CUSTOM_THINKING_PREF), "reconcile");
+    assert.equal(prefs.getStringPref(CONFIG.AI_OLLAMA_CUSTOM_ACTIVE_PREF), "");
+
+    custom.click();
+    const names = panel.querySelector('[aria-label="Group names"]').querySelectorAll("button");
+    const [perBatch, shared] = names;
+    assert.deepEqual(names.map((button) => button.textContent), ["Per batch", "Shared"]);
+    assert.equal(perBatch.getAttribute("aria-pressed"), "true");
+    panel.querySelector('[aria-label="Thinking"]').querySelectorAll("button")[0].click();
+    shared.click();
+    panel._zaoRefresh({ reopened: true });
+    assert.equal(shared.getAttribute("aria-pressed"), "true");
+    assert.equal(custom.getAttribute("aria-checked"), "true");
+    assert.equal(prefs.getStringPref(CONFIG.AI_OLLAMA_CUSTOM_ACTIVE_PREF), "custom");
+    intentCard(panel, "review-learn").click();
+    assert.equal(prefs.getStringPref(CONFIG.AI_OLLAMA_CUSTOM_ACTIVE_PREF), "");
+    custom.click();
+    assert.equal(prefs.getStringPref(CONFIG.AI_OLLAMA_CUSTOM_ACTIVE_PREF), "custom");
+    perBatch.click();
+    assert.equal(prefs.getStringPref(CONFIG.AI_OLLAMA_CUSTOM_ACTIVE_PREF), "");
+  });
+
   it("round-trips intent cards with zero mid-write Custom flicker and remembers Custom sub-state", (t) => {
     const { prefs, buildFullDialog } = createHarness(t, {
       [CONFIG.AI_ENGINE_PREF]: "ollama",
@@ -760,12 +913,12 @@ describe("buildAIPanel (Proposal B)", () => {
     const wandNote = panel.querySelector(".zao-wand-note");
     const titleBlock = panel
       .querySelectorAll(".zao-ai-block")
-      .find((b) => b.querySelector(".zao-ai-heading")?.textContent === "Learn keyword rules from tabs");
+      .find((b) => b.querySelector(".zao-ai-heading")?.textContent === "Suggest title keywords");
     const titleCaption = titleBlock.querySelector(".zao-ai-caption");
 
     assert.equal(intentCard(panel, "review-learn").getAttribute("aria-checked"), "true");
     assert.equal(titleBlock.hidden, false);
-    assert.match(wandText.textContent, /It also proposes keyword rules from tab titles\./);
+    assert.match(wandText.textContent, /It also suggests title keywords from tab titles\./);
     assert.equal(wandNote.hidden, true);
 
     // Guard check: switching Review & Learn -> Sort Once writes 2 prefs without flickering Custom.
@@ -788,9 +941,9 @@ describe("buildAIPanel (Proposal B)", () => {
     assert.equal(prefs.getStringPref(CONFIG.AI_TITLE_LEARNING_PREF), "review-save-simple");
     assert.equal(titleBlock.classList.contains("is-disabled"), true);
     assert.equal(titleCaption.classList.contains("is-note"), true);
-    assert.equal(segBtn(panel, "Learn keyword rules from tabs", "off").disabled, true);
+    assert.equal(segBtn(panel, "Suggest title keywords", "off").disabled, true);
     assert.equal(wandNote.hidden, false);
-    assert.match(wandNote.textContent, /^Note: Paused while sorting once/);
+    assert.match(wandNote.textContent, /^Note: Not used in Sort once mode/);
 
     // Auto-Tidy preview switch toggles identify-only <-> fresh-categories.
     intentCard(panel, "fresh-rebuild").click();
@@ -818,8 +971,15 @@ describe("buildAIPanel (Proposal B)", () => {
     assert.equal(segBtn(panel, "Existing matches", "always-add").disabled, true);
     assert.equal(prefs.getStringPref(CONFIG.AI_EXISTING_BEHAVIOR_PREF), "transient");
     assert.equal(titleCaption.classList.contains("is-note"), true);
-    assert.match(titleCaption.textContent, /Zen edit dialog mode/);
+    assert.match(titleCaption.textContent, /Zen.s group editor/);
     assert.equal(prefs.getStringPref(CONFIG.AI_TITLE_LEARNING_PREF), "review-save-simple");
+
+    // A saved Off choice has nothing to pause, so it keeps its normal caption instead of a mode note.
+    prefs.setStringPref(CONFIG.AI_TITLE_LEARNING_PREF, "off");
+    assert.equal(titleCaption.classList.contains("is-note"), false);
+    assert.doesNotMatch(titleCaption.textContent, /Not used in/);
+    prefs.setStringPref(CONFIG.AI_TITLE_LEARNING_PREF, "review-save-simple");
+    assert.equal(titleCaption.classList.contains("is-note"), true);
 
     // Scope toggle to rebuild remembers lastRebuildPreview === false ("fresh-categories").
     segBtn(panel, "What AI organizes", "rebuild").click();
@@ -861,7 +1021,7 @@ const TABBED_DIALOG_PREFS = {
 };
 
 describe("Single visibility owner, dual reopen hooks & teardown", () => {
-  it("guards updateConditionalFields when tabbed, refreshes on both reopen paths, and leaks no observers", (t) => {
+  it("guards updateConditionalFields when tabbed, refreshes after reopen and observer restart, and leaks no observers", (t) => {
     const { prefs, trackedObservers, buildFullDialog } = createHarness(t, TABBED_DIALOG_PREFS);
     const { dialog } = buildFullDialog({ warmupKind: "xul" });
 
@@ -886,7 +1046,7 @@ describe("Single visibility owner, dual reopen hooks & teardown", () => {
     assert.equal(hostRow.classList.contains(PREF_HIDDEN_CLASS), false);
     assert.equal(batchRow.classList.contains(PREF_HIDDEN_CLASS), true);
 
-    // Dual reopen hook #2: _zaoOpenWatcher MutationObserver on dialog "open" attribute.
+    // A connected dialog refreshes on its open attribute change.
     intentCard(panel, "custom").click();
     assert.equal(intentCard(panel, "custom").getAttribute("aria-checked"), "true");
     prefs.setStringPref(CONFIG.SKIP_DOMAINS_PREF, JSON.stringify(["localhost", "example.com"]));
@@ -894,7 +1054,7 @@ describe("Single visibility owner, dual reopen hooks & teardown", () => {
     assert.equal(intentCard(panel, "review-learn").getAttribute("aria-checked"), "true");
     assert.match(
       dialog.querySelector(".zao-backup-summary").textContent,
-      /2 skip domains/,
+      /2 skipped sites/,
     );
     assert.equal(dialog.querySelectorAll(".zao-tab-bar").length, 1);
 
@@ -903,7 +1063,7 @@ describe("Single visibility owner, dual reopen hooks & teardown", () => {
     teardownSettingsObserver();
     assert.equal(trackedObservers.length, 0);
 
-    // Dual reopen hook #1: early-return onOurDialogFound (re-scanning mounted dialog).
+    // Restarting the settings observer reattaches to existing dialog DOM.
     intentCard(panel, "custom").click();
     assert.equal(intentCard(panel, "custom").getAttribute("aria-checked"), "true");
     prefs.setStringPref(CONFIG.SKIP_DOMAINS_PREF, JSON.stringify([]));
@@ -911,7 +1071,7 @@ describe("Single visibility owner, dual reopen hooks & teardown", () => {
     assert.equal(intentCard(panel, "review-learn").getAttribute("aria-checked"), "true");
     assert.match(
       dialog.querySelector(".zao-backup-summary").textContent,
-      /0 skip domains/,
+      /0 skipped sites/,
     );
     assert.equal(dialog.querySelectorAll(".zao-tab-bar").length, 1);
   });
@@ -972,13 +1132,176 @@ describe("Single visibility owner, dual reopen hooks & teardown", () => {
     );
   });
 
-  it("avoids MutationObserver microtask loops on Gecko childList textContent/DOM mutations", async (t) => {
-    const flushMicrotasks = async () => {
-      for (let i = 0; i < 12; i++) {
-        await Promise.resolve();
-      }
+  const flushMutations = async () => {
+    for (let i = 0; i < 12; i++) await Promise.resolve();
+  };
+
+  it("releases detached dialog subscriptions and restores live updates on reinsertion", async (t) => {
+    const { body, prefs, documentListeners, trackedObservers, buildFullDialog } =
+      createHarness(t, TABBED_DIALOG_PREFS, { queueChildListMutations: true });
+    const { dialog } = buildFullDialog({ warmupKind: "xul" });
+    setupSettingsObserver();
+    await flushMutations();
+
+    const panel = dialog.querySelector(".zao-ai-panel");
+    const hostRow = findPrefRow(dialog, CONFIG.AI_OLLAMA_HOST_PREF);
+    const warmupRow = findPrefRow(dialog, CONFIG.AI_OLLAMA_WARMUP_PREF);
+    const checkbox = warmupRow.querySelector("checkbox");
+    const switchButton = warmupRow.querySelector(".zao-sw-btn");
+    const rulesEditor = dialog.querySelector(".zao-rules-editor");
+    const skip = dialog.querySelector(".zao-skip-editor");
+    const expectEditors = (name, domain) => {
+      assert.equal(rulesEditor.querySelector(".zao-group-name").value, name);
+      assert.equal(skip.querySelector(".zao-pill").firstElementChild.textContent, domain);
+    };
+    const writeEditors = (name, domain) => {
+      prefs.setStringPref(CONFIG.RULES_PREF, JSON.stringify([{ name, domains: [domain] }]));
+      prefs.setStringPref(CONFIG.SKIP_DOMAINS_PREF, JSON.stringify([domain]));
     };
 
+    rulesEditor.querySelector(".zao-remove-row").click();
+    assert.ok(rulesEditor.querySelector(".zao-remove-confirm"));
+    assert.equal(documentListeners.get("click").size, 2);
+    assert.equal(documentListeners.get("keydown").size, 1);
+    const previousOpenWatcher = dialog._zaoOpenWatcher;
+    const previousSwitchObserver = warmupRow._zaoSwObserver;
+
+    dialog.remove();
+    await flushMutations();
+    assert.equal(trackedObservers.length, 0);
+    assert.equal(previousOpenWatcher.active, false);
+    assert.equal(previousSwitchObserver.active, false);
+    assert.equal(documentListeners.get("keydown").size, 0);
+    assert.equal(documentListeners.get("click").size, 1);
+    assert.equal(rulesEditor.querySelector(".zao-remove-confirm"), null);
+
+    writeEditors("Offline", "offline.example");
+    prefs.setStringPref(CONFIG.AI_ENGINE_PREF, "off");
+    checkbox.setAttribute("checked", "true");
+    expectEditors("Dev", "localhost");
+    assert.equal(hostRow.classList.contains(PREF_HIDDEN_CLASS), false);
+    assert.equal(switchButton.getAttribute("aria-checked"), "false");
+
+    body.appendChild(dialog);
+    await flushMutations();
+    assert.equal(dialog.querySelector(".zao-ai-panel"), panel);
+    assert.equal(warmupRow.querySelector(".zao-sw-btn"), switchButton);
+    expectEditors("Offline", "offline.example");
+    assert.equal(hostRow.classList.contains(PREF_HIDDEN_CLASS), true);
+    assert.equal(switchButton.getAttribute("aria-checked"), "true");
+
+    writeEditors("Live", "live.example");
+    prefs.setStringPref(CONFIG.AI_ENGINE_PREF, "ollama");
+    checkbox.removeAttribute("checked");
+    await flushMutations();
+    expectEditors("Live", "live.example");
+    assert.equal(hostRow.classList.contains(PREF_HIDDEN_CLASS), false);
+    assert.equal(switchButton.getAttribute("aria-checked"), "false");
+
+    teardownSettingsObserver();
+    assert.equal(documentListeners.get("click").size, 0);
+    assert.equal(trackedObservers.length, 0);
+  });
+
+  it("leaves the newer dialog subscribed when the older dialog detaches", async (t) => {
+    const { prefs, trackedObservers, buildFullDialog } =
+      createHarness(t, TABBED_DIALOG_PREFS, { queueChildListMutations: true });
+    const { dialog: older } = buildFullDialog();
+    setupSettingsObserver();
+    const { dialog: newer } = buildFullDialog();
+    await flushMutations();
+    const editorSubscriptions = () => trackedObservers.filter(({ domain }) =>
+      [CONFIG.RULES_PREF, CONFIG.SKIP_DOMAINS_PREF].includes(domain));
+    const newerSubscriptions = editorSubscriptions();
+    assert.equal(newerSubscriptions.length, 3);
+
+    older.remove();
+    await flushMutations();
+    assert.deepEqual(editorSubscriptions(), newerSubscriptions);
+    prefs.setStringPref(CONFIG.RULES_PREF, JSON.stringify([{ name: "New", domains: ["new.example"] }]));
+    prefs.setStringPref(CONFIG.SKIP_DOMAINS_PREF, JSON.stringify(["skip.example"]));
+    prefs.setStringPref(CONFIG.AI_ENGINE_PREF, "off");
+    assert.equal(newer.querySelector(".zao-group-name").value, "New");
+    assert.match(newer.querySelector(".zao-skip-editor").textContent, /skip\.example/);
+    assert.equal(findPrefRow(newer, CONFIG.AI_OLLAMA_HOST_PREF).classList.contains(PREF_HIDDEN_CLASS), true);
+  });
+
+  it("restores rule and skip subscriptions when the newest dialog detaches", async (t) => {
+    const { prefs, buildFullDialog } =
+      createHarness(t, TABBED_DIALOG_PREFS, { queueChildListMutations: true });
+    const { dialog: older } = buildFullDialog();
+    setupSettingsObserver();
+    const { dialog: newer } = buildFullDialog();
+    await flushMutations();
+
+    const writeRules = (name) => prefs.setStringPref(
+      CONFIG.RULES_PREF, JSON.stringify([{ name, domains: ["test.example"] }]),
+    );
+    writeRules("Catch up");
+    newer.remove();
+    await flushMutations();
+    assert.equal(older.querySelector(".zao-group-name").value, "Catch up");
+
+    writeRules("Live again");
+    prefs.setStringPref(CONFIG.SKIP_DOMAINS_PREF, JSON.stringify(["skip.example"]));
+    assert.equal(older.querySelector(".zao-group-name").value, "Live again");
+    assert.match(older.querySelector(".zao-skip-editor").textContent, /skip\.example/);
+  });
+
+  it("disposes popovers even when a dialog detaches before listener registration", async (t) => {
+    const { makeEl, documentListeners, buildFullDialog } =
+      createHarness(t, TABBED_DIALOG_PREFS, { queueChildListMutations: true });
+    setupSettingsObserver();
+    const nextTimer = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+    for (const registerFirst of [false, true]) {
+      const { dialog } = buildFullDialog();
+      await flushMutations();
+      const anchor = dialog.querySelector(".zao-swatch");
+      const pop = makeEl("div");
+      anchor.getBoundingClientRect = pop.getBoundingClientRect =
+        () => ({ left: 0, top: 0, bottom: 20, width: 20, height: 20 });
+      mountAnchoredPopover(pop, anchor);
+      if (registerFirst) {
+        await nextTimer();
+        assert.equal(documentListeners.get("mousedown")?.size, 1);
+      }
+
+      dialog.remove();
+      await flushMutations();
+      await nextTimer();
+      assert.equal(pop.parentNode, null);
+      assert.equal(documentListeners.get("mousedown")?.size ?? 0, 0);
+      assert.equal(documentListeners.get("keydown")?.size ?? 0, 0);
+    }
+  });
+
+  it("ignores queued discovery and pending stylesheet fetches after teardown", async (t) => {
+    const { doc, buildFullDialog, observers, body } =
+      createHarness(t, TABBED_DIALOG_PREFS, { queueChildListMutations: true });
+    const { dialog } = buildFullDialog();
+    let finishStylesheet;
+    globalThis.fetch = async () => ({
+      ok: true,
+      text: () => new Promise((resolve) => { finishStylesheet = resolve; }),
+    });
+    setupSettingsObserver();
+    await flushMutations();
+    assert.equal(dialog.dataset.zaoTabsMounted, "true");
+
+    const { dialog: queued } = buildFullDialog();
+    const bodyObserver = observers.find((observer) => observer.target === body);
+    const records = bodyObserver.takeRecords();
+    teardownSettingsObserver();
+    bodyObserver.cb(records);
+    finishStylesheet("body { color: red; }");
+    await flushMutations();
+
+    assert.equal(queued.dataset.zaoTabsMounted, undefined);
+    assert.equal(doc.head.children.length, 0);
+  });
+
+  it("avoids MutationObserver microtask loops on Gecko childList textContent/DOM mutations", async (t) => {
     const {
       body,
       observers,
@@ -998,19 +1321,19 @@ describe("Single visibility owner, dual reopen hooks & teardown", () => {
     for (const child of detachedContentChildren) child.parentNode = null;
 
     body.appendChild(dialog);
-    await flushMicrotasks();
+    await flushMutations();
     assert.equal(dialog.querySelector(".zao-rules-editor"), null);
 
     for (const child of detachedContentChildren) {
       content.appendChild(child);
     }
-    await flushMicrotasks();
+    await flushMutations();
 
-    // Injection ran once and drained self-mutations without entering a microtask storm.
+    // Injection ran once and its child mutations caused only one extra delivery.
     assert.equal(dialog.dataset.zaoTabsMounted, "true");
     assert.equal(dialog.querySelectorAll(".zao-rules-editor").length, 1);
     assert.equal(dialog.querySelectorAll(".zao-tab-bar").length, 1);
-    assert.equal(bodyObserver.cbCalls, 2);
+    assert.equal(bodyObserver.cbCalls, 3);
 
     const panel = dialog.querySelector(".zao-ai-panel");
     const rulesEditor = dialog.querySelector(".zao-rules-editor");
@@ -1036,7 +1359,7 @@ describe("Single visibility owner, dual reopen hooks & teardown", () => {
     probe.textContent = "second";
     probe.replaceChildren(makeEl("em"));
     probe.remove();
-    await flushMicrotasks();
+    await flushMutations();
 
     assert.equal(aiRefreshCalls.length, 0);
     assert.equal(rulesRefreshCalls, 0);
@@ -1048,17 +1371,19 @@ describe("Single visibility owner, dual reopen hooks & teardown", () => {
     origAiRefresh({ reopened: false });
     assert.equal(getTextContentWrites().length, 0);
 
-    // Reopening via dialog [open] attribute still triggers a single clean refresh
-    // and drains its own childList mutations without looping.
+    // Deliver a move and two open writes in the same batch. The dialog
+    // stays mounted and refreshes once when it opens.
     const callsBeforeOpen = bodyObserver.cbCalls;
     dialog.setAttribute("open", "");
-    await flushMicrotasks();
+    body.appendChild(dialog);
+    dialog.setAttribute("open", "");
+    await flushMutations();
 
     assert.equal(aiRefreshCalls.length, 1);
     assert.deepEqual(aiRefreshCalls[0], { reopened: true });
     assert.equal(rulesRefreshCalls, 1);
     assert.equal(intentCard(panel, "review-learn").getAttribute("aria-checked"), "true");
-    assert.equal(bodyObserver.cbCalls, callsBeforeOpen);
+    assert.ok(bodyObserver.cbCalls <= callsBeforeOpen + 2);
 
     // teardownSettingsObserver disconnects and removes _zaoOpenWatcher cleanly.
     const openWatcher = dialog._zaoOpenWatcher;
@@ -1068,22 +1393,86 @@ describe("Single visibility owner, dual reopen hooks & teardown", () => {
     assert.equal(dialog._zaoOpenWatcher, undefined);
 
     dialog.setAttribute("open", "");
-    await flushMicrotasks();
+    await flushMutations();
     assert.equal(aiRefreshCalls.length, 1);
     assert.equal(rulesRefreshCalls, 1);
   });
 });
 
+describe("Settings dialog width rules", () => {
+  const css = readFileSync(resolve(REPO_ROOT, "userChrome.css"), "utf8");
+
+  it("lets the dialog shrink and cap at the shared width custom properties", () => {
+    assert.match(css, /--zao-settings-dialog-max:\s*1200px;/);
+    assert.match(css, /--zao-settings-column:\s*694px;/);
+    assert.match(css, /dialog\.sineItemPreferenceDialog\.zao-our-dialog \{[^}]*min-width:\s*0 !important;/);
+    assert.match(css, /max-width:\s*var\(--zao-settings-dialog-max\) !important;/);
+    assert.match(css, /--zao-settings-panel-inset:\s*max\(0px, \(100% - var\(--zao-settings-column\)\) \/ 2\);/);
+  });
+
+  it("scopes the lower column inset to our dialog", () => {
+    assert.match(css, /\.zao-our-dialog :is\(\.zao-rules-divider, \.zao-tab-panels\) \{\s*margin-inline: var\(--zao-settings-panel-inset\);/);
+    assert.match(css, /\.zao-tab-bar \{[^}]*align-self:\s*center;/);
+    assert.equal(css.match(/margin-inline: var\(--zao-settings-panel-inset\)/g).length, 1);
+  });
+
+  it("keeps the rules grid shrinkable so long chips never clip the remove button", () => {
+    assert.match(css, /\.zao-row \{\s*display: grid;[^}]*grid-template-columns: 20px 52px 180px minmax\(0, 1fr\) 28px;/);
+    assert.match(css, /@media \(max-width: 560px\) \{\s*\.zao-header,\s*\.zao-row \{\s*grid-template-columns: 20px 52px minmax\(96px, 28%\) minmax\(0, 1fr\) 28px;/);
+  });
+});
+
 describe("Skip Domains pill styling", () => {
-  it("keeps shared 999px .zao-pill chips on both Group Rules and Skip Domains", (t) => {
+  it("uses the shared 999px pill radius for Skip Domains", (t) => {
     createHarness(t, { [CONFIG.SKIP_DOMAINS_PREF]: JSON.stringify(["localhost"]) });
     const skipEditor = buildSkipDomainsEditor();
     assert.equal(skipEditor.querySelectorAll(".zao-pill").length, 1);
 
     const css = readFileSync(resolve(REPO_ROOT, "userChrome.css"), "utf8");
-    assert.match(
-      css,
-      /\.zao-rules-editor\s+\.zao-pill,\s*\.zao-skip-editor\s+\.zao-pill\s*\{[^}]*border-radius:\s*999px;/,
-    );
+    assert.match(css, /\n\.zao-pill \{[^}]*border-radius:\s*999px;/);
+    assert.doesNotMatch(css, /\n\.zao-skip-editor \.zao-pill \{[^}]*border-radius:/);
+  });
+});
+
+describe("Custom Icons row", () => {
+  it("shows a live saved-icon count with short Upload and Manage buttons", (t) => {
+    const icon = (name) => ({ id: `custom:${name}`, name, dataUrl: "data:image/png;base64,AAAA" });
+    createHarness(t, { [CONFIG.CUSTOM_ICONS_PREF]: JSON.stringify([icon("a"), icon("b")]) });
+    const editor = buildCustomIconsEditor();
+
+    assert.equal(editor.querySelector(".zao-row-title")?.textContent, "Custom Icons");
+    assert.equal(editor.querySelector(".zao-row-desc")?.textContent, "2 custom icons saved for group badges");
+    const labels = editor.querySelectorAll(".zao-backup-btn").map((btn) => btn.textContent);
+    assert.deepEqual(labels, ["Upload", "Manage"]);
+  });
+});
+
+describe("settings auto scroll", () => {
+  it("scrolls down on a tab choice or an opened drawer, not on first render", async (tc) => {
+    const { buildFullDialog } = createHarness(tc, { [CONFIG.AI_ENGINE_PREF]: "ollama" });
+    const { dialog } = buildFullDialog();
+    const panel = buildAIPanel(dialog, { findPrefRow });
+    installSettingsTabs(dialog, { aiPanel: panel, findPrefRow });
+    const scrolls = [];
+    const box = (top, bottom) => () => ({ top, bottom, height: bottom - top });
+    dialog.scrollBy = ({ top }) => scrolls.push(top);
+    dialog.getBoundingClientRect = box(0, 500);
+    const drawer = dialog.querySelector(".zao-ai-drawer");
+    const tabBar = dialog.querySelector(".zao-tab-bar");
+    drawer.getBoundingClientRect = tabBar.getBoundingClientRect = box(400, 440);
+    drawer.getBoundingClientRect = box(400, 700);
+    dialog.querySelector(".zao-tab-panels").getBoundingClientRect = box(440, 900);
+    const settle = () => new Promise((done) => setTimeout(done, 20));
+    await settle();
+    assert.deepEqual(scrolls, []);
+    tabBar.querySelectorAll("button")[0].click();
+    await settle();
+    drawer.open = true;
+    drawer.dispatchEvent({ type: "toggle", target: drawer });
+    dialog.querySelector(".zao-tab-panels").dispatchEvent({ type: "toggle", target: drawer });
+    await settle();
+    assert.ok(scrolls.length >= 2);
+    assert.equal(scrolls[0], 336);
+    assert.equal(scrolls.at(-1), 216);
   });
 });

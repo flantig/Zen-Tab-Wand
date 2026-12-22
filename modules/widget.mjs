@@ -1,7 +1,9 @@
 // Zen Tab Wand — rules editor widget. Watches the rules pref so external
 // changes (right-click menu, AI grow, Import) refresh the table live.
 
+import { plural } from "./preview-plan.mjs";
 import { ARIA_LABEL_ATTR, CONFIG, LOG, MINIMAL_CLASS, h } from "./config.mjs";
+import { svgIcon } from "./svg-icons.mjs";
 import {
   readRulesPref,
   sanitizeRules,
@@ -30,10 +32,45 @@ import {
   writeCustomIconsPref,
 } from "./custom-icons.mjs";
 
-let rulesPrefObserver = null;
+const editorPrefObservers = new Map();
 
-const formatCount = (count, singular, plural = `${singular}s`) =>
-  `${count} ${count === 1 ? singular : plural}`;
+// One editor listens per pref. A detached editor can only remove its own
+// subscription, even if another dialog has already installed a replacement.
+const stopEditorPrefObserver = (pref, owner) => {
+  const current = editorPrefObservers.get(pref);
+  if (!current || (owner && current !== owner)) return;
+  try { Services.prefs.removeObserver(pref, current); } catch {}
+  editorPrefObservers.delete(pref);
+};
+
+// Keep attach/dispose on the editor so the same DOM can be reinserted.
+// The disconnected check also covers writes before removal records are delivered.
+const bindEditorPrefObserver = (container, pref, refresh, onDispose) => {
+  const observer = {
+    observe(_, topic, data) {
+      if (topic !== "nsPref:changed" || data !== pref || editorPrefObservers.get(pref) !== observer) return;
+      if (container.isConnected) refresh();
+      else container._zaoDispose();
+    },
+  };
+  container._zaoObservePrefs = () => {
+    if (editorPrefObservers.get(pref) === observer) return;
+    stopEditorPrefObserver(pref);
+    try {
+      Services.prefs.addObserver(pref, observer);
+      editorPrefObservers.set(pref, observer);
+      return true;
+    } catch (e) {
+      console.error(`${LOG} failed to observe ${pref}:`, e);
+    }
+  };
+  container._zaoDispose = () => {
+    onDispose?.();
+    stopEditorPrefObserver(pref, observer);
+  };
+  container._zaoObservePrefs();
+};
+
 
 const hasRuleChips = (rule) =>
   (rule.domains?.length || 0) + (rule.titleTerms?.length || 0) > 0;
@@ -139,8 +176,8 @@ export const buildRulesEditor = (rules) => {
     const remove = h("button");
     remove.type = "button";
     remove.className = "zao-pill-remove";
-    remove.textContent = "×";
-    remove.title = isTitle ? "Remove this title match" : "Remove this domain";
+    remove.appendChild(svgIcon("x"));
+    remove.title = isTitle ? "Remove this title keyword" : "Remove this site";
     remove.setAttribute("aria-label", remove.title);
     // By the time dragstart fires, e.target already IS the pill, so
     // e.target.closest() can't tell the button was the press point;
@@ -169,7 +206,7 @@ export const buildRulesEditor = (rules) => {
     addBtn.type = "button";
     addBtn.className = `zao-pill-add ${isTitle ? "zao-title-add" : "zao-domain-add"}`;
     addBtn.textContent = isTitle ? "+T" : "+@";
-    addBtn.title = isTitle ? "Add title match" : "Add domain";
+    addBtn.title = isTitle ? "Add title keyword" : "Add site";
     addBtn.setAttribute(ARIA_LABEL_ATTR, addBtn.title);
     addBtn.addEventListener("click", () => {
       clearPendingRemove();
@@ -366,7 +403,8 @@ export const buildRulesEditor = (rules) => {
     row.dataset.zaoIdx = String(idx);
 
     // Only the grip is draggable, so drags can't start from the name/domain inputs.
-    const grip = h("div", { class: "zao-row-grip", text: "⋮⋮" });
+    const grip = h("div", { class: "zao-row-grip" });
+    grip.appendChild(svgIcon("grip"));
     grip.title = "Drag to reorder (top rules match first)";
     grip.tabIndex = 0;
     grip.setAttribute(ARIA_LABEL_ATTR, grip.title);
@@ -395,6 +433,7 @@ export const buildRulesEditor = (rules) => {
     nameInput.type = "text";
     nameInput.className = "zao-group-name";
     nameInput.placeholder = "Group name";
+    nameInput.setAttribute(ARIA_LABEL_ATTR, "Group name");
     nameInput.value = rule.name || "";
     nameInput.addEventListener("input", () => {
       rule.name = nameInput.value;
@@ -407,16 +446,22 @@ export const buildRulesEditor = (rules) => {
     // Tagged with the rule object so pill-drag listeners can reject drops outside this rule by reference equality.
     domainsEl._zaoRule = rule;
     ensureRuleLists(rule);
-    // Consumed-index tracking (not indexOf) so duplicate string values don't collapse two pills onto the same index.
-    const usedDomainIdx = new Set();
-    const usedTitleIdx = new Set();
-    for (const { type, value } of getOrderedMatches(rule)) {
-      const key = type === "domain" ? "domains" : "titleTerms";
-      const usedIdx = type === "domain" ? usedDomainIdx : usedTitleIdx;
-      const pillIdx = rule[key].findIndex((v, i) => v === value && !usedIdx.has(i));
-      if (pillIdx === -1) continue; // shouldn't happen — getOrderedMatches already drops stale entries
-      usedIdx.add(pillIdx);
-      domainsEl.appendChild(renderPill(rule, key, pillIdx));
+    if (Array.isArray(rule.matchOrder)) {
+      // Consume each index once so duplicate values keep distinct pills.
+      const usedDomainIdx = new Set();
+      const usedTitleIdx = new Set();
+      for (const { type, value } of getOrderedMatches(rule)) {
+        const key = type === "domain" ? "domains" : "titleTerms";
+        const usedIdx = type === "domain" ? usedDomainIdx : usedTitleIdx;
+        const pillIdx = rule[key].findIndex((v, i) => v === value && !usedIdx.has(i));
+        if (pillIdx === -1) continue;
+        usedIdx.add(pillIdx);
+        domainsEl.appendChild(renderPill(rule, key, pillIdx));
+      }
+    } else {
+      for (const key of ["domains", "titleTerms"]) {
+        rule[key].forEach((_, pillIdx) => domainsEl.appendChild(renderPill(rule, key, pillIdx)));
+      }
     }
     domainsEl.appendChild(renderAddPill(rule, "domains"));
     domainsEl.appendChild(renderAddPill(rule, "titleTerms"));
@@ -425,7 +470,7 @@ export const buildRulesEditor = (rules) => {
     const removeBtn = h("button");
     removeBtn.type = "button";
     removeBtn.className = "zao-remove-row";
-    removeBtn.textContent = "×";
+    removeBtn.appendChild(svgIcon("x"));
     removeBtn.title = "Remove this group";
     removeBtn.setAttribute(ARIA_LABEL_ATTR, removeBtn.title);
     removeBtn.addEventListener("click", (e) => {
@@ -623,16 +668,9 @@ export const buildRulesEditor = (rules) => {
     const styleCol = h("div", { class: "zao-header-style", text: "Style" });
     header.appendChild(styleCol);
     const c1 = h("div");
-    c1.textContent = "Category";
+    c1.textContent = "Group";
     header.appendChild(c1);
-    const matchesCol = h("div", { class: "zao-header-matches" });
-    matchesCol.appendChild(h("span", { text: "Matches" }));
-    matchesCol.appendChild(
-      h("span", {
-        class: "zao-header-count",
-        text: formatCount(rules.length, "rule"),
-      }),
-    );
+    const matchesCol = h("div", { class: "zao-header-matches", text: "Matches" });
     header.appendChild(matchesCol);
     header.appendChild(h("div")); // remove column (no label)
     container.appendChild(header);
@@ -651,7 +689,8 @@ export const buildRulesEditor = (rules) => {
     const addRowBtn = h("button");
     addRowBtn.type = "button";
     addRowBtn.className = "zao-add-row-btn";
-    addRowBtn.textContent = "+ Add group";
+    addRowBtn.appendChild(svgIcon("plus"));
+    addRowBtn.appendChild(h("span", { text: "Add group" }));
     addRowBtn.addEventListener("click", () => {
       clearPendingRemove();
       rules.push({ name: "", domains: [], titleTerms: [] });
@@ -685,28 +724,9 @@ export const buildRulesEditor = (rules) => {
   container._zaoRefresh = refreshFromPref;
   container._zaoSyncSwatches = syncSwatches;
 
-  if (rulesPrefObserver) {
-    try { Services.prefs.removeObserver(CONFIG.RULES_PREF, rulesPrefObserver); } catch {}
-    rulesPrefObserver = null;
-  }
-  rulesPrefObserver = {
-    observe(_, topic, data) {
-      if (topic !== "nsPref:changed" || data !== CONFIG.RULES_PREF) return;
-      if (isPersistingRules) return;
-      if (!container.isConnected) {
-        try { Services.prefs.removeObserver(CONFIG.RULES_PREF, rulesPrefObserver); } catch {}
-        rulesPrefObserver = null;
-        return;
-      }
-      refreshFromPref("pref change");
-    },
-  };
-  try {
-    Services.prefs.addObserver(CONFIG.RULES_PREF, rulesPrefObserver);
-    console.log(`${LOG} registered rules pref observer for ${CONFIG.RULES_PREF}`);
-  } catch (e) {
-    console.error(`${LOG} failed to add rules pref observer:`, e);
-  }
+  bindEditorPrefObserver(container, CONFIG.RULES_PREF, () => {
+    if (!isPersistingRules) refreshFromPref("pref change");
+  }, clearPendingRemove);
 
   render();
   return container;
@@ -714,8 +734,6 @@ export const buildRulesEditor = (rules) => {
 
 // Skip-domains editor. Hostnames here are excluded from the tidy click and
 // parked at the top of the workspace instead of grouped.
-
-let skipPrefObserver = null;
 
 export const buildSkipDomainsEditor = () => {
   const initial = readSkipDomainsPref();
@@ -729,8 +747,10 @@ export const buildSkipDomainsEditor = () => {
     const pill = h("span", { class: "zao-pill" });
     const text = h("span", { text: domains[idx] });
     pill.appendChild(text);
-    const remove = h("button", { class: "zao-pill-remove", text: "×" });
+    const remove = h("button", { class: "zao-pill-remove" });
     remove.type = "button";
+    remove.appendChild(svgIcon("x"));
+    remove.setAttribute(ARIA_LABEL_ATTR, "Remove from skip list");
     remove.title = "Remove from skip list";
     remove.addEventListener("click", () => {
       domains.splice(idx, 1);
@@ -744,7 +764,7 @@ export const buildSkipDomainsEditor = () => {
   const renderAddPill = () => {
     const addBtn = h("button", { class: "zao-pill-add", text: "+" });
     addBtn.type = "button";
-    addBtn.title = "Add a domain to skip";
+    addBtn.title = "Add a site to skip";
     addBtn.addEventListener("click", () => {
       const input = h("input", { class: "zao-pill-input" });
       input.type = "text";
@@ -785,7 +805,7 @@ export const buildSkipDomainsEditor = () => {
     if (domains.length === 0) {
       const empty = h("span", {
         class: "zao-skip-empty",
-        text: "No domains skipped — add hostnames you never want the tidy click to touch.",
+        text: "No sites skipped. Add sites that a click should never group.",
       });
       row.appendChild(empty);
     } else {
@@ -806,49 +826,41 @@ export const buildSkipDomainsEditor = () => {
   };
   container._zaoSkipRefresh = refreshFromPref;
 
-  if (skipPrefObserver) {
-    try { Services.prefs.removeObserver(CONFIG.SKIP_DOMAINS_PREF, skipPrefObserver); } catch {}
-    skipPrefObserver = null;
-  }
-  skipPrefObserver = {
-    observe(_, topic, data) {
-      if (topic !== "nsPref:changed" || data !== CONFIG.SKIP_DOMAINS_PREF) return;
-      if (!container.isConnected) {
-        try { Services.prefs.removeObserver(CONFIG.SKIP_DOMAINS_PREF, skipPrefObserver); } catch {}
-        skipPrefObserver = null;
-        return;
-      }
-      refreshFromPref();
-    },
-  };
-  try { Services.prefs.addObserver(CONFIG.SKIP_DOMAINS_PREF, skipPrefObserver); } catch {}
+  bindEditorPrefObserver(container, CONFIG.SKIP_DOMAINS_PREF, refreshFromPref);
 
   render();
   return container;
 };
 
-export const teardownSkipPrefObserver = () => {
-  if (!skipPrefObserver) return;
-  try { Services.prefs.removeObserver(CONFIG.SKIP_DOMAINS_PREF, skipPrefObserver); } catch {}
-  skipPrefObserver = null;
-};
+export const teardownSkipPrefObserver = () => stopEditorPrefObserver(CONFIG.SKIP_DOMAINS_PREF);
 
 export const buildCustomIconsEditor = () => {
   let icons = readCustomIconsPref();
   const container = h("div", { class: "zao-custom-icons-editor" });
   const row = h("div", { class: "zao-action-pref" });
   const text = h("div", { class: "zao-action-pref-text" });
-  text.appendChild(h("div", {
-    class: "zao-action-pref-title",
-    text: "Custom Icons — Upload local image icons and manage the custom-only picker list. Recommended 128x128; will resize if different.",
-  }));
+  // Pre-split title/description spans so splitRowLabel leaves the live count alone.
+  const countDesc = h("span", { class: "zao-row-desc" });
+  const refreshCount = () => {
+    countDesc.textContent = `${plural(icons.length, "custom icon")} saved for group badges`;
+  };
+  refreshCount();
+  const title = h("div", { class: "zao-action-pref-title" });
+  title.appendChild(h("span", { class: "zao-row-title", text: "Custom Icons" }));
+  title.appendChild(countDesc);
+  text.appendChild(title);
   const bar = h("div", { class: "zao-action-pref-actions" });
-  const upload = h("button", { class: "zao-backup-btn", text: "Upload icons..." });
+  const upload = h("button", { class: "zao-backup-btn", text: "Upload" });
   upload.type = "button";
-  const manage = h("button", { class: "zao-backup-btn", text: "Manage icons" });
+  upload.setAttribute(ARIA_LABEL_ATTR, "Upload custom icons");
+  const manage = h("button", { class: "zao-backup-btn", text: "Manage" });
   manage.type = "button";
+  manage.setAttribute(ARIA_LABEL_ATTR, "Manage custom icons");
 
-  const persistIcons = () => writeCustomIconsPref(icons);
+  const persistIcons = () => {
+    writeCustomIconsPref(icons);
+    refreshCount();
+  };
   const clearDeletedIconFromRules = (id) => {
     const rules = readRulesPref({ keepIncomplete: true }) || [];
     let changed = false;
@@ -928,6 +940,7 @@ export const buildCustomIconsEditor = () => {
   manage.addEventListener("click", (e) => {
     e.stopPropagation();
     icons = readCustomIconsPref();
+    refreshCount();
     openManager(manage);
   });
 
@@ -948,7 +961,7 @@ export const buildBackupRestoreSection = () => {
 
   const exportBtn = h("button", { class: "zao-backup-btn", text: "Export JSON" });
   exportBtn.type = "button";
-  exportBtn.title = "Download current rules, skip domains, and custom icons as a JSON file";
+  exportBtn.title = "Download current rules, skipped sites, and custom icons as a JSON file";
   exportBtn.addEventListener("click", async () => {
     const payload = {
       // keepIncomplete: true so in-progress rules are included in the backup.
@@ -976,7 +989,7 @@ export const buildBackupRestoreSection = () => {
       } catch (e) {
         console.error(`${LOG} clipboard fallback failed:`, e);
         console.log(json);
-        alert("Couldn't save or copy. The JSON has been logged to the Browser Console.");
+        alert("Couldn't save or copy the backup. Press Ctrl+Shift+J to copy it from the console.");
       }
     };
 
@@ -1021,7 +1034,7 @@ export const buildBackupRestoreSection = () => {
 
   const importBtn = h("button", { class: "zao-backup-btn", text: "Import JSON" });
   importBtn.type = "button";
-  importBtn.title = "Replace rules, skip domains, and custom icons from a JSON file";
+  importBtn.title = "Replace rules, skipped sites, and custom icons from a JSON file";
   importBtn.addEventListener("click", () => {
     const picker = document.createElementNS("http://www.w3.org/1999/xhtml", "input");
     picker.type = "file";
@@ -1053,7 +1066,7 @@ export const buildBackupRestoreSection = () => {
         if (importedRules) {
           validRules = sanitizeRules(importedRules);
           if (validRules.length === 0 && !importedSkip && !importedIcons) {
-            throw new Error("No valid rules in import (each needs a name plus domains or title matches)");
+            throw new Error("No valid rules in import (each needs a name plus sites or title keywords)");
           }
         }
 
@@ -1097,10 +1110,10 @@ export const buildBackupRestoreSection = () => {
         if (hasImportedMultiStop && getGradientStyle() === "none") {
           summaryLines.push(
             "",
-            "Note: gradient stops were saved, but Gradient Style is currently None.",
+            "Note: gradient colors were saved, but Gradient Style is currently None.",
           );
         }
-        if (!window.confirm(`Replace your settings?\n\n${summaryLines.join("\n")}`)) return;
+        if (!window.confirm(`Replace your rules, skipped sites and icons?\n\n${summaryLines.join("\n")}`)) return;
         if (validIcons) writeCustomIconsPref(validIcons);
         if (validRules) writeRulesPref(validRules);
         if (validSkip) writeSkipDomainsPref(validSkip);
@@ -1124,9 +1137,9 @@ export const buildBackupRestoreSection = () => {
     const s = (readSkipDomainsPref() || []).length;
     const i = readCustomIconsPref().length;
     summary.textContent = [
-      formatCount(r, "rule"),
-      formatCount(s, "skip domain"),
-      formatCount(i, "icon"),
+      plural(r, "rule"),
+      plural(s, "skipped site"),
+      plural(i, "icon"),
     ].join(" \u00b7 ");
   };
   refreshSummary();
@@ -1140,8 +1153,4 @@ export const buildBackupRestoreSection = () => {
 
 // Services.prefs lives in the parent process and survives window close, so
 // without this the observer (and its closure) leaks on every dialog reopen.
-export const teardownRulesPrefObserver = () => {
-  if (!rulesPrefObserver) return;
-  try { Services.prefs.removeObserver(CONFIG.RULES_PREF, rulesPrefObserver); } catch {}
-  rulesPrefObserver = null;
-};
+export const teardownRulesPrefObserver = () => stopEditorPrefObserver(CONFIG.RULES_PREF);

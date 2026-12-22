@@ -24,6 +24,13 @@ const MOUSEDOWN_EVENT = "mousedown";
 const activePopoverCleanups = new Map();
 let hexHintSeq = 0;
 
+/** Close the popovers owned by a settings dialog, including deferred listeners. */
+export const closeDialogPopovers = (dialog) => {
+  for (const popover of activePopoverCleanups.values()) {
+    if (popover.dialog === dialog) popover.cleanup();
+  }
+};
+
 // Zen's --tab-group-color-* CSS vars are defined in tabs.css which only loads in
 // browser.xhtml, not in about:preferences. Reach into the main browser window and
 // ask it to compute each color (using the same light-dark expression Zen uses to
@@ -122,7 +129,9 @@ export const mountAnchoredPopover = (
   { onDismiss, focusEl, selectFocus = false, focusAsync = false, replaceSelector } = {},
 ) => {
   if (replaceSelector) {
-    activePopoverCleanups.get(replaceSelector)?.();
+    for (const popover of activePopoverCleanups.values()) {
+      if (popover.replaceSelector === replaceSelector) popover.cleanup();
+    }
     document.querySelectorAll(replaceSelector).forEach((p) => p.remove());
   }
 
@@ -143,9 +152,7 @@ export const mountAnchoredPopover = (
     pop.remove();
     document.removeEventListener(MOUSEDOWN_EVENT, closeIfOutside, true);
     document.removeEventListener("keydown", onKey, true);
-    if (replaceSelector && activePopoverCleanups.get(replaceSelector) === cleanup) {
-      activePopoverCleanups.delete(replaceSelector);
-    }
+    activePopoverCleanups.delete(pop);
     onDismiss?.();
   };
   const close = ({ restoreFocus = false } = {}) => {
@@ -153,10 +160,6 @@ export const mountAnchoredPopover = (
     cleanup();
     if (restoreFocus) anchor?.focus?.();
   };
-  if (replaceSelector) {
-    activePopoverCleanups.set(replaceSelector, cleanup);
-  }
-
   // Append INSIDE the nearest <dialog> or Sine preference dialog (not document.body)
   // so the popover shares the top-layer that .showModal() creates. Anything outside
   // the dialog gets hidden by the modal backdrop.
@@ -164,6 +167,7 @@ export const mountAnchoredPopover = (
     anchor.closest?.(`dialog, ${DIALOG_SELECTOR}`) ||
     anchor.closest?.(DIALOG_SELECTOR) ||
     document.body;
+  activePopoverCleanups.set(pop, { dialog, replaceSelector, cleanup });
   dialog.appendChild(pop);
 
   // Position below the anchor (matches the prototype), flipping above only when

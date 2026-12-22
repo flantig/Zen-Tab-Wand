@@ -2,6 +2,8 @@
 // Zero Firefox/DOM globals so every export is directly import()-able and
 // testable under plain Node (same pattern as modules/dedupe.mjs).
 
+import { MATCH_MODE } from "./config.mjs";
+
 // Match a hostname against a single rule-domain pattern.
 //   "host.com"    matches the bare host AND any subdomain
 //   "*.host.com"  matches subdomains only (NOT the bare host)
@@ -56,9 +58,9 @@ export const getOrderedMatches = (rule) => {
   return result;
 };
 
-export const isPillActiveForMode = (pillType, matchMode = "url-then-title") => {
-  if (matchMode === "url-only") return pillType === "domain";
-  if (matchMode === "title-only") return pillType === "title";
+export const isPillActiveForMode = (pillType, matchMode = MATCH_MODE.URL_THEN_TITLE) => {
+  if (matchMode === MATCH_MODE.URL_ONLY) return pillType === "domain";
+  if (matchMode === MATCH_MODE.TITLE_ONLY) return pillType === "title";
   return pillType === "domain" || pillType === "title";
 };
 
@@ -73,7 +75,7 @@ export const pillMatchesTab = (pill, tabInfo) => {
 // Infinity when nothing matches. In dual-source modes ("url-then-title" and
 // "title-then-url"), pill position wins over source type so interleaving `@`
 // and `T` pills via drag-and-drop works as visually shown.
-export const scoreTabForPills = (tabInfo, orderedPills, matchMode = "url-then-title") => {
+export const scoreTabForPills = (tabInfo, orderedPills, matchMode = MATCH_MODE.URL_THEN_TITLE) => {
   if (!tabInfo || !Array.isArray(orderedPills)) return Infinity;
   for (let i = 0; i < orderedPills.length; i++) {
     const pill = orderedPills[i];
@@ -83,7 +85,7 @@ export const scoreTabForPills = (tabInfo, orderedPills, matchMode = "url-then-ti
   return Infinity;
 };
 
-export const scoreTabForRule = (tabInfo, rule, matchMode = "url-then-title") =>
+export const scoreTabForRule = (tabInfo, rule, matchMode = MATCH_MODE.URL_THEN_TITLE) =>
   scoreTabForPills(tabInfo, getOrderedMatches(rule), matchMode);
 
 // Avoid `a.rank - b.rank` because `Infinity - Infinity` is NaN and corrupts
@@ -101,7 +103,7 @@ const compareRankThenIndex = (a, b) => {
 export const sortTabsForRule = (
   items,
   ruleOrRules,
-  { matchMode = "url-then-title", getTabInfo = (x) => x } = {},
+  { matchMode = MATCH_MODE.URL_THEN_TITLE, getTabInfo = (x) => x } = {},
 ) => {
   if (!Array.isArray(items)) return [];
   if (items.length < 2) return [...items];

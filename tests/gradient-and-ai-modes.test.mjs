@@ -647,9 +647,9 @@ describe("Proposal B pure AI mode helpers and all 12 getWandSummary outcomes", (
   });
 
   it("getTitleLearningPauseReason covers all 3 Ollama pause reasons and active/non-Ollama null cases", () => {
-    const autoTidyPause = "Paused while Auto-Tidying all tabs. Your choice stays saved.";
-    const promptPause = "Paused in Zen edit dialog mode because no preview modal runs. Your choice stays saved.";
-    const transientPause = "Paused while sorting once without saving. Your choice stays saved.";
+    const autoTidyPause = "Not used in Auto-Tidy mode, which skips saved rules. Your choice stays saved.";
+    const promptPause = "Not used with Zen's group editor, which shows no preview. Your choice is saved.";
+    const transientPause = "Not used in Sort once mode, which saves nothing. Your choice stays saved.";
 
     assert.equal(getTitleLearningPauseReason({ engine: "local", newGroupBehavior: "fresh-categories" }), null);
     assert.equal(getTitleLearningPauseReason({ engine: "off", newGroupBehavior: "prompt" }), null);
@@ -671,30 +671,30 @@ describe("Proposal B pure AI mode helpers and all 12 getWandSummary outcomes", (
   });
 
   it("getWandSummary matches all 12 canonical outcomes plus normalization, tlSuffix, and note semantics", () => {
-    const autoTidyNote = "Note: Paused while Auto-Tidying all tabs. Your choice stays saved.";
-    const promptNote = "Note: Paused in Zen edit dialog mode because no preview modal runs. Your choice stays saved.";
-    const transientNote = "Note: Paused while sorting once without saving. Your choice stays saved.";
-    const simpleSuffix = " It also proposes keyword rules from tab titles.";
-    const complexSuffix = " It also proposes keyword rules from cached titles and page descriptions (zero network).";
+    const autoTidyNote = "Note: Not used in Auto-Tidy mode, which skips saved rules. Your choice stays saved.";
+    const promptNote = "Note: Not used with Zen's group editor, which shows no preview. Your choice is saved.";
+    const transientNote = "Note: Not used in Sort once mode, which saves nothing. Your choice stays saved.";
+    const simpleSuffix = " It also suggests title keywords from tab titles.";
+    const complexSuffix = " It also suggests title keywords using page titles and descriptions your browser already has.";
 
     const offSentence =
       "Saved Group Rules sort matching tabs instantly. Unmatched tabs stay where they are and no AI runs.";
     const localAutoAdd =
-      "Saved rules sort known tabs first. Built-in AI moves existing matches silently (saving their domains) and opens a preview when creating brand-new groups.";
+      "Saved rules sort known tabs first. Built-in AI moves existing matches silently (saving their sites) and opens a preview when creating brand-new groups.";
     const ollamaIdentify =
       "Auto-Tidy skips saved rules. Ollama proposes fresh groups for all eligible tabs and opens a preview before rearranging; no rules are saved.";
     const ollamaFresh =
       "Auto-Tidy skips saved rules. Ollama immediately re-sorts all eligible tabs into fresh groups and dissolves empty ones; no rules are saved.";
     const ollamaPrompt =
-      "Saved rules sort known tabs first. Ollama creates each new group and opens Zen's edit dialog; domain rules are not written silently.";
+      "Saved rules sort known tabs first. Ollama creates each new group and opens Zen's edit dialog; sites are not saved without your review.";
     const ollamaTransientBoth =
-      "Saved rules sort known tabs first. Ollama groups unmatched tabs for this run only with no preview modal and no saved rule changes.";
+      "Saved rules sort known tabs first. Ollama groups unmatched tabs for this run only with no preview and no saved rule changes.";
     const ollamaTransientAlways =
-      "Saved rules sort known tabs first. Ollama opens a preview to approve saving domains for existing matches; brand-new groups stay temporary.";
+      "Saved rules sort known tabs first. Ollama opens a preview to approve saving sites for existing matches; brand-new groups stay temporary.";
     const ollamaAutoTransient =
-      "Saved rules sort known tabs first. Ollama moves existing matches once without saving domains and opens a preview to approve new groups.";
+      "Saved rules sort known tabs first. Ollama moves existing matches once without saving sites and opens a preview to approve new groups.";
     const ollamaAutoAlways =
-      "Saved rules sort known tabs first. Ollama organizes leftovers, then opens a preview so you can approve new groups and saved domain rules before anything changes.";
+      "Your rules sort first. The AI then suggests groups for the rest, and you approve them before those tabs move.";
 
     // 1. off (and empty-string / falsy engine normalization)
     assert.deepEqual(getWandSummary({ engine: "off" }), { sentence: offSentence, note: null });

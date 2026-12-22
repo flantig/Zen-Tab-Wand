@@ -22,26 +22,49 @@ import {
   applyReassignResult,
   buildFilteredPlan,
   computePlanStats,
+  plural,
+  REASSIGN_MODE_PLANNED,
   createPlanState,
+  cycleDomainInGroup,
   getKeptBuckets,
   getPendingTabs,
   groupTabsByDomain,
+  renameNewGroup,
+  savedHosts,
   shortenHost,
   toggleDomainInGroup,
   toggleGroupRow,
+  toggleSaveAll,
   toggleTabInGroup,
 } from "./preview-plan.mjs";
+import { matchesDomain } from "./ordering.mjs";
+import { isHttpUrl } from "./page-meta.mjs";
+import { svgIcon } from "./svg-icons.mjs";
+import { createRenameControl } from "./preview-rename.mjs";
 
-const REASSIGN_MODE_PLANNED = "planned";
+import { BRAINSTORM_REVIEW_POLICY, IDENTIFY_ONLY_BEHAVIOR } from "./ai-engine-fields.mjs";
+
+export const MERGE_FAILED_NOTE = "Final merge failed. Check for similar groups.";
 const REASSIGN_MODE_EXISTING = "existing";
 const REASSIGN_MODE_NEW = "new";
 const PILL_KIND_CLASS = "zao-pill-kind";
 const TOOLTIP_MARGIN_PX = 8;
+const FOCUS_ATTR = "data-pm-focus";
+const STATE_ATTR = "data-pm-state";
+
+// Reviewed site chips: state goes into the accessible name, the hint says what a click does next.
+const CHIP_STATE_NAMES = {
+  move: "will move",
+  skip: "skipped",
+  save: "will move and save to Group Rules",
+};
+const chipHint = (state, canSave) => {
+  if (state === "move") return "Click to skip";
+  if (state === "save") return "Click to move without saving";
+  return canSave ? "Click to move and save to Group Rules" : "Click to restore";
+};
 
 const isFn = (value) => typeof value === "function";
-
-const plural = (count, singular, pluralWord = `${singular}s`) =>
-  `${count} ${count === 1 ? singular : pluralWord}`;
 
 const readPrefSafe = (getter, prefName, fallback) => {
   try {
@@ -53,10 +76,11 @@ const readPrefSafe = (getter, prefName, fallback) => {
   return fallback;
 };
 
-const makeButton = ({ className, text, ariaLabel, ariaPressed, dataAttrs = {} }) => {
+const makeButton = ({ className, text, icon, ariaLabel, ariaPressed, dataAttrs = {} }) => {
   const btn = h("button", { class: className });
   btn.setAttribute("type", "button");
   if (text != null) btn.textContent = text;
+  if (icon) btn.appendChild(svgIcon(icon));
   if (ariaLabel) btn.setAttribute(ARIA_LABEL_ATTR, ariaLabel);
   if (ariaPressed !== undefined) btn.setAttribute(ARIA_PRESSED_ATTR, ariaPressed ? "true" : "false");
   for (const [key, value] of Object.entries(dataAttrs)) {
@@ -102,7 +126,7 @@ const createExistingGroupBadge = (rule, styleOpts) => {
   if (icon && !icon.startsWith("custom:")) {
     badge.textContent = icon;
   } else {
-    badge.textContent = "\u25a3";
+    badge.appendChild(svgIcon("folder"));
   }
   return badge;
 };
@@ -112,6 +136,10 @@ const formatSelectionCount = (keptCount, totalCount, singular) => {
   if (keptCount === totalCount) return plural(totalCount, singular);
   return `${keptCount}/${totalCount} ${singular}s`;
 };
+
+// Title-rule rows read "(2/3 title terms)" or "(No terms selected)", matching prototype v5b.
+const formatTermCount = (keptCount, totalCount) =>
+  keptCount === 0 ? "(No keywords selected)" : `(${keptCount}/${totalCount} title keywords)`;
 
 const buildStatusBadge = (isSkipped) => {
   const status = h("span", { class: "pm-row-status" });
@@ -142,10 +170,20 @@ const clearChildren = (el) => {
   while (el.firstChild) el.firstChild.remove();
 };
 
+const getWebHosts = (tabs) =>
+  new Set(tabs.filter(({ url, hostname }) => hostname && isHttpUrl(url)).map(({ hostname }) => hostname));
+
+/** Rule changes chosen on the chips, in the shape `applyPass2` consumes. */
+const collectApprovals = (state) => {
+  const pick = (groups) =>
+    new Map(groups.filter((g) => g.saveHosts?.size).map((g) => [g.name, new Set(g.saveHosts)]));
+  return { newRules: pick(state.newGroups), existingDomains: pick(state.existingGroups) };
+};
+
 /**
  * Show the AI grouping plan as an interactive modal dialog.
  *
- * Accepts optional `rules`, `existingBehavior`, `newGroupBehavior`,
+ * Accepts optional `rules`, `liveGroupNames`, `existingBehavior`, `newGroupBehavior`,
  * `gradientStyle`, and `minimalStyle` without importing rules.mjs.
  * Returns the filtered `{ newGroups, assignedToExisting, rulePatches, skipped }`
  * plan on Apply, or `null` on Cancel, close, backdrop click, or AbortSignal.
@@ -153,8 +191,12 @@ const clearChildren = (el) => {
 export const showPreviewModal = ({
   plan = {},
   rules = [],
+  liveGroupNames = [],
   existingBehavior,
   newGroupBehavior,
+  policy,
+  rulesSnapshot = readPrefSafe("getStringPref", CONFIG.RULES_PREF, ""),
+  rulesChangedWhilePlanning = false,
   gradientStyle,
   minimalStyle,
   onReassignToNew,
@@ -162,18 +204,25 @@ export const showPreviewModal = ({
   onAssignToExisting,
   signal,
 } = {}) =>
-  new Promise((resolve) => {
+  new Promise((resolve, reject) => {
     if (signal?.aborted) {
       resolve(null);
       return;
     }
 
-    const state = createPlanState(plan);
+    const reviewed = policy === BRAINSTORM_REVIEW_POLICY;
+    const state = createPlanState(reviewed ? { ...plan, rulePatches: [] } : plan);
     const ruleByName = new Map((rules || []).filter((r) => r?.name).map((r) => [r.name, r]));
     const ruleNameSet = new Set(ruleByName.keys());
-    const savesNewRules = newGroupBehavior === "auto-add";
+    const rulesPrefChanged = () => readPrefSafe("getStringPref", CONFIG.RULES_PREF, "") !== rulesSnapshot;
+    let approvalsExpired = reviewed && (rulesChangedWhilePlanning || rulesPrefChanged());
+    const ruleObserver = { observe() {
+      approvalsExpired = true;
+      render();
+    } };
+    const savesNewRules = !reviewed && newGroupBehavior === "auto-add";
     const savesExistingDomains =
-      existingBehavior === "always-add" && newGroupBehavior !== "prompt";
+      !reviewed && existingBehavior === "always-add" && !["prompt", IDENTIFY_ONLY_BEHAVIOR].includes(newGroupBehavior);
     const effectiveGradientStyle =
       gradientStyle !== undefined
         ? gradientStyle
@@ -197,7 +246,19 @@ export const showPreviewModal = ({
     const headerText = h("div", { class: "pm-header-text" });
     headerText.appendChild(h("h2", { class: "zao-preview-title pm-title", text: "Review tab plan" }));
     const subtitleEl = h("p", { class: "pm-subtitle" });
+    subtitleEl.setAttribute("aria-live", "polite");
+    subtitleEl.id = "pmSubtitle";
+    dialog.setAttribute("aria-describedby", subtitleEl.id);
     headerText.appendChild(subtitleEl);
+    let mergeNote = null;
+    const showMergeNote = () => {
+      if (mergeNote) return;
+      mergeNote = h("p", { class: "pm-subtitle pm-merge-note", text: MERGE_FAILED_NOTE });
+      mergeNote.id = "pmMergeNote";
+      dialog.setAttribute("aria-describedby", `${subtitleEl.id} ${mergeNote.id}`);
+      headerText.appendChild(mergeNote);
+    };
+    if (state.mergeFailed) showMergeNote();
     header.appendChild(headerText);
 
     const headerActions = h("div", { class: "pm-header-actions" });
@@ -218,7 +279,7 @@ export const showPreviewModal = ({
 
     const closeBtn = makeButton({
       className: "zao-preview-close",
-      text: "×",
+      icon: "x",
       ariaLabel: "Close preview",
     });
     closeBtn.addEventListener("click", () => cleanup(null));
@@ -263,7 +324,7 @@ export const showPreviewModal = ({
 
     const reassignNote = h("p", {
       class: "pm-reassign-note",
-      text: "Re-assigning clears pending title proposals.",
+      text: "Sorting again removes the suggested keywords.",
     });
     reassignBar.appendChild(reassignNote);
 
@@ -276,6 +337,7 @@ export const showPreviewModal = ({
     // --- Footer ---
     const footer = h("div", { class: "zao-preview-footer pm-footer" });
     const footerMeta = h("span", { class: "pm-footer-meta" });
+    if (reviewed) footerMeta.setAttribute("aria-live", "polite");
     footer.appendChild(footerMeta);
 
     const footerRight = h("div", { class: "zao-preview-footer-right" });
@@ -292,7 +354,18 @@ export const showPreviewModal = ({
     });
     applyBtn.addEventListener("click", () => {
       if (applyBtn.disabled || done) return;
-      cleanup(buildFilteredPlan(state));
+      // A click straight from the rename field lands before its deferred redraw.
+      // Draw (and prune save marks) now; after a merge or move, wait for a second click.
+      if (pendingRename) {
+        const { redraw, regrouped } = pendingRename;
+        redraw();
+        if (regrouped || applyBtn.disabled) return;
+      }
+      const filtered = buildFilteredPlan(state);
+      if (reviewed && !approvalsExpired && !rulesPrefChanged()) {
+        filtered.ruleApprovals = { ...collectApprovals(state), rulesSnapshot };
+      }
+      cleanup(filtered);
     });
     footerRight.appendChild(applyBtn);
     footer.appendChild(footerRight);
@@ -374,6 +447,68 @@ export const showPreviewModal = ({
       el.addEventListener("blur", () => hideTooltip());
     }
 
+    // --- Group rename ---
+    let openRename = null;
+    let pointerHeld = false;
+    let pendingRename = null;
+    const releasePointer = () => {
+      pointerHeld = false;
+    };
+    dialog.addEventListener("pointerdown", () => {
+      pointerHeld = true;
+    });
+    dialog.addEventListener("pointerup", releasePointer);
+    dialog.addEventListener("pointercancel", releasePointer);
+
+    const renameKey = (name) => JSON.stringify(["rename", name]);
+
+    function applyRename(group, value, via) {
+      openRename = null;
+      if (done) return;
+      const result = renameNewGroup(state, group, value, [...ruleNameSet, ...liveGroupNames]);
+      if (result) {
+        const { name } = result.group;
+        if (result.kind === "merged") liveStatus.textContent = `Merged into ${name}.`;
+        else if (result.kind === "moved") liveStatus.textContent = `Moved into existing group ${name}.`;
+        else liveStatus.textContent = "";
+      }
+      const redraw = () => {
+        pendingRename = null;
+        if (done) return;
+        render();
+        if (via === "blur") return;
+        const target = result?.group ?? group;
+        const match = [...body.querySelectorAll(`[${FOCUS_ATTR}]`)].find(
+          (el) => el.getAttribute(FOCUS_ATTR) === renameKey(target.name),
+        );
+        const toggle = [...body.querySelectorAll("[data-pm-toggle-group]")].find(
+          (el) => el.getAttribute("data-pm-toggle-group") === target.name,
+        );
+        (match ?? toggle ?? applyBtn).focus();
+      };
+      // A blur caused by a click must not rebuild the rows before that click lands.
+      if (via === "blur" && pointerHeld) {
+        pendingRename = { redraw, regrouped: Boolean(result) && result.kind !== "renamed" };
+        dialog.addEventListener("pointerup", () => setTimeout(() => pendingRename?.redraw(), 0), { once: true });
+      } else {
+        redraw();
+      }
+    }
+
+    function makeRenameControl(group) {
+      const control = createRenameControl(group.name, {
+        focusKey: renameKey(group.name),
+        canStart: () => {
+          if (isBusy) return false;
+          hideTooltip();
+          openRename = control;
+          return true;
+        },
+        onCommit: (value, via) => applyRename(group, value, via),
+      });
+      return control;
+    }
+
     // --- Row renderers ---
     function buildDomainPill(cluster, { interactive, isExcluded, isPartial, isSkipped, hint }) {
       const classes = ["zao-pill", "zao-domain-pill", "zao-preview-domain-chip"];
@@ -414,30 +549,80 @@ export const showPreviewModal = ({
       return pill;
     }
 
+    /**
+     * Hosts of `group` that may be written to Group Rules: web hosts of a new
+     * group with no rule, or hosts an existing group's rule does not cover yet.
+     * Empty once approvals expire. Also drops marks that no longer apply.
+     */
+    function syncSaveableHosts(group) {
+      const rule = ruleByName.get(group.name);
+      const offered = reviewed && !approvalsExpired && Boolean(rule) === (group.kind === "existing");
+      const covered = (host) => (rule?.domains || []).some((pattern) => matchesDomain(host, pattern));
+      const webHosts = (entries) => getWebHosts(entries.map(({ tabInfo }) => tabInfo));
+      const saveable = new Set(offered ? [...webHosts(group.tabs)].filter((host) => !covered(host)) : []);
+      const kept = webHosts(group.tabs.filter((entry) => entry.kept !== false));
+      for (const host of savedHosts(group)) {
+        if (!saveable.has(host) || !kept.has(host)) group.saveHosts.delete(host);
+      }
+      return saveable;
+    }
+
+    function makeSaveAllChip(group, saveable) {
+      const chip = makeButton({
+        className: "zao-pill zao-preview-domain-chip pm-save-all",
+        text: "+ Save all",
+        ariaLabel: `Save all sites in ${group.name} to Group Rules`,
+        ariaPressed: [...saveable].every((host) => group.saveHosts.has(host)),
+        dataAttrs: { [FOCUS_ATTR]: JSON.stringify([group.kind, group.name]) },
+      });
+      chip.addEventListener("click", (e) => {
+        e.stopPropagation();
+        hideTooltip();
+        toggleSaveAll(group, saveable);
+        render();
+      });
+      return chip;
+    }
+
     function renderDomainStrip(group, isSkipped) {
       const strip = h("div", { class: "pm-pill-strip" });
+      const saveable = syncSaveableHosts(group);
       for (const cluster of groupTabsByDomain(group.tabs)) {
         const isExcluded = isSkipped || cluster.keptCount === 0;
         const isPartial =
           !isSkipped && cluster.keptCount > 0 && cluster.keptCount < cluster.totalCount;
+        const canSave = saveable.has(cluster.exactHost);
+        const chipState = isExcluded ? "skip" : group.saveHosts.has(cluster.exactHost) ? "save" : "move";
         const pill = buildDomainPill(cluster, {
           interactive: true,
           isExcluded,
           isPartial,
           isSkipped,
-          hint: isExcluded
-            ? "Click pill to restore to group"
-            : "Click pill to exclude from group",
+          hint: reviewed
+            ? chipHint(chipState, canSave)
+            : isExcluded
+              ? "Click pill to restore to group"
+              : "Click pill to exclude from group",
         });
+        // A three-state chip is not a toggle button, so its name carries the state.
+        if (reviewed) {
+          const count = isPartial ? `${cluster.keptCount} of ${cluster.totalCount} tabs` : plural(cluster.totalCount, "tab");
+          pill.removeAttribute(ARIA_PRESSED_ATTR);
+          pill.setAttribute(ARIA_LABEL_ATTR, `${cluster.shortHost}, ${count}: ${CHIP_STATE_NAMES[chipState]}`);
+          pill.setAttribute(STATE_ATTR, chipState);
+          pill.setAttribute(FOCUS_ATTR, JSON.stringify([group.kind, group.name, cluster.exactHost]));
+        }
 
         pill.addEventListener("click", (e) => {
           e.stopPropagation();
           hideTooltip();
-          toggleDomainInGroup(group, cluster.exactHost);
+          if (reviewed) cycleDomainInGroup(group, cluster.exactHost, canSave);
+          else toggleDomainInGroup(group, cluster.exactHost);
           render();
         });
         strip.appendChild(pill);
       }
+      if (saveable.size > 0) strip.appendChild(makeSaveAllChip(group, saveable));
       return strip;
     }
 
@@ -499,13 +684,15 @@ export const showPreviewModal = ({
           }),
         );
       }
-      toggle.appendChild(h("span", { class: "pm-group-name", text: group.name }));
-      toggle.appendChild(
-        h("span", {
-          class: "pm-group-count",
-          text: formatSelectionCount(keptCount, group.tabs.length, "tab"),
-        }),
-      );
+      const countText = formatSelectionCount(keptCount, group.tabs.length, "tab");
+      // New names are editable, so they sit beside the row toggle instead of inside it.
+      if (kind === "new") {
+        head.appendChild(makeRenameControl(group));
+        toggle.setAttribute(ARIA_LABEL_ATTR, `${group.name}, ${countText}`);
+      } else {
+        toggle.appendChild(h("span", { class: "pm-group-name", text: group.name }));
+      }
+      toggle.appendChild(h("span", { class: "pm-group-count", text: countText }));
       toggle.appendChild(buildStatusBadge(isSkipped));
       toggle.addEventListener("click", () => {
         hideTooltip();
@@ -544,7 +731,7 @@ export const showPreviewModal = ({
       toggle.appendChild(
         h("span", {
           class: "pm-group-count",
-          text: formatSelectionCount(activeCount, terms.length, "term"),
+          text: formatTermCount(activeCount, terms.length),
         }),
       );
       toggle.appendChild(buildStatusBadge(isSkipped));
@@ -614,7 +801,7 @@ export const showPreviewModal = ({
 
     function renderUngroupedSection() {
       const sec = h("section", { class: "zao-preview-section zao-preview-skipped pm-section" });
-      sec.appendChild(buildSectionHeader(`Ungrouped (${state.skipped.length})`));
+      sec.appendChild(buildSectionHeader(`Stays in place (${state.skipped.length})`));
 
       const strip = h("div", { class: "pm-pill-strip pm-pill-strip-static" });
       for (const cluster of groupTabsByDomain(state.skipped)) {
@@ -623,7 +810,7 @@ export const showPreviewModal = ({
           isExcluded: false,
           isPartial: false,
           isSkipped: false,
-          hint: "Currently ungrouped",
+          hint: "Stays in place",
         });
         strip.appendChild(pill);
       }
@@ -648,18 +835,19 @@ export const showPreviewModal = ({
     function render() {
       hideTooltip();
       tooltipPayloads.clear();
+      const focusKey = document.activeElement?.getAttribute?.(FOCUS_ATTR);
       clearChildren(body);
 
       const stats = computePlanStats(state, {
         savesNewRules,
         savesExistingDomains,
+        reviewsRuleChanges: reviewed,
         rules,
         ruleNameSet,
       });
 
       subtitleEl.textContent = stats.subtitle;
       footerMeta.textContent = stats.footerMeta;
-      applyBtn.textContent = stats.applyLabel;
       applyBtn.disabled = isBusy || !stats.canApply;
 
       const isEmpty =
@@ -682,7 +870,7 @@ export const showPreviewModal = ({
         if (state.newGroups.length > 0) {
           const sec = h("section", { class: "zao-preview-section pm-section" });
           sec.appendChild(
-            buildSectionHeader(`New groups (${state.newGroups.length})`, "Click a row or site to skip"),
+            buildSectionHeader(`New groups (${state.newGroups.length})`, "Click a name to rename, a row or site to skip"),
           );
           for (const group of state.newGroups) sec.appendChild(renderGroupRow(group, "new"));
           body.appendChild(sec);
@@ -697,7 +885,7 @@ export const showPreviewModal = ({
 
         if (state.rulePatches.length > 0) {
           const sec = h("section", { class: "zao-preview-section pm-section" });
-          sec.appendChild(buildSectionHeader(`Learned title terms (${state.rulePatches.length})`));
+          sec.appendChild(buildSectionHeader(`Suggested title keywords (${state.rulePatches.length})`));
           for (const patch of state.rulePatches) sec.appendChild(renderTitleRow(patch));
           body.appendChild(sec);
         }
@@ -705,8 +893,8 @@ export const showPreviewModal = ({
 
       const pendingCount = stats.pendingForReassign;
       const keptBucketCount = getKeptBuckets(state).length;
-      reassignBar.hidden = pendingCount === 0;
-      reassignLabel.textContent = `Try sorting ${plural(pendingCount, "ungrouped tab")} into:`;
+      reassignBar.hidden = reviewed || pendingCount === 0;
+      reassignLabel.textContent = `Try sorting ${plural(pendingCount, "tab")} that ${pendingCount === 1 ? "stays" : "stay"} in place into:`;
       reassignNote.hidden = state.rulePatches.length === 0;
 
       if (!isEmpty && state.skipped.length > 0) {
@@ -741,6 +929,19 @@ export const showPreviewModal = ({
         isBusy || pendingCount === 0 || !isFn(onAssignToExisting);
       reassignToNewBtn.disabled =
         isBusy || pendingCount === 0 || !isFn(onReassignToNew);
+      if (reviewed) {
+        const { newRules, existingDomains } = collectApprovals(state);
+        const count = [...existingDomains.values()].reduce((sum, hosts) => sum + hosts.size, newRules.size);
+        footerMeta.textContent = approvalsExpired
+          ? "Group Rules changed. Rerun Brainstorm to choose rule updates."
+          : count ? `${plural(count, "rule change")} selected` : "No rules changed";
+      }
+      if (focusKey) {
+        const target = [...body.querySelectorAll(`[${FOCUS_ATTR}]`)].find(
+          (el) => el.getAttribute(FOCUS_ATTR) === focusKey,
+        );
+        (target ?? applyBtn).focus();
+      }
     }
 
     // --- Re-assign runner ---
@@ -817,12 +1018,13 @@ export const showPreviewModal = ({
       await runWithSpinner(entry.btn, async () => {
         const result = await entry.invoke();
         if (result == null || done || signal?.aborted) return;
+        if (result.mergeFailed) showMergeNote();
         const outcome = applyReassignResult(state, result, mode);
         const clearedNote =
           hadTitleProposals || outcome.hadTitleProposals
-            ? " Cleared pending title proposals."
+            ? " Suggested keywords removed."
             : "";
-        const skipTail = outcome.skipped > 0 ? `, ${outcome.skipped} left ungrouped` : "";
+        const skipTail = outcome.skipped > 0 ? `, ${outcome.skipped} ${outcome.skipped === 1 ? "stays" : "stay"} in place` : "";
         liveStatus.textContent = `Sorted ${plural(outcome.placed, "tab")}${skipTail}.${clearedNote}`;
         console.log(
           `${LOG} preview modal: re-assigned ${pending.length} tab(s) (${mode}) -> ${outcome.placed} placed, ${outcome.skipped} skipped`,
@@ -847,6 +1049,10 @@ export const showPreviewModal = ({
     dialog.addEventListener("scroll", onScrollDismiss, true);
     dialog.addEventListener("cancel", (e) => {
       e.preventDefault();
+      if (openRename?.cancelRename()) {
+        openRename = null;
+        return;
+      }
       if (isTooltipVisible()) {
         hideTooltip();
         return;
@@ -862,11 +1068,12 @@ export const showPreviewModal = ({
       win.addEventListener("resize", onResizeDismiss);
     }
 
-    function cleanup(result) {
+    function cleanup(result, error) {
       if (done) return;
       done = true;
       hideTooltip();
       signal?.removeEventListener?.("abort", onAbort);
+      if (reviewed) globalThis.Services?.prefs?.removeObserver?.(CONFIG.RULES_PREF, ruleObserver);
       if (win && isFn(win.removeEventListener)) {
         win.removeEventListener("resize", onResizeDismiss);
       }
@@ -877,13 +1084,19 @@ export const showPreviewModal = ({
       } catch {}
       dialog.remove();
       console.log(`${LOG} preview modal closed (apply=${result !== null})`);
-      resolve(result);
+      if (error) reject(error);
+      else resolve(result);
     }
 
-    signal?.addEventListener?.("abort", onAbort, { once: true });
-    render();
-    document.body.appendChild(dialog);
-    dialog.showModal();
-    applyBtn.focus();
-    console.log(`${LOG} preview modal opened`);
+    try {
+      signal?.addEventListener?.("abort", onAbort, { once: true });
+      if (reviewed) globalThis.Services?.prefs?.addObserver?.(CONFIG.RULES_PREF, ruleObserver);
+      render();
+      document.body.appendChild(dialog);
+      dialog.showModal();
+      applyBtn.focus();
+      console.log(`${LOG} preview modal opened`);
+    } catch (error) {
+      cleanup(null, error);
+    }
   });

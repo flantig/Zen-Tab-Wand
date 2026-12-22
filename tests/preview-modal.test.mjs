@@ -279,7 +279,7 @@ describe("showPreviewModal structure and accessibility", () => {
 
     // Only 1 active title term left -> Apply (1 title term).
     const applyBtn = dialog.querySelector(".zao-preview-btn-apply");
-    assert.equal(applyBtn.textContent, "Apply (1 title term)");
+    assert.equal(applyBtn.textContent, "Apply");
     click(applyBtn);
 
     const result = await promise;
@@ -340,7 +340,7 @@ describe("showPreviewModal exact-hostname toggling and Show titles", () => {
     // Toggle group row OFF snapshots prevKeptTabs; toggling ON restores exact partial selection.
     click(findGroupToggle(dialog, "Mixed"));
     assert.equal(findGroupToggle(dialog, "Mixed").getAttribute("aria-pressed"), "false");
-    assert.equal(dialog.querySelector(".zao-preview-btn-apply").textContent, "Apply (0 groups)");
+    assert.equal(dialog.querySelector(".zao-preview-btn-apply").textContent, "Apply");
     assert.equal(dialog.querySelector(".zao-preview-btn-apply").disabled, true);
 
     click(findGroupToggle(dialog, "Mixed"));
@@ -472,13 +472,13 @@ describe("showPreviewModal live non-rule groups and footer labels", () => {
     assert.match(savedBadge.style.getPropertyValue("background"), /linear-gradient/);
 
     // Only Saved Rule contributes to saved domains (1 domain, not 2).
-    assert.equal(dialog.querySelector(".pm-footer-meta")?.textContent, "Saves 1 domain");
-    assert.equal(dialog.querySelector(".zao-preview-btn-apply")?.textContent, "Apply (2 groups)");
+    assert.equal(dialog.querySelector(".pm-footer-meta")?.textContent, "Saves 1 site");
+    assert.equal(dialog.querySelector(".zao-preview-btn-apply")?.textContent, "Apply");
 
     // Skipping Saved Rule leaves only the live non-rule group -> "No rules changed".
     click(savedToggle);
     assert.equal(dialog.querySelector(".pm-footer-meta")?.textContent, "No rules changed");
-    assert.equal(dialog.querySelector(".zao-preview-btn-apply")?.textContent, "Apply (1 group)");
+    assert.equal(dialog.querySelector(".zao-preview-btn-apply")?.textContent, "Apply");
 
     click(findBtnByText(dialog, "Cancel"));
     assert.equal(await promise, null);
@@ -505,6 +505,20 @@ describe("showPreviewModal live non-rule groups and footer labels", () => {
 });
 
 describe("showPreviewModal contextual Re-assign bar", () => {
+  it("adds the merge note when a re-assign reports a failed final merge", async (t) => {
+    const { getDialog } = setupModalEnv(t);
+    const plan = { newGroups: [{ name: "KeepMe", tabs: [makeTab(1, "one.test")] }], skipped: [makeTab(2, "two.test")] };
+    const promise = openDefaultModal(plan, {
+      onReassignToNew: async (pending) => ({ newGroups: [{ name: "Fresh", tabs: pending }], skipped: [], mergeFailed: true }),
+    });
+    const dialog = getDialog();
+    click(dialog.querySelector('[data-pm-reassign="new"]'));
+    await new Promise((done) => setTimeout(done, 20));
+    assert.equal(dialog.querySelectorAll(".pm-merge-note").length, 1);
+    click(findBtnByText(dialog, "Cancel"));
+    assert.equal(await promise, null);
+  });
+
   it("disables unavailable callbacks and disables Planned groups when no kept buckets exist", async (t) => {
     const { getDialog } = setupModalEnv(t);
     const plan = {
@@ -590,17 +604,17 @@ describe("showPreviewModal contextual Re-assign bar", () => {
     assert.equal(dialog.querySelector(".pm-reassign-note").hidden, false);
     assert.equal(
       dialog.querySelector(".pm-reassign-note").textContent,
-      "Re-assigning clears pending title proposals.",
+      "Sorting again removes the suggested keywords.",
     );
 
     // Exclude tabB so pendingTabs includes BOTH excluded tabB and skipped tabSkip.
     click(findDomainPill(dialog, "beta.test"));
     assert.equal(
       dialog.querySelector(".pm-reassign-label").textContent,
-      "Try sorting 2 ungrouped tabs into:",
+      "Try sorting 2 tabs that stay in place into:",
     );
 
-    // Re-assign bar is mounted inside the scrollable Ungrouped section.
+    // Re-assign bar is mounted inside the scrollable "Stays in place" section.
     const ungroupedSec = dialog.querySelector(".zao-preview-skipped");
     assert.ok(ungroupedSec.querySelector(".pm-reassign-bar"));
 
@@ -639,7 +653,7 @@ describe("showPreviewModal contextual Re-assign bar", () => {
 
     assert.equal(
       dialog.querySelector(".pm-live-status").textContent,
-      "Sorted 2 tabs. Cleared pending title proposals.",
+      "Sorted 2 tabs. Suggested keywords removed.",
     );
     assert.equal(dialog.querySelector(".pm-reassign-bar").hidden, true);
     assert.equal(dialog.querySelector(".pm-reassign-note").hidden, true);
@@ -647,6 +661,176 @@ describe("showPreviewModal contextual Re-assign bar", () => {
     const result = await applyAndExpectGroupIds(dialog, promise, [1, 2, 3], 0);
     assert.equal(result.rulePatches.length, 0);
   });
+});
+
+describe("showPreviewModal reviewed chip states", () => {
+  const rules = [{ name: "Dev", domains: ["github.com"] }];
+  const plan = {
+    newGroups: [{ name: "Reading", tabs: [makeTab(1, "lwn.net"), makeTab(2, "a.test"), makeTab(3, "")] }],
+    assignedToExisting: ["github.com", "linear.app"].map((host, i) => ({
+      tabInfo: makeTab(10 + i, host),
+      groupName: "Dev",
+    })),
+  };
+  const open = (t) => {
+    const env = setupModalEnv(t);
+    const promise = openDefaultModal(plan, { rules, policy: "brainstorm" });
+    const dialog = env.getDialog();
+    const chip = (host) => findDomainPill(dialog, host);
+    const state = (host) => chip(host).getAttribute("data-pm-state");
+    const saveAll = (name) =>
+      dialog
+        .querySelectorAll(".pm-save-all")
+        .find((el) => el.getAttribute("aria-label") === `Save all sites in ${name} to Group Rules`);
+    const footer = () => dialog.querySelector(".pm-footer-meta").textContent;
+    const apply = () => {
+      click(dialog.querySelector(".zao-preview-btn-apply"));
+      return promise;
+    };
+    return { dialog, chip, state, saveAll, footer, apply };
+  };
+
+  it("cycles move, skipped, save, move with the state in the accessible name", async (t) => {
+    const { dialog, chip, state, footer, apply } = open(t);
+    assert.equal(dialog.querySelectorAll("input").length, 0);
+    for (const [want, name] of [
+      ["skip", "lwn.net, 1 tab: skipped"],
+      ["save", "lwn.net, 1 tab: will move and save to Group Rules"],
+      ["move", "lwn.net, 1 tab: will move"],
+      ["skip", "lwn.net, 1 tab: skipped"],
+      ["save", "lwn.net, 1 tab: will move and save to Group Rules"],
+    ]) {
+      click(chip("lwn.net"));
+      assert.equal(state("lwn.net"), want);
+      assert.equal(chip("lwn.net").getAttribute("aria-label"), name);
+      assert.equal(chip("lwn.net").getAttribute("aria-pressed"), null);
+    }
+    assert.equal(footer(), "1 rule change selected");
+    // Covered and non-web sites stay two-state.
+    for (const host of ["github.com", ""]) {
+      click(chip(host));
+      click(chip(host));
+      assert.equal(state(host), "move");
+    }
+    const { ruleApprovals } = await apply();
+    assert.deepEqual([...ruleApprovals.newRules], [["Reading", new Set(["lwn.net"])]]);
+    assert.equal(ruleApprovals.existingDomains.size, 0);
+  });
+
+  it("toggles every saveable chip with Save all, reviving skipped ones", async (t) => {
+    const { dialog, chip, state, saveAll, footer, apply } = open(t);
+    const pressed = () => saveAll("Reading").getAttribute("aria-pressed");
+    click(chip("a.test"));
+    assert.equal(pressed(), "false");
+    click(saveAll("Reading"));
+    assert.deepEqual([state("lwn.net"), state("a.test"), state(""), pressed()], ["save", "save", "move", "true"]);
+    click(saveAll("Reading"));
+    assert.deepEqual([state("lwn.net"), state("a.test"), pressed()], ["move", "move", "false"]);
+    // Reads as on once every saveable chip is marked by hand.
+    click(chip("linear.app"));
+    click(chip("linear.app"));
+    assert.equal(saveAll("Dev").getAttribute("aria-pressed"), "true");
+    // Skipping the whole row drops its marks; Save all brings the group back.
+    click(findGroupToggle(dialog, "Dev"));
+    assert.equal(footer(), "No rules changed");
+    click(saveAll("Dev"));
+    assert.deepEqual([state("linear.app"), state("github.com")], ["save", "skip"]);
+    const result = await apply();
+    assert.deepEqual(result.assignedToExisting.map((a) => a.tabInfo.hostname), ["linear.app"]);
+    assert.deepEqual([...result.ruleApprovals.existingDomains], [["Dev", new Set(["linear.app"])]]);
+    assert.equal(result.ruleApprovals.newRules.size, 0);
+  });
+
+  it("returns chips to plain move after a row is skipped and restored", async (t) => {
+    const { dialog, chip, state, saveAll, footer, apply } = open(t);
+    click(saveAll("Reading"));
+    click(saveAll("Dev"));
+    assert.equal(footer(), "2 rule changes selected");
+    for (const name of ["Reading", "Dev"]) {
+      click(findGroupToggle(dialog, name));
+      click(findGroupToggle(dialog, name));
+    }
+    assert.deepEqual(["lwn.net", "a.test", "linear.app"].map(state), ["move", "move", "move"]);
+    assert.equal(chip("lwn.net").getAttribute("aria-label"), "lwn.net, 1 tab: will move");
+    assert.equal(footer(), "No rules changed");
+    const { ruleApprovals } = await apply();
+    assert.equal(ruleApprovals.newRules.size + ruleApprovals.existingDomains.size, 0);
+  });
+
+  const expiredFooter = "Group Rules changed. Rerun Brainstorm to choose rule updates.";
+
+  it("offers no approvals when rules changed while planning", async (t) => {
+    const env = setupModalEnv(t);
+    const promise = openDefaultModal(plan, { rules, policy: "brainstorm", rulesChangedWhilePlanning: true });
+    const dialog = env.getDialog();
+    assert.equal(dialog.querySelector(".pm-footer-meta").textContent, expiredFooter);
+    assert.equal(dialog.querySelectorAll(".pm-save-all").length, 0);
+    for (const want of ["skip", "move"]) {
+      click(findDomainPill(dialog, "lwn.net"));
+      assert.equal(findDomainPill(dialog, "lwn.net").getAttribute("data-pm-state"), want);
+    }
+    click(dialog.querySelector(".zao-preview-btn-apply"));
+    assert.equal((await promise).ruleApprovals, undefined);
+  });
+
+  it("expires marked approvals when the rules pref observer fires, even if the value is restored", async (t) => {
+    const env = setupModalEnv(t);
+    // setupModalEnv restores the original Services, so no extra restore is needed.
+    const { prefs } = installMockServices({ [CONFIG.RULES_PREF]: "[]" });
+    let observers = 0;
+    const { addObserver, removeObserver } = prefs;
+    prefs.addObserver = (...args) => (observers++, addObserver(...args));
+    prefs.removeObserver = (...args) => (observers--, removeObserver(...args));
+    const promise = openDefaultModal(plan, { rules, policy: "brainstorm" });
+    const dialog = env.getDialog();
+    const state = () => findDomainPill(dialog, "lwn.net").getAttribute("data-pm-state");
+    click(findDomainPill(dialog, "lwn.net"));
+    click(findDomainPill(dialog, "lwn.net"));
+    assert.equal(state(), "save");
+
+    prefs.setStringPref(CONFIG.RULES_PREF, '[{"name":"X","domains":[]}]');
+    prefs.setStringPref(CONFIG.RULES_PREF, "[]");
+
+    assert.equal(state(), "move");
+    assert.equal(dialog.querySelector(".pm-footer-meta").textContent, expiredFooter);
+    assert.equal(dialog.querySelectorAll(".pm-save-all").length, 0);
+    click(dialog.querySelector(".zao-preview-btn-apply"));
+    assert.equal((await promise).ruleApprovals, undefined);
+    assert.equal(observers, 0);
+  });
+
+  it("drops approvals at Apply when the pref differs and no observer fired", async (t) => {
+    const prefs = { [CONFIG.RULES_PREF]: "[]" };
+    const env = setupModalEnv(t, { prefs });
+    const promise = openDefaultModal(plan, { rules, policy: "brainstorm" });
+    const dialog = env.getDialog();
+    click(findDomainPill(dialog, "lwn.net"));
+    click(findDomainPill(dialog, "lwn.net"));
+    prefs[CONFIG.RULES_PREF] = "[1]";
+    click(dialog.querySelector(".zao-preview-btn-apply"));
+    assert.equal((await promise).ruleApprovals, undefined);
+  });
+
+  it("writes no rules when no chip is marked", async (t) => {
+    const { apply } = open(t);
+    const { ruleApprovals } = await apply();
+    assert.equal(ruleApprovals.newRules.size + ruleApprovals.existingDomains.size, 0);
+  });
+});
+
+describe("showPreviewModal merge failure note", () => {
+  for (const mergeFailed of [true, false]) {
+    it(`${mergeFailed ? "announces" : "omits"} the note`, (t) => {
+      const { getDialog } = setupModalEnv(t);
+      void openDefaultModal({ newGroups: [{ name: "Reading", tabs: [{ tabId: 1, hostname: "a.test" }] }], mergeFailed });
+      const dialog = getDialog();
+      const note = dialog.querySelector(".pm-merge-note");
+      assert.equal(dialog.querySelector(".pm-subtitle").getAttribute("aria-live"), "polite");
+      assert.equal(note?.textContent ?? null, mergeFailed ? "Final merge failed. Check for similar groups." : null);
+      assert.equal(dialog.getAttribute("aria-describedby"), mergeFailed ? "pmSubtitle pmMergeNote" : "pmSubtitle");
+      dialog.querySelector(".zao-preview-btn-cancel").dispatchEvent({ type: "click" });
+    });
+  }
 });
 
 describe("showPreviewModal AbortSignal", () => {
@@ -739,7 +923,7 @@ describe("handleOrganizeClick -> showPreviewModal integration", () => {
 
     const footerMeta = modalDialog.querySelector(".pm-footer-meta").textContent;
     assert.notEqual(footerMeta, "No rules changed");
-    assert.equal(footerMeta, "Saves 1 rule, 1 domain");
+    assert.equal(footerMeta, "Saves 1 rule, 1 site");
 
     const devToggle = modalDialog.querySelector('[data-pm-toggle-group="Dev"]');
     assert.ok(devToggle, "Dev existing-group row rendered");

@@ -506,3 +506,84 @@ test("aborted runContext.signal short-circuits ai.mjs and ollama.mjs before ML o
     else globalThis.ChromeUtils = prevChromeUtils;
   }
 });
+
+test("Built-in Fresh Rebuild preserves vetted memberships when title and intent collide", async (t) => {
+  const { runPass2Fresh, resetEnginesForTests, PROGRESS_PHASE } = await import("../modules/ai.mjs");
+  const hostFor = (id) => `${id}.group.test`;
+  // The two pair centroids have cosine .29, while pairwise cosines are
+  // .2117. A centroid-only collision merge would undo direct-link vetting.
+  const center = Math.sqrt(0.73);
+  const spread = Math.sqrt(0.27);
+  const shared = center * 0.29;
+  const distinct = center * Math.sqrt(1 - 0.29 ** 2);
+  const vectors = new Map([
+    [hostFor("a"), [center, spread, 0, 0]],
+    [hostFor("b"), [center, -spread, 0, 0]],
+    [hostFor("c"), [shared, 0, distinct, spread]],
+    [hostFor("d"), [shared, 0, distinct, -spread]],
+    [hostFor("solo"), [-1, 0, 0, 0]],
+  ]);
+  const embeddingInputs = [];
+  const previousServices = globalThis.Services;
+  const previousChromeUtils = globalThis.ChromeUtils;
+  globalThis.Services = { prefs: { getBoolPref: () => true } };
+  globalThis.ChromeUtils = {
+    importESModule: (uri) => String(uri).includes("EngineProcess") ? {
+      createEngine: async () => ({
+        run: async ({ args }) => {
+          const [text] = args[0];
+          const host = text.match(/\(([^)]+)\)/)[1];
+          embeddingInputs.push(host);
+          return [vectors.get(host)];
+        },
+      }),
+    } : {},
+  };
+  t.after(() => {
+    globalThis.Services = previousServices;
+    globalThis.ChromeUtils = previousChromeUtils;
+    resetEnginesForTests();
+  });
+
+  const tabs = [...vectors.keys()].map((hostname) => makeInfo(makeLoadedTab({
+    url: `https://${hostname}/article`,
+    title: hostname === hostFor("solo") ? "Garden advice" : "Solar Power",
+    metaViewRows: hostname === hostFor("solo") ? [] : [["og:type", "article"]],
+  })));
+  const duplicate = makeInfo(makePendingTab({ url: tabs[4].url, title: "Garden advice" }));
+  const hostless = { url: "about:blank", title: "New Tab", hostname: "" };
+  tabs.push(duplicate, hostless);
+
+  const result = await runPass2Fresh(tabs);
+  assert.deepEqual(embeddingInputs, [...vectors.keys()]);
+  assert.deepEqual(result.assignedToExisting, []);
+  assert.deepEqual(result.skipped, [hostless]);
+  assert.deepEqual(result.newGroups.map((group) => group.tabs), [
+    tabs.slice(0, 2), [tabs[4], duplicate], tabs.slice(2, 4),
+  ]);
+  const names = result.newGroups.map((group) => group.name);
+  assert.equal(names[0], "Solar Power Reading");
+  assert.equal(names[1], "Group");
+  assert.match(names[2], /^Solar Power Reading \(.*\)$/);
+
+  const shoppingTab = makeInfo(makeLoadedTab({
+    url: tabs[1].url,
+    title: "Solar Power",
+    metaViewRows: [["og:type", "product"]],
+  }));
+  for (const tied of [[tabs[0], shoppingTab], [shoppingTab, tabs[0]]]) {
+    const tiedResult = await runPass2Fresh(tied);
+    assert.deepEqual(tiedResult.newGroups.map((group) => group.name), ["Solar Power"]);
+  }
+
+  const controller = new AbortController();
+  const aborted = await runPass2Fresh(tabs, {
+    signal: controller.signal,
+    onProgress: ({ phase, completed, total }) => {
+      if (phase === PROGRESS_PHASE.EMBEDDING && completed === total) {
+        setTimeout(() => controller.abort(), 0);
+      }
+    },
+  });
+  assert.deepEqual(aborted, { assignedToExisting: [], newGroups: [], skipped: [], aborted: true });
+});

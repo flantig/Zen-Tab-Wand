@@ -387,17 +387,6 @@ tab-group.zao-has-custom-icon .tab-group-label::before {
 
 /* ─── 3. Settings Base Layout ────────────────────────────────────────────── */
 
-/* Inline description paragraph injected under a Sine "separator" header.
-   Sine renders separator labels as bold/larger section titles, so verbose
-   paragraph text in the label itself breaks the styling. We inject this as a
-   sibling element after the separator instead. */
-.zao-pref-description {
-  font-size: 12px;
-  line-height: 1.45;
-  opacity: 0.7;
-  margin: 2px 5px 10px 5px;
-}
-
 /* Hide a Sine pref row. !important so we override XUL's implicit `visibility`
    rules when applied to a vbox/hbox container. */
 .zao-pref-hidden {
@@ -455,7 +444,8 @@ tab-group.zao-has-custom-icon .tab-group-label::before {
   --zao-pref-label-column: minmax(340px, 620px);
 }
 
-.zao-control-row {
+.zao-control-row,
+.zao-checkbox-right {
   display: grid !important;
   grid-template-columns: var(--zao-pref-label-column) auto !important;
   justify-content: start !important;
@@ -589,15 +579,6 @@ tab-group.zao-has-custom-icon .tab-group-label::before {
   text-indent: 0 !important;
 }
 
-.zao-checkbox-right {
-  display: grid !important;
-  grid-template-columns: var(--zao-pref-label-column) auto !important;
-  justify-content: start !important;
-  column-gap: 16px !important;
-  align-items: center !important;
-  padding: 6px 2px !important;
-}
-
 .zao-checkbox-right > .sineItemPreferenceLabel {
   grid-column: 1 !important;
   grid-row: 1 !important;
@@ -644,10 +625,20 @@ tab-group.zao-has-custom-icon .tab-group-label::before {
 .zao-row {
   display: grid;
   /* grip | color/icon | category | domains | remove */
-  grid-template-columns: 20px 52px 180px 1fr 28px;
+  grid-template-columns: 20px 52px 180px minmax(0, 1fr) 28px;
   gap: 10px;
   padding: 8px 12px;
   align-items: center;
+}
+
+/* Compact windows: let the name column flex so a long domain chip never pushes the remove button out. */
+@media (max-width: 560px) {
+  .zao-header,
+  .zao-row {
+    grid-template-columns: 20px 52px minmax(96px, 28%) minmax(0, 1fr) 28px;
+    gap: 6px;
+    padding: 8px;
+  }
 }
 
 /* Drag-handle grip for reordering rules.
@@ -663,9 +654,6 @@ tab-group.zao-has-custom-icon .tab-group-label::before {
   text-align: center;
   opacity: 0.35;
   transition: opacity 120ms;
-}
-.zao-row-grip:hover {
-  opacity: 0.85;
 }
 .zao-row-grip:active,
 .zao-row.zao-row-dragging .zao-row-grip {
@@ -815,6 +803,7 @@ tab-group.zao-has-custom-icon .tab-group-label::before {
 
 .zao-pill {
   display: inline-flex;
+  box-sizing: border-box; /* max-width: 100% must include padding and border */
   align-items: center;
   gap: 2px;
   padding: 2px 2px 2px 5px;
@@ -854,9 +843,15 @@ tab-group.zao-has-custom-icon .tab-group-label::before {
   border-color: color-mix(in srgb, AccentColor 30%, transparent);
 }
 
+/* Title-match accent, shared by the pill and its add button. */
+.zao-title-pill,
+.zao-title-add {
+  --zao-title-tint: #b56cff;
+}
+
 .zao-title-pill {
-  background: color-mix(in srgb, #b56cff 14%, transparent);
-  border-color: color-mix(in srgb, #b56cff 35%, transparent);
+  background: color-mix(in srgb, var(--zao-title-tint) 14%, transparent);
+  border-color: color-mix(in srgb, var(--zao-title-tint) 35%, transparent);
 }
 
 .zao-pill-kind {
@@ -878,16 +873,28 @@ tab-group.zao-has-custom-icon .tab-group-label::before {
   text-overflow: ellipsis;
 }
 
-.zao-pill-remove {
+/* Unstyled clickable base for the small editor and picker buttons. */
+.zao-pill-remove,
+.zao-pill-add,
+.zao-remove-row,
+.zao-add-row-btn,
+.zao-icon-button,
+.zao-emoji-current,
+.zao-emoji-choice,
+.zao-emoji-action,
+.zao-custom-icon-choice {
   appearance: none;
+  color: inherit;
+  cursor: pointer;
+}
+
+.zao-pill-remove {
   background: transparent;
   border: none;
-  color: inherit;
   width: 16px;
   height: 16px;
   min-width: 16px;
   border-radius: 50%;
-  cursor: pointer;
   font-size: 12px;
   line-height: 1;
   padding: 0;
@@ -901,14 +908,11 @@ tab-group.zao-has-custom-icon .tab-group-label::before {
 }
 
 .zao-pill-add {
-  appearance: none;
   background: transparent;
   border: 1px dashed color-mix(in srgb, currentColor 28%, transparent);
-  color: inherit;
   padding: 2px 12px;
   border-radius: 999px;
   font-size: 12px;
-  cursor: pointer;
   opacity: 0.7;
   flex: 0 0 auto;
 }
@@ -916,7 +920,7 @@ tab-group.zao-has-custom-icon .tab-group-label::before {
   border-color: color-mix(in srgb, AccentColor 38%, transparent);
 }
 .zao-title-add {
-  border-color: color-mix(in srgb, #b56cff 45%, transparent);
+  border-color: color-mix(in srgb, var(--zao-title-tint) 45%, transparent);
 }
 .zao-pill-add:hover {
   opacity: 1;
@@ -936,16 +940,20 @@ tab-group.zao-has-custom-icon .tab-group-label::before {
   outline: none;
 }
 
+/* Keep both match editors inside their grid cell when the dialog narrows. */
+.zao-domains .zao-pill-input {
+  box-sizing: border-box;
+  min-width: 0;
+  max-width: 100%;
+}
+
 .zao-remove-row {
-  appearance: none;
   background: transparent;
   border: none;
-  color: inherit;
   width: 24px;
   height: 24px;
   min-width: 24px;
   border-radius: 4px;
-  cursor: pointer;
   opacity: 0.4;
   font-size: 16px;
   line-height: 1;
@@ -964,14 +972,11 @@ tab-group.zao-has-custom-icon .tab-group-label::before {
 }
 
 .zao-add-row-btn {
-  appearance: none;
   background: transparent;
   border: 1px dashed color-mix(in srgb, currentColor 25%, transparent);
-  color: inherit;
   padding: 6px 12px;
   border-radius: 6px;
   font-size: 12px;
-  cursor: pointer;
   opacity: 0.75;
   width: 100%;
 }
@@ -1022,18 +1027,24 @@ tab-group.zao-has-custom-icon .tab-group-label::before {
     color-mix(in srgb, currentColor 6%, transparent) !important;
 }
 
-.zao-color-popover {
+/* Floating picker surface shared by the color, emoji, and custom icon popovers. */
+.zao-color-popover,
+.zao-emoji-popover,
+.zao-custom-icons-popover {
   position: fixed;
   z-index: 999999;
-  display: flex;
-  gap: 8px;
-  align-items: center;
-  padding: 8px 10px;
   background: Canvas;
   color: CanvasText;
   border: 1px solid color-mix(in srgb, currentColor 25%, transparent);
   border-radius: 8px;
   box-shadow: 0 6px 16px rgba(0, 0, 0, 0.35);
+}
+
+.zao-color-popover {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  padding: 8px 10px;
 }
 
 .zao-color-fields {
@@ -1138,7 +1149,6 @@ tab-group.zao-has-custom-icon .tab-group-label::before {
 }
 
 .zao-icon-button {
-  appearance: none;
   position: relative;
   display: inline-flex;
   align-items: center;
@@ -1150,8 +1160,6 @@ tab-group.zao-has-custom-icon .tab-group-label::before {
   border: 1px solid color-mix(in srgb, currentColor 24%, transparent);
   border-radius: 50%;
   background: color-mix(in srgb, currentColor 7%, transparent);
-  color: inherit;
-  cursor: pointer;
   padding: 0;
   font-size: 14px;
   line-height: 1;
@@ -1166,19 +1174,12 @@ tab-group.zao-has-custom-icon .tab-group-label::before {
 }
 
 .zao-emoji-popover {
-  position: fixed;
-  z-index: 999999;
   box-sizing: border-box;
   display: flex;
   flex-direction: column;
   gap: 7px;
   width: 224px;
   padding: 8px;
-  background: Canvas;
-  color: CanvasText;
-  border: 1px solid color-mix(in srgb, currentColor 25%, transparent);
-  border-radius: 8px;
-  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.35);
 }
 .zao-emoji-search-row {
   display: grid;
@@ -1186,8 +1187,10 @@ tab-group.zao-has-custom-icon .tab-group-label::before {
   gap: 5px;
   align-items: center;
 }
-.zao-emoji-current {
-  appearance: none;
+/* Picker icon cell shared by the current, choice, and custom icon buttons. */
+.zao-emoji-current,
+.zao-emoji-choice,
+.zao-custom-icon-choice {
   position: relative;
   box-sizing: border-box;
   width: 40px;
@@ -1196,11 +1199,11 @@ tab-group.zao-has-custom-icon .tab-group-label::before {
   border: 1px solid transparent;
   border-radius: 5px;
   background: transparent;
-  color: inherit;
-  cursor: pointer;
   padding: 0;
 }
-.zao-emoji-current::after {
+/* Remove overlay shared with custom icon buttons. */
+.zao-emoji-current::after,
+.zao-custom-icon-choice::after {
   content: "×";
   position: absolute;
   inset: 0;
@@ -1214,7 +1217,9 @@ tab-group.zao-has-custom-icon .tab-group-label::before {
   opacity: 0;
 }
 .zao-emoji-current:hover::after,
-.zao-emoji-current:focus::after {
+.zao-emoji-current:focus::after,
+.zao-custom-icon-choice:hover::after,
+.zao-custom-icon-choice:focus::after {
   opacity: 1;
 }
 .zao-emoji-current-empty {
@@ -1251,20 +1256,8 @@ tab-group.zao-has-custom-icon .tab-group-label::before {
   overflow: hidden;
 }
 .zao-emoji-choice {
-  appearance: none;
-  box-sizing: border-box;
-  position: relative;
   display: block;
-  width: 40px;
-  height: 34px;
-  min-width: 40px;
-  border: 1px solid transparent;
-  border-radius: 5px;
-  background: transparent;
-  color: inherit;
-  cursor: pointer;
   line-height: 1;
-  padding: 0;
   text-align: center;
   text-indent: 0;
   white-space: nowrap;
@@ -1307,13 +1300,10 @@ tab-group.zao-has-custom-icon .tab-group-label::before {
   opacity: 0.75;
 }
 .zao-emoji-action {
-  appearance: none;
   box-sizing: border-box;
   border: 1px solid color-mix(in srgb, currentColor 22%, transparent);
   border-radius: 5px;
   background: color-mix(in srgb, currentColor 7%, transparent);
-  color: inherit;
-  cursor: pointer;
   font-size: 12px;
   min-width: 0;
   padding: 4px 8px;
@@ -1328,16 +1318,9 @@ tab-group.zao-has-custom-icon .tab-group-label::before {
   padding: 0 !important;
 }
 .zao-custom-icons-popover {
-  position: fixed;
-  z-index: 999999;
   box-sizing: border-box;
   width: 224px;
   padding: 8px;
-  background: Canvas;
-  color: CanvasText;
-  border: 1px solid color-mix(in srgb, currentColor 25%, transparent);
-  border-radius: 8px;
-  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.35);
 }
 .zao-custom-icons-grid {
   display: grid;
@@ -1345,37 +1328,6 @@ tab-group.zao-has-custom-icon .tab-group-label::before {
   justify-content: center;
   gap: 5px;
   align-items: center;
-}
-.zao-custom-icon-choice {
-  appearance: none;
-  position: relative;
-  box-sizing: border-box;
-  width: 40px;
-  height: 34px;
-  min-width: 40px;
-  border: 1px solid transparent;
-  border-radius: 5px;
-  background: transparent;
-  color: inherit;
-  cursor: pointer;
-  padding: 0;
-}
-.zao-custom-icon-choice::after {
-  content: "×";
-  position: absolute;
-  inset: 0;
-  display: grid;
-  place-items: center;
-  border-radius: inherit;
-  background: color-mix(in srgb, Canvas 72%, transparent);
-  color: inherit;
-  font-size: 18px;
-  line-height: 1;
-  opacity: 0;
-}
-.zao-custom-icon-choice:hover::after,
-.zao-custom-icon-choice:focus::after {
-  opacity: 1;
 }
 .zao-custom-icons-empty {
   grid-column: 1 / -1;
@@ -1996,258 +1948,28 @@ dialog.zao-preview-dialog {
   outline-offset: 5px;
 }
 
-/* === v1.1.0 T2.2: Group Rules Table Parity & QoL === */
-
-.zao-rules-editor {
-  background: var(--zao-surface-row, Canvas);
-  border: 1px solid var(--zao-hair, color-mix(in srgb, currentColor 14%, transparent));
-  border-radius: 10px;
-  margin: 0;
-  overflow: visible;
-}
-
-.zao-header,
-.zao-row {
-  grid-template-columns: 20px 52px minmax(116px, 152px) minmax(0, 1fr) 28px;
-  gap: 8px;
-  padding: 7px 10px;
-}
-
-.zao-header {
-  background: var(--zao-surface-inset, color-mix(in srgb, currentColor 6%, transparent));
-  color: var(--zao-muted, inherit);
-  font-size: 11.5px;
-  font-weight: 600;
-  text-transform: none;
-  letter-spacing: 0;
-  opacity: 1;
-  border-bottom: 1px solid var(--zao-hair, color-mix(in srgb, currentColor 10%, transparent));
-  border-top-left-radius: 9px;
-  border-top-right-radius: 9px;
-}
-
-.zao-header-matches {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.zao-header-count {
-  font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
-  font-size: 11px;
-  font-weight: 500;
-  white-space: nowrap;
-  font-variant-numeric: tabular-nums;
-  color: var(--zao-subtle, var(--zao-muted, inherit));
-}
+/* === v1.1.0 T2.2: Group Rules table additions ===
+   The table keeps its v1.0.9.1 look (section 4). Only v1.1.0 features (remove
+   confirmation, duplicate hint, order hint) and fixes for
+   Zen/Sine button clobbering are styled here. */
 
 .zao-row {
-  position: relative;
-  transition: background-color var(--zao-t-fast);
+  position: relative; /* anchors the inline "Remove?" confirm */
 }
 
-.zao-row + .zao-row {
-  border-top: 1px solid color-mix(in srgb, currentColor 8%, transparent);
-}
-
-.zao-header + .zao-row {
-  border-top: 0;
-}
-
-.zao-row:hover {
-  background: color-mix(in srgb, currentColor 3%, transparent);
-}
-
-.zao-row-grip {
-  width: 20px;
-  height: 24px;
-  display: grid;
-  place-items: center;
-  color: var(--zao-muted, inherit);
-  opacity: 0.35;
-  border-radius: 4px;
-  transition: opacity var(--zao-t-fast), color var(--zao-t-fast);
-}
-
-.zao-row:hover .zao-row-grip,
-.zao-row:focus-within .zao-row-grip,
-.zao-row-grip:focus-visible,
-.zao-row.zao-row-dragging .zao-row-grip {
-  opacity: 0.65;
-  color: var(--zao-ink, inherit);
-}
-
-.zao-row-grip:hover,
-.zao-row-grip:focus-visible {
-  opacity: 0.9;
-}
-
-.zao-row-grip:focus-visible {
-  outline: 2px solid var(--zao-focus, AccentColor);
-  outline-offset: 2px;
-}
-
-.zao-color-cell {
-  justify-content: flex-start;
-  gap: 6px;
-}
-
-.zao-swatch {
-  border: 1px solid rgba(0, 0, 0, 0.2);
-  transition: border-color var(--zao-t-fast);
-}
-
-.zao-swatch:hover {
-  border-color: var(--zao-ink, currentColor);
-}
-
-.zao-swatch.is-minimal {
-  background: var(--zao-surface-tile, color-mix(in srgb, currentColor 10%, transparent)) !important;
-  border-color: var(--zao-line-in, color-mix(in srgb, currentColor 22%, transparent));
-}
-
-.zao-swatch.zao-swatch-empty:not(.is-minimal) {
-  background: transparent !important;
-  border: 1px dashed var(--zao-line-in, color-mix(in srgb, currentColor 24%, transparent));
-}
-
-:is(#sineInstalledGroup .zao-our-dialog, .zao-our-dialog) .zao-icon-button {
-  width: 22px;
-  height: 22px;
-  padding: 0;
+/* Zen's `groupbox button` and Sine's `#sineInstalledGroup button` force their own
+   radii; these restore the designed shapes (circle controls, soft-square actions). */
+:is(#sineInstalledGroup .zao-our-dialog, .zao-our-dialog) :is(
+  .zao-icon-button,
+  .zao-pill-add,
+  .zao-pill-remove,
+  .zao-remove-confirm
+) {
   border-radius: 999px !important;
-  border: 1px solid var(--zao-hair, color-mix(in srgb, currentColor 18%, transparent));
-  background: var(--zao-surface-tile, color-mix(in srgb, currentColor 7%, transparent));
-  color: var(--zao-ink, inherit);
-  font-size: 13px;
-  flex: none;
-  transition: var(--zao-t-surface);
 }
 
-:is(#sineInstalledGroup .zao-our-dialog, .zao-our-dialog) .zao-icon-button:enabled:hover {
-  background: var(--zao-surface-tile-hover, color-mix(in srgb, currentColor 12%, transparent));
-  border-color: var(--zao-line-in, color-mix(in srgb, currentColor 28%, transparent));
-}
-
-.zao-group-name {
-  height: 26px;
-  padding: 0 9px;
-  border-radius: 6px;
-  border: 1px solid transparent;
-  background: color-mix(in srgb, currentColor 4%, transparent);
-  color: var(--zao-ink, inherit);
-  font-size: 12.5px;
-  font-weight: 600;
-  transition: var(--zao-t-surface);
-}
-
-.zao-group-name:hover {
-  border-color: var(--zao-hair, color-mix(in srgb, currentColor 16%, transparent));
-}
-
-.zao-group-name:focus {
-  background: var(--zao-surface-float, Canvas);
-  border-color: var(--zao-primary, AccentColor);
-  outline: none;
-}
-
-.zao-domains {
-  gap: 5px;
-  min-width: 0;
-}
-
-.zao-rules-editor .zao-pill,
-.zao-skip-editor .zao-pill {
-  gap: 4px;
-  padding: 2px 3px 2px 5px;
-  border-radius: 999px;
-  font-size: 11.5px;
-  transition: var(--zao-t-surface);
-}
-
-.zao-domain-pill {
-  background: color-mix(in srgb, var(--zao-primary, AccentColor) 12%, transparent);
-  border-color: color-mix(in srgb, var(--zao-primary, AccentColor) 30%, transparent);
-}
-
-.zao-domain-pill:hover {
-  background: color-mix(in srgb, var(--zao-primary, AccentColor) 17%, transparent);
-  border-color: color-mix(in srgb, var(--zao-primary, AccentColor) 48%, transparent);
-}
-
-.zao-title-pill {
-  background: color-mix(in srgb, var(--zao-title-accent) 13%, transparent);
-  border-color: color-mix(in srgb, var(--zao-title-accent) 36%, transparent);
-  color: var(--zao-title-ink, inherit);
-}
-
-.zao-title-pill:hover {
-  background: color-mix(in srgb, var(--zao-title-accent) 19%, transparent);
-  border-color: color-mix(in srgb, var(--zao-title-accent) 56%, transparent);
-}
-
-.zao-pill-kind {
-  min-width: 15px;
-  height: 15px;
-  font-size: 9.5px;
-  opacity: 0.86;
-}
-
-:is(#sineInstalledGroup .zao-our-dialog, .zao-our-dialog) .zao-pill-remove {
-  width: 16px;
-  height: 16px;
-  padding: 0;
-  border: 0;
-  border-radius: 999px !important;
-  background: transparent;
-  color: inherit;
-  opacity: 0.6;
-  transition: opacity var(--zao-t-fast), background-color var(--zao-t-fast);
-}
-
-:is(#sineInstalledGroup .zao-our-dialog, .zao-our-dialog) .zao-pill-remove:enabled:hover {
-  opacity: 1;
-  background: color-mix(in srgb, currentColor 16%, transparent);
-}
-
-:is(#sineInstalledGroup .zao-our-dialog, .zao-our-dialog) .zao-pill-add {
-  height: 22px;
-  padding: 2px 10px;
-  border-radius: 999px !important;
-  border: 1px dashed color-mix(in srgb, currentColor 28%, transparent);
-  background: transparent;
-  color: var(--zao-ink, inherit);
-  font-size: 11.5px;
-  font-weight: 600;
-  opacity: 0.78;
-  transition: opacity var(--zao-t-fast), var(--zao-t-surface);
-}
-
-:is(#sineInstalledGroup .zao-our-dialog, .zao-our-dialog) .zao-domain-add {
-  border-color: color-mix(in srgb, var(--zao-primary, AccentColor) 42%, transparent);
-}
-
-:is(#sineInstalledGroup .zao-our-dialog, .zao-our-dialog) .zao-title-add {
-  border-color: color-mix(in srgb, var(--zao-title-accent) 48%, transparent);
-  color: var(--zao-title-ink, inherit);
-}
-
-:is(#sineInstalledGroup .zao-our-dialog, .zao-our-dialog) .zao-pill-add:enabled:hover {
-  opacity: 1;
-  background: color-mix(in srgb, currentColor 6%, transparent);
-}
-
-.zao-pill-input {
-  height: 22px;
-  width: 148px;
-  min-width: 120px;
-  padding: 2px 10px;
-  border-radius: 999px;
-  border: 1px solid var(--zao-primary, AccentColor);
-  background: var(--zao-surface-float, Canvas);
-  color: var(--zao-ink, inherit);
-  font-size: 11.5px;
+:is(#sineInstalledGroup .zao-our-dialog, .zao-our-dialog) :is(.zao-remove-row, .zao-add-row-btn) {
+  border-radius: 6px !important;
 }
 
 .zao-pill-input.is-title {
@@ -2283,24 +2005,11 @@ dialog.zao-preview-dialog {
   justify-self: end;
   width: 24px;
   height: 24px;
-  padding: 0;
-  border: 0;
-  border-radius: 4px !important;
-  background: transparent;
-  color: var(--zao-muted, inherit);
-  opacity: 0.55;
-  transition: opacity var(--zao-t-fast), background-color var(--zao-t-fast), color var(--zao-t-fast);
 }
 
 .zao-row:hover .zao-remove-row,
 .zao-remove-row:focus-visible {
   opacity: 0.9;
-}
-
-:is(#sineInstalledGroup .zao-our-dialog, .zao-our-dialog) .zao-remove-row:enabled:hover {
-  opacity: 1;
-  color: var(--zao-danger-ink, inherit);
-  background: color-mix(in srgb, var(--zao-danger) 16%, transparent);
 }
 
 :is(#sineInstalledGroup .zao-our-dialog, .zao-our-dialog) .zao-remove-confirm {
@@ -2311,60 +2020,33 @@ dialog.zao-preview-dialog {
   z-index: 6;
   height: 24px;
   padding: 0 10px;
-  border-radius: 999px !important;
   border: 1px solid color-mix(in srgb, var(--zao-danger) 62%, transparent);
-  background: var(--zao-surface-row, Canvas);
-  box-shadow: 0 2px 8px var(--zao-preset-edge);
+  background: Canvas;
   color: var(--zao-danger-ink, inherit);
   font-size: 11.5px;
   font-weight: 600;
   white-space: nowrap;
-  transition: var(--zao-t-surface);
 }
 
 :is(#sineInstalledGroup .zao-our-dialog, .zao-our-dialog) .zao-remove-confirm:enabled:hover {
-  background: color-mix(in srgb, var(--zao-danger) 16%, var(--zao-surface-row, Canvas));
+  background: color-mix(in srgb, var(--zao-danger) 16%, Canvas);
   border-color: var(--zao-danger);
-  color: var(--zao-danger-ink, inherit);
 }
 
 .zao-add-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  flex-wrap: wrap;
-  padding: 8px 10px;
-  border-top: 1px solid var(--zao-hair, color-mix(in srgb, currentColor 10%, transparent));
-  background: color-mix(in srgb, currentColor 2.5%, transparent);
-  border-bottom-left-radius: 9px;
-  border-bottom-right-radius: 9px;
+  display: grid;
+  gap: 6px;
+  padding: 8px 12px;
 }
 
-:is(#sineInstalledGroup .zao-our-dialog, .zao-our-dialog) .zao-add-row-btn {
-  gap: 5px;
-  width: auto;
-  height: 26px;
-  padding: 0 10px;
-  border-radius: 6px !important;
-  border: 1px solid var(--zao-line-in, color-mix(in srgb, currentColor 22%, transparent));
-  background: var(--zao-surface-tile, color-mix(in srgb, currentColor 8%, transparent));
-  color: var(--zao-ink, inherit);
-  font-size: 12px;
-  font-weight: 600;
-  opacity: 1;
-  white-space: nowrap;
-  transition: var(--zao-t-surface);
-}
-
-:is(#sineInstalledGroup .zao-our-dialog, .zao-our-dialog) .zao-add-row-btn:enabled:hover {
-  background: var(--zao-surface-tile-hover, color-mix(in srgb, currentColor 14%, transparent));
-  border-color: var(--zao-primary, AccentColor);
+.zao-add-row-btn {
+  gap: 6px;
 }
 
 .zao-order-hint {
   font-size: 11.5px;
-  color: var(--zao-subtle, var(--zao-muted, inherit));
+  text-align: center;
+  opacity: 0.6;
 }
 
 :is(#sineInstalledGroup .zao-our-dialog, .zao-our-dialog) :is(.zao-backup-btn, .zao-custom-dropdown-button) {
@@ -2401,9 +2083,12 @@ dialog.zao-preview-dialog {
 /* === v1.1.0 T3.1: Dialog Shell, Tactile Switches, Segmented Tabs & Grouped Cards === */
 
 dialog.sineItemPreferenceDialog.zao-our-dialog {
-  width: min(728px, 94vw) !important;
+  /* Canonical widths; tools/zen-e2e/js/settings_v11.js reads these via getComputedStyle. */
+  --zao-settings-dialog-max: 1200px;
+  --zao-settings-column: 694px;
+  width: 94vw !important;
   min-width: 0 !important;
-  max-width: 728px !important;
+  max-width: var(--zao-settings-dialog-max) !important;
   padding: 0 !important;
   border-radius: 12px !important;
   border: 1px solid var(--zao-modal-edge) !important;
@@ -2414,9 +2099,15 @@ dialog.sineItemPreferenceDialog.zao-our-dialog {
   overflow-x: hidden !important;
   font-size: 13.5px;
   line-height: 1.4;
+  font-weight: 500;
 }
 
+/* Keep Close and Support reachable while dialog content scrolls. */
 .zao-our-dialog .sineItemPreferenceDialogTopBar {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  background: var(--zao-modal-bg);
   padding: 13px 16px;
   margin: 0;
   gap: 10px;
@@ -2456,18 +2147,24 @@ dialog.sineItemPreferenceDialog.zao-our-dialog {
 }
 
 .zao-our-dialog .sineItemPreferenceDialogContent {
+  /* Preserve the lower column from the 728px dialog minus its borders and 16px side padding. */
+  --zao-settings-panel-inset: max(0px, (100% - var(--zao-settings-column)) / 2);
   width: 100% !important;
   max-width: 100% !important;
   box-sizing: border-box !important;
   padding: 14px 16px 18px !important;
   display: flex !important;
   flex-direction: column !important;
-  gap: 12px !important;
+  gap: 14px !important;
 }
 
+/* Sine pads every direct child; the segmented tab bar keeps its own 3px track inset. */
 .zao-our-dialog .sineItemPreferenceDialogContent > * {
-  padding: 0;
   box-sizing: border-box;
+}
+
+.zao-our-dialog .sineItemPreferenceDialogContent > :not(.zao-tab-bar) {
+  padding: 0;
 }
 
 .zao-our-dialog .sineItemPreferenceDialogContent hbox.sineItemPreferenceCheckbox,
@@ -2512,8 +2209,7 @@ dialog.sineItemPreferenceDialog.zao-our-dialog {
 .zao-rules-divider {
   border: 0;
   border-top: 1px solid var(--zao-hair);
-  margin: 2px 0;
-  width: 100%;
+  margin: 0;
 }
 
 /* Tactile switches: beat #sineInstalledGroup button, groupbox button,
@@ -2601,7 +2297,7 @@ dialog.sineItemPreferenceDialog.zao-our-dialog {
 .zao-tab-bar {
   display: inline-flex;
   align-items: center;
-  align-self: flex-start;
+  align-self: center;
   width: fit-content !important;
   max-width: 100%;
   gap: 2px;
@@ -2666,6 +2362,13 @@ dialog.sineItemPreferenceDialog.zao-our-dialog {
   font-size: 12.5px;
 }
 
+@media (max-width: 560px) {
+  /* Four tabs must fit the compact column without scrolling the strip. */
+  :is(#sineInstalledGroup .zao-our-dialog, .zao-our-dialog) .zao-tab-btn {
+    padding: 0 8px;
+  }
+}
+
 :is(#sineInstalledGroup .zao-our-dialog, .zao-our-dialog) .zao-tab-btn:enabled:hover:not([aria-selected="true"]),
 :is(#sineInstalledGroup .zao-our-dialog, .zao-our-dialog) .zao-seg-btn:enabled:hover:not([aria-pressed="true"]),
 .zao-tab-btn:hover:not([aria-selected="true"]),
@@ -2691,13 +2394,28 @@ dialog.sineItemPreferenceDialog.zao-our-dialog {
 
 .zao-sw-input:focus-visible,
 .zao-sw-btn:focus-visible,
-.zao-tab-btn:focus-visible {
+.zao-tab-btn:focus-visible,
+.zao-row-grip:focus-visible {
   outline: 2px solid var(--zao-focus, AccentColor);
   outline-offset: 2px;
 }
 
+/* Keep the keyboard ring inside the scrollable track at either end. */
+.zao-tab-btn:focus-visible {
+  outline-offset: -2px;
+}
+
 .zao-tab-panels {
-  width: 100%;
+  margin-top: -2px; /* tab bar to panel gap is 12px, one step under the 14px section gap */
+}
+
+.zao-our-dialog :is(.zao-rules-divider, .zao-tab-panels) {
+  margin-inline: var(--zao-settings-panel-inset);
+}
+
+/* Guard: hr and flex stretching would otherwise ignore the inset margins. */
+.zao-our-dialog :is(.zao-rules-divider, .zao-tab-panels) {
+  width: auto;
 }
 
 .zao-tab-panel {
@@ -2722,7 +2440,7 @@ dialog.sineItemPreferenceDialog.zao-our-dialog {
 }
 
 .zao-ghead {
-  margin: 2px 0 6px 2px;
+  margin: 0 2px 6px;
   font-size: 12px;
   font-weight: 600;
   color: var(--zao-muted);
@@ -2755,21 +2473,19 @@ dialog.sineItemPreferenceDialog.zao-our-dialog {
   margin: 0 !important;
   background: var(--zao-surface-row);
   color: var(--zao-ink);
-  border-radius: 4px;
+  border-radius: var(--zao-settings-row-radius, 4px);
 }
 
 .zao-glist > :first-child {
-  border-top-left-radius: 12px;
-  border-top-right-radius: 12px;
+  --zao-settings-row-radius: 12px 12px 4px 4px;
 }
 
 .zao-glist > :last-child {
-  border-bottom-left-radius: 12px;
-  border-bottom-right-radius: 12px;
+  --zao-settings-row-radius: 4px 4px 12px 12px;
 }
 
 .zao-glist > :only-child {
-  border-radius: 12px;
+  --zao-settings-row-radius: 12px;
 }
 
 .zao-glist > .zao-gi.is-stack {
@@ -2807,13 +2523,12 @@ dialog.sineItemPreferenceDialog.zao-our-dialog {
   font-size: 13px;
   font-weight: 600;
   color: var(--zao-ink);
-  line-height: 1.3;
+  line-height: 1.4;
 }
 
 .zao-row-desc {
   display: block;
   font-size: 12px;
-  font-weight: 400;
   color: var(--zao-muted);
   line-height: 1.38;
   margin-top: 2px;
@@ -2857,6 +2572,166 @@ dialog.sineItemPreferenceDialog.zao-our-dialog {
   font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
   font-size: 11.5px;
   color: var(--zao-muted);
+}
+
+/* Topbar: Support is a 27px chip, Close a 29px button (prototype `.support-btn` / `.btn`).
+   Legacy section-3 rules force margins and 18px padding with !important. */
+:is(#sineInstalledGroup .zao-our-dialog, .zao-our-dialog) .sineItemPreferenceDialogTopBar > button.zao-support-btn {
+  padding: 0 10px;
+  margin-inline-start: 0 !important;
+}
+
+:is(#sineInstalledGroup .zao-our-dialog, .zao-our-dialog) .sineItemPreferenceDialogTopBar > button.zao-support-btn + button {
+  height: 29px;
+  min-height: 29px;
+  padding-inline: 14px;
+}
+
+/* Action buttons (Upload/Manage/Export/Import) and dropdown triggers share the
+   prototype `.btn.sm` / `.select` surfaces; legacy rules set translucent fills with !important. */
+:is(#sineInstalledGroup .zao-our-dialog, .zao-our-dialog) .zao-backup-btn {
+  height: 27px;
+  padding: 0 10px !important;
+  background: var(--zao-surface-tile) !important;
+  border-color: var(--zao-line-in) !important;
+  color: var(--zao-ink) !important;
+  font-weight: 600;
+  transition: var(--zao-t-surface);
+}
+
+.zao-progress-style-control {
+  --zao-dropdown-width: min(224px, 42vw);
+}
+
+.zao-custom-dropdown[data-pref="extensions.zen-auto-organize.gradient-style"] {
+  --zao-dropdown-width: min(154px, 42vw);
+}
+
+:is(#sineInstalledGroup .zao-our-dialog, .zao-our-dialog) .zao-custom-dropdown-button {
+  height: 30px;
+  width: var(--zao-dropdown-width, auto);
+  padding-block: 0 !important;
+  padding-inline: 9px 28px !important;
+  background: var(--zao-surface-float) !important;
+  border-color: var(--zao-line-in) !important;
+  color: var(--zao-ink) !important;
+  font-size: 12.5px !important;
+  transition: var(--zao-t-surface);
+}
+
+:is(#sineInstalledGroup .zao-our-dialog, .zao-our-dialog) :is(.zao-backup-btn, .zao-custom-dropdown-button):enabled:hover,
+:is(#sineInstalledGroup .zao-our-dialog, .zao-our-dialog) .zao-custom-dropdown.zao-open > .zao-custom-dropdown-button {
+  background: var(--zao-surface-tile-hover) !important;
+  border-color: var(--zao-primary) !important;
+}
+
+/* Inline SVG icons from svg-icons.mjs; per-control sizes mirror the prototype. */
+svg.zao-ic {
+  width: var(--zao-ic-size, 12px);
+  height: var(--zao-ic-size, 12px);
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: var(--zao-ic-stroke, 2);
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  pointer-events: none;
+}
+
+.zao-pill-remove { --zao-ic-size: 9px; --zao-ic-stroke: 2.4; }
+.grad-stop-remove { --zao-ic-size: 9px; --zao-ic-stroke: 2.8; }
+.zao-remove-row { --zao-ic-size: 13px; }
+:is(.zao-pop-close, .zao-preview-close, .zao-ai-drawer-chev) { --zao-ic-size: 15px; }
+:is(.grad-add-stop, .zao-add-row-btn) { --zao-ic-size: 13px; }
+
+/* Row handle and icon slot: SVG dots/diamond centered on the swatch's center line. */
+.zao-row-grip {
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 24px;
+  --zao-ic-size: 16px;
+  color: var(--zao-muted, inherit);
+  border-radius: 4px;
+  transition: opacity var(--zao-t-fast), color var(--zao-t-fast);
+}
+
+.zao-row:hover .zao-row-grip,
+.zao-row:focus-within .zao-row-grip,
+.zao-row.zao-row-dragging .zao-row-grip {
+  opacity: 0.65;
+  color: var(--zao-ink, inherit);
+}
+
+.zao-row-grip:hover,
+.zao-row-grip:focus-visible {
+  opacity: 0.9;
+}
+
+svg.zao-ic-fill {
+  fill: currentColor;
+  stroke: none;
+}
+
+.zao-icon-button {
+  --zao-ic-size: 13px;
+  --zao-ic-stroke: 1.8;
+}
+
+/* Progress color swatch: 28px frame with a 3px inset ring, like the prototype's
+   `.color-swatch-btn` > `.color-swatch-fill`; the swatch color comes from the inline background. */
+.zao-progress-color-swatch {
+  width: 28px !important;
+  height: 28px !important;
+  min-width: 28px !important;
+  min-height: 28px !important;
+  max-width: 28px !important;
+  max-height: 28px !important;
+  border: 1px solid var(--zao-line-in) !important;
+  box-shadow: inset 0 0 0 3px var(--zao-surface-float);
+}
+
+/* Skip Domains uses 25px code-style chips with the shared pill radius. */
+.zao-skip-editor .zao-pill {
+  box-sizing: border-box;
+  height: 25px;
+  gap: 5px;
+  padding: 0 5px 0 8px;
+  border-color: var(--zao-code-edge);
+  background: var(--zao-code-bg);
+  color: var(--zao-ink);
+  font-size: 11.5px;
+}
+
+:is(#sineInstalledGroup .zao-our-dialog, .zao-our-dialog) .zao-skip-editor .zao-pill-remove {
+  width: 17px;
+  height: 17px;
+  --zao-ic-size: 13px;
+  border-radius: 4px !important;
+  color: var(--zao-muted);
+  opacity: 1;
+}
+
+:is(#sineInstalledGroup .zao-our-dialog, .zao-our-dialog) .zao-skip-editor .zao-pill-remove:enabled:hover {
+  background: var(--zao-surface-tile-hover);
+  color: var(--zao-ink);
+}
+
+:is(#sineInstalledGroup .zao-our-dialog, .zao-our-dialog) .zao-skip-editor .zao-pill-add {
+  height: 25px;
+  padding: 0 10px;
+  border-radius: 5px !important;
+  border-color: var(--zao-line-in);
+  color: var(--zao-muted);
+  font-size: 11.5px;
+  opacity: 1;
+}
+
+.zao-skip-editor .zao-pill-input {
+  height: 25px;
+  border-radius: 5px;
+  background: var(--zao-surface-float);
+  font-size: 11.5px;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -2912,7 +2787,7 @@ dialog.sineItemPreferenceDialog.zao-our-dialog {
 
 .zao-ai-off-panel {
   padding: 11px 13px;
-  border-radius: 10px;
+  border-radius: 8px;
   border: 1px solid var(--zao-hair);
   background: var(--zao-surface-row);
   color: var(--zao-muted);
@@ -2958,6 +2833,7 @@ dialog.sineItemPreferenceDialog.zao-our-dialog {
 }
 
 .zao-intent-grid {
+  --zao-intent-title-line: 16.25px;
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 8px;
@@ -2975,7 +2851,7 @@ dialog.sineItemPreferenceDialog.zao-our-dialog {
   min-height: 0;
   margin: 0;
   padding: 11px 12px;
-  border-radius: 10px !important;
+  border-radius: 8px !important;
   border: 1px solid var(--zao-hair);
   background: var(--zao-surface-row);
   color: var(--zao-ink);
@@ -3000,35 +2876,36 @@ dialog.sineItemPreferenceDialog.zao-our-dialog {
   border-color: var(--zao-sel-border) !important;
 }
 
+/* Paint the dot and ring in one gradient so both use the same raster origin. */
 .zao-radio-dot {
   width: 16px;
   height: 16px;
-  margin-top: 2px;
-  border-radius: 999px;
-  border: 1.5px solid var(--zao-line-in);
-  background: transparent;
+  margin-block-start: calc((var(--zao-intent-title-line) - 16px) / 2);
   flex: none;
-  display: grid;
-  place-items: center;
-  transition: var(--zao-t-surface);
+  background: radial-gradient(
+    circle at center,
+    var(--zao-radio-center, transparent) 3px,
+    transparent 4px 6px,
+    var(--zao-radio-ring, var(--zao-line-in)) 6.75px 7.25px,
+    transparent 8px
+  );
 }
 
-.zao-radio-dot::after {
-  content: "";
-  width: 7px;
-  height: 7px;
-  border-radius: 999px;
-  background: var(--zao-primary);
-  transform: scale(0);
-  transition: transform var(--zao-t-fast);
+.zao-intent-grid.is-ollama .zao-intent-card[data-intent="custom"] {
+  grid-column: 1 / -1;
+  justify-self: center;
+  width: 60%;
+}
+
+@media (max-width: 640px) {
+  .zao-intent-grid.is-ollama .zao-intent-card[data-intent="custom"] {
+    width: 100%;
+  }
 }
 
 .zao-intent-card.is-selected .zao-radio-dot {
-  border-color: var(--zao-primary);
-}
-
-.zao-intent-card.is-selected .zao-radio-dot::after {
-  transform: scale(1);
+  --zao-radio-ring: var(--zao-primary);
+  --zao-radio-center: var(--zao-primary);
 }
 
 .zao-intent-copy {
@@ -3039,10 +2916,17 @@ dialog.sineItemPreferenceDialog.zao-our-dialog {
 }
 
 .zao-intent-title {
+  display: flex;
+  align-items: center;
+  gap: 5px;
   font-size: 13px;
   font-weight: 600;
-  line-height: 1.25;
+  line-height: var(--zao-intent-title-line);
   color: var(--zao-ink);
+}
+
+.zao-intent-title .zao-ic {
+  --zao-ic-size: 14px;
 }
 
 .zao-inline-sub {
@@ -3164,8 +3048,6 @@ dialog.sineItemPreferenceDialog.zao-our-dialog {
 
 .zao-ai-drawer-chev {
   color: var(--zao-muted);
-  font-size: 12px;
-  line-height: 1;
   transition: transform 160ms cubic-bezier(0.2, 0.9, 0.2, 1);
 }
 
@@ -3211,8 +3093,6 @@ dialog.sineItemPreferenceDialog.zao-our-dialog {
 @media (prefers-reduced-motion: reduce) {
   .zao-seg-btn,
   .zao-intent-card,
-  .zao-radio-dot,
-  .zao-radio-dot::after,
   .zao-ai-drawer-summary,
   .zao-ai-drawer-chev {
     transition: none;
@@ -3418,6 +3298,12 @@ dialog.zao-preview-dialog ::after {
   transition: background-color var(--zao-t-fast), opacity var(--zao-t-fast);
 }
 
+/* Rows sit 2px apart (prototype `.pm-cards` gap); the section gap is 10px, so pull siblings together. */
+.pm-group-row + .pm-group-row,
+.pm-title-row + .pm-title-row {
+  margin-top: -8px;
+}
+
 .pm-group-row + .pm-group-row::before,
 .pm-title-row + .pm-title-row::before {
   content: "";
@@ -3442,7 +3328,7 @@ dialog.zao-preview-dialog ::after {
   opacity: 0;
 }
 
-.pm-group-row:hover:not(:has(.zao-preview-domain-chip:hover, .preview-tab-btn:hover)),
+.pm-group-row:hover:not(:has(.zao-preview-domain-chip:hover, .preview-tab-btn:hover, .pm-group-rename:hover, .pm-group-rename-input:hover)),
 .pm-title-row:hover:not(:has(.zao-preview-title-chip:hover)) {
   background: color-mix(in srgb, currentColor 3.5%, transparent) !important;
 }
@@ -3452,7 +3338,7 @@ dialog.zao-preview-dialog ::after {
   opacity: 0.52;
 }
 
-.pm-group-row.is-skipped:hover:not(:has(.zao-preview-domain-chip:hover, .preview-tab-btn:hover)),
+.pm-group-row.is-skipped:hover:not(:has(.zao-preview-domain-chip:hover, .preview-tab-btn:hover, .pm-group-rename:hover, .pm-group-rename-input:hover)),
 .pm-title-row.is-skipped:hover:not(:has(.zao-preview-title-chip:hover)) {
   opacity: 0.78;
 }
@@ -3465,7 +3351,7 @@ dialog.zao-preview-dialog ::after {
 }
 
 /* Avoid double-dimming excluded pills/tabs inside an already-dimmed skipped row */
-.pm-group-row.is-skipped .zao-preview-domain-chip[aria-pressed="false"],
+.pm-group-row.is-skipped .zao-preview-domain-chip.is-excluded,
 .pm-group-row.is-skipped .preview-tab-btn[aria-pressed="false"],
 .pm-title-row.is-skipped .zao-preview-title-chip[aria-pressed="false"] {
   opacity: 1;
@@ -3493,7 +3379,8 @@ dialog.zao-preview-dialog ::after {
   display: flex;
   align-items: center;
   gap: 8px;
-  width: 100%;
+  flex: 1 1 auto;
+  min-width: 0;
   padding: 0 !important;
   border: 0 !important;
   color: var(--zao-ink);
@@ -3554,6 +3441,7 @@ dialog.zao-preview-dialog ::after {
   font-size: 11px;
   line-height: 1;
   border: 1px solid rgba(0, 0, 0, 0.14);
+  --zao-ic-size: 11px;
 }
 
 .pm-rule-badge-mini.is-minimal {
@@ -3569,6 +3457,48 @@ dialog.zao-preview-dialog ::after {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* Above the row toggle's full-row hit area, so renaming never toggles the row. */
+.pm-group-rename,
+.pm-group-rename-input {
+  appearance: none !important;
+  position: relative;
+  z-index: 1;
+  min-width: 0;
+  margin: 0 8px 0 0 !important;
+  font: inherit;
+  font-weight: 600;
+  font-size: 13.5px;
+  color: var(--zao-ink);
+}
+
+.pm-group-rename {
+  flex: 0 1 auto;
+  padding: 0 !important;
+  border: 0 !important;
+  border-bottom: 1px dashed var(--zao-subtle) !important;
+  border-radius: 0;
+  background: transparent !important;
+  cursor: text;
+}
+
+.pm-group-rename:hover {
+  border-bottom-color: var(--zao-ink) !important;
+}
+
+.pm-group-rename-input {
+  flex: 0 1 220px;
+  padding: 1px 6px !important;
+  border: 1px solid var(--zao-line-in) !important;
+  border-radius: 5px;
+  background: var(--zao-surface-tile) !important;
+}
+
+.pm-group-rename:focus-visible,
+.pm-group-rename-input:focus-visible {
+  outline: 2px solid var(--zao-focus, AccentColor);
+  outline-offset: 1px;
 }
 
 .pm-group-count {
@@ -3603,12 +3533,12 @@ dialog.zao-preview-dialog ::after {
   opacity: 0;
 }
 
-.pm-group-row:hover:not(:has(.zao-preview-domain-chip:hover, .preview-tab-btn:hover)) .pm-status-rest,
+.pm-group-row:hover:not(:has(.zao-preview-domain-chip:hover, .preview-tab-btn:hover, .pm-group-rename:hover, .pm-group-rename-input:hover)) .pm-status-rest,
 .pm-title-row:hover:not(:has(.zao-preview-title-chip:hover)) .pm-status-rest {
   opacity: 0;
 }
 
-.pm-group-row:hover:not(:has(.zao-preview-domain-chip:hover, .preview-tab-btn:hover)) .pm-status-hover,
+.pm-group-row:hover:not(:has(.zao-preview-domain-chip:hover, .preview-tab-btn:hover, .pm-group-rename:hover, .pm-group-rename-input:hover)) .pm-status-hover,
 .pm-title-row:hover:not(:has(.zao-preview-title-chip:hover)) .pm-status-hover {
   opacity: 1;
 }
@@ -3751,7 +3681,7 @@ dialog.zao-preview-dialog ::after {
   background: color-mix(in srgb, var(--zao-warn-accent) 18%, transparent);
 }
 
-.zao-preview-domain-chip[aria-pressed="false"],
+.zao-preview-domain-chip.is-excluded,
 .pm-chip-row .zao-preview-title-chip[aria-pressed="false"] {
   border-style: dashed;
   border-color: var(--zao-line-in);
@@ -3761,15 +3691,52 @@ dialog.zao-preview-dialog ::after {
   text-decoration: line-through;
 }
 
-.zao-preview-domain-chip[aria-pressed="false"] .zao-pill-kind,
+.zao-preview-domain-chip.is-excluded .zao-pill-kind,
 .pm-chip-row .zao-preview-title-chip[aria-pressed="false"] .zao-pill-kind {
   background: color-mix(in srgb, currentColor 12%, transparent);
   color: var(--zao-muted);
 }
 
-.zao-preview-domain-chip[aria-pressed="false"]:hover,
+.zao-preview-domain-chip.is-excluded:hover,
 .pm-chip-row .zao-preview-title-chip[aria-pressed="false"]:hover {
   opacity: 0.78;
+}
+
+/* Brainstorm chips: "move and save to Group Rules", and the per-group "+ Save all" toggle. */
+.zao-preview-domain-chip[data-pm-state="save"]:not(.is-ungrouped),
+.zao-preview-domain-chip.pm-save-all[aria-pressed="true"] {
+  border-color: var(--zao-ok);
+  background: color-mix(in srgb, var(--zao-ok) 12%, transparent);
+  color: var(--zao-ink);
+}
+
+.zao-preview-domain-chip[data-pm-state="save"] .zao-pill-kind {
+  background: color-mix(in srgb, var(--zao-ok) 24%, transparent);
+  color: var(--zao-ink);
+}
+
+.zao-preview-domain-chip[data-pm-state="save"]::after {
+  content: "+";
+  font-weight: 700;
+  color: var(--zao-ok);
+}
+
+.zao-preview-domain-chip.pm-save-all {
+  min-height: 25px;
+  padding-inline: 10px !important;
+  border-style: dashed;
+  font-family: inherit !important;
+}
+
+.zao-preview-domain-chip.pm-save-all[aria-pressed="false"] {
+  border-color: var(--zao-line-in);
+  background: transparent;
+  color: var(--zao-muted);
+}
+
+.zao-preview-domain-chip.pm-save-all:hover:not(.is-ungrouped) {
+  border-color: var(--zao-ok);
+  color: var(--zao-ink);
 }
 
 .chip-warn-mark {
@@ -4154,7 +4121,7 @@ dialog.zao-preview-dialog ::after {
     justify-content: flex-end;
   }
 
-.pm-reassign-btn {
+  .pm-reassign-btn {
     flex: 1 1 auto;
   }
 }

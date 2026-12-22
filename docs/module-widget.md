@@ -15,8 +15,8 @@ Builds the pill table inside the settings dialog. One export, lots of internal h
 
 ```
 <div class="zao-rules-editor">
-  <div class="zao-header">           ← column titles: color+icon / Category / Matches / —
-    <div></div> <div>Category</div> <div>Matches</div> <div></div>
+  <div class="zao-header">           ← column titles: color+icon / Group / Matches / -
+    <div></div> <div>Group</div> <div>Matches</div> <div></div>
   </div>
   <div class="zao-row">              ← one row per rule
     <div class="zao-color-cell">

@@ -2,11 +2,24 @@
 // Zero imports and zero DOM/Firefox globals so both preview-modal.mjs and
 // Node unit tests share one authoritative implementation.
 
+export const MAX_LABEL = 48;
+export const isExplicitSkip = (value) => typeof value === "string" && /^(none|skipped)$/i.test(value.trim());
+
+/**
+ * Bound a model-chosen or user-typed group name: returns it trimmed, or
+ * "" when it is missing, a skip word, over 48 characters or has control characters.
+ */
+export const cleanGroupName = (value) => {
+  if (typeof value !== "string" || isExplicitSkip(value)) return "";
+  const name = value.trim();
+  return name.length > MAX_LABEL || /[\u0000-\u001f\u007f]/.test(name) ? "" : name;
+};
+
 export const LOCAL_PAGE_LABEL = "local page";
 const STRIPPED_HOST_PREFIXES = ["www.", "m.", "mobile.", "en."];
 const GROUP_KIND_NEW = "new";
 const GROUP_KIND_EXISTING = "existing";
-const REASSIGN_MODE_PLANNED = "planned";
+export const REASSIGN_MODE_PLANNED = "planned";
 
 const getTabInfo = (entry) => (entry && entry.tabInfo ? entry.tabInfo : entry);
 
@@ -18,11 +31,19 @@ const getExactHost = (entry) => {
 const isGroupActive = (group) =>
   Boolean(group) && group.kept !== false && (group.tabs || []).some((t) => t.kept !== false);
 
-const plural = (count, word) => `${count} ${count === 1 ? word : `${word}s`}`;
+export const plural = (count, word, many = `${word}s`) => `${count} ${count === 1 ? word : many}`;
 
 // "a", "a and b", "a, b, and c" (Oxford comma) for subtitle clauses.
 const joinList = (parts) =>
   parts.length < 3 ? parts.join(" and ") : `${parts.slice(0, -1).join(", ")}, and ${parts.at(-1)}`;
+
+/** Check whether a tab has an HTTP or HTTPS URL before using its web metadata. */
+export const isHttpUrl = (url) =>
+  typeof url === "string" && (url.startsWith("http://") || url.startsWith("https://"));
+
+// Only web hosts are ever written to rules, so only they count as saves.
+const canSaveHost = (entry) =>
+  entry.kept !== false && Boolean(getExactHost(entry)) && isHttpUrl(getTabInfo(entry).url);
 
 const finalizeTabToggle = (group) => {
   group.kept = (group.tabs || []).some((t) => t.kept !== false);
@@ -159,6 +180,8 @@ export const createPlanState = (plan = {}) => {
     existingGroups: [...existingByLower.values()],
     rulePatches,
     skipped: [...(plan.skipped || [])],
+    unsorted: [...(plan.unsorted || [])],
+    mergeFailed: Boolean(plan.mergeFailed),
   };
 };
 
@@ -208,6 +231,39 @@ export const toggleDomainInGroup = (group, exactHost) => {
   return true;
 };
 
+/** Sites of `group` marked "move and save to Group Rules" (reviewed previews only). */
+export const savedHosts = (group) => (group.saveHosts ??= new Set());
+
+/**
+ * Cycle a site chip: move, skipped, move and save, move. `canSave` false keeps
+ * the chip two-state. A skipped site is revived before it is marked to save.
+ */
+export const cycleDomainInGroup = (group, exactHost, canSave) => {
+  if (savedHosts(group).delete(exactHost)) return;
+  const skipped =
+    group.kept === false ||
+    group.tabs.every((t) => getExactHost(t) !== exactHost || t.kept === false);
+  toggleDomainInGroup(group, exactHost);
+  if (skipped && canSave) group.saveHosts.add(exactHost);
+};
+
+/**
+ * Mark every host in `hosts` to save, reviving fully skipped ones. When all are
+ * already marked, return them to plain move instead.
+ */
+export const toggleSaveAll = (group, hosts) => {
+  const saved = savedHosts(group);
+  if ([...hosts].every((host) => saved.has(host))) {
+    saved.clear();
+    return;
+  }
+  for (const host of hosts) {
+    const revive = group.tabs.every((t) => getExactHost(t) !== host || t.kept === false);
+    if (revive) toggleDomainInGroup(group, host);
+    saved.add(host);
+  }
+};
+
 /**
  * Toggle a single tab by its original index inside `group.tabs`.
  * Uses the same revive/skip invariants as `toggleDomainInGroup`, always clearing
@@ -222,6 +278,69 @@ export const toggleTabInGroup = (group, tabIdx) => {
   tab.kept = shouldKeep;
   finalizeTabToggle(group);
   return true;
+};
+
+const sameName = (a, b) => String(a).toLowerCase() === String(b).toLowerCase();
+
+// Title proposals follow their group, so Apply never writes a rule under the old name.
+const moveTitlePatches = (state, from, to) => {
+  const moving = state.rulePatches.filter((p) => sameName(p.groupName, from));
+  if (moving.length === 0) return;
+  let target = state.rulePatches.find((p) => !moving.includes(p) && sameName(p.groupName, to));
+  target ??= moving[0];
+  target.groupName = to;
+  for (const patch of moving) {
+    if (patch === target) continue;
+    const known = new Set(target.titleTerms.map((t) => t.term));
+    target.titleTerms.push(...patch.titleTerms.filter((t) => !known.has(t.term)));
+    state.rulePatches.splice(state.rulePatches.indexOf(patch), 1);
+  }
+};
+
+const mergeGroupInto = (target, source) => {
+  target.tabs.push(...source.tabs);
+  target.kept = target.tabs.some((t) => t.kept !== false);
+  target.prevKeptTabs = null;
+  for (const host of savedHosts(source)) savedHosts(target).add(host);
+};
+
+/**
+ * Rename a new group in place. A name matching an existing group (in the plan,
+ * or in `existingNames`) moves its tabs into that group; one matching another
+ * new group merges the two. Matching ignores case and keeps the target's
+ * casing; tab keep flags and save marks travel along. A name matching no group
+ * must pass the model bounds (cleanGroupName). Returns null when the name is
+ * empty, unusable or unchanged, else `{ kind: "renamed" | "merged" | "moved", group }`.
+ */
+export const renameNewGroup = (state, group, rawName, existingNames = []) => {
+  const name = String(rawName || "").trim();
+  const from = group.name;
+  if (!name || name === from) return null;
+  const inPlan = state.existingGroups.find((g) => sameName(g.name, name));
+  const existingName = inPlan?.name ?? existingNames.find((n) => sameName(n, name));
+  const others = state.newGroups.filter((g) => g !== group && sameName(g.name, name));
+  let target = inPlan ?? (existingName === undefined ? others[0] : undefined);
+  let kind = existingName === undefined ? "merged" : "moved";
+  // Only a brand-new name is bounded; an existing group may already be longer.
+  if (!inPlan && existingName === undefined && others.length === 0 && !cleanGroupName(name)) return null;
+  if (!target && existingName !== undefined) {
+    target = { name: existingName, kind: GROUP_KIND_EXISTING, kept: true, prevKeptTabs: null, tabs: [] };
+    state.existingGroups.push(target);
+  }
+  if (target) {
+    // Every new group of an existing name joins it, so Apply cannot create a case-variant twin.
+    for (const source of existingName === undefined ? [group] : [group, ...others]) {
+      mergeGroupInto(target, source);
+      state.newGroups.splice(state.newGroups.indexOf(source), 1);
+    }
+  } else {
+    group.name = name;
+    target = group;
+    kind = "renamed";
+  }
+  moveTitlePatches(state, from, target.name);
+  if (existingName !== undefined) moveTitlePatches(state, name, target.name);
+  return { kind, group: target };
 };
 
 /**
@@ -267,7 +386,7 @@ export const getPendingTabs = (state) => [...getExcludedTabs(state), ...(state?.
  */
 export const computePlanStats = (
   state,
-  { savesNewRules = false, savesExistingDomains = false, ruleNameSet = null, rules = null } = {}
+  { savesNewRules = false, savesExistingDomains = false, reviewsRuleChanges = false, ruleNameSet = null, rules = null } = {}
 ) => {
   const newGroups = state?.newGroups || [];
   const existingGroups = state?.existingGroups || [];
@@ -317,7 +436,7 @@ export const computePlanStats = (
       const knownDomains = ruleDomainsByName.get(group.name) || new Set();
       const newDomains = new Set();
       for (const t of group.tabs) {
-        if (t.kept === false) continue;
+        if (!canSaveHost(t)) continue;
         const host = getExactHost(t).trim().toLowerCase();
         if (!host || knownDomains.has(host)) continue;
         newDomains.add(host);
@@ -331,9 +450,9 @@ export const computePlanStats = (
 
   // [count, long label for the subtitle, compact label for the footer], non-zero only.
   const saves = [
-    [savesNewRules ? keptNew : 0, "new rule", "rule"],
-    [savesExistingDomains ? savedExistingCount : 0, "domain", "domain"],
-    [keptTerms, "title term", "term"],
+    [savesNewRules ? activeNew.filter((g) => g.tabs.some(canSaveHost)).length : 0, "new rule", "rule"],
+    [savesExistingDomains ? savedExistingCount : 0, "site", "site"],
+    [keptTerms, "title keyword", "keyword"],
   ].filter(([count]) => count > 0);
   const compactParts = saves.map(([count, , compact]) => plural(count, compact));
 
@@ -346,23 +465,24 @@ export const computePlanStats = (
       : `Saves ${compactParts.join(", ")}`;
 
   const canApply = keptGroups > 0 || keptTerms > 0;
-  const applyLabel = isEmptyPlan
-    ? "Apply"
-    : keptGroups > 0
-      ? `Apply (${plural(keptGroups, "group")})`
-      : keptTerms > 0
-        ? `Apply (${plural(keptTerms, "title term")})`
-        : "Apply (0 groups)";
-
   let savesClause = "Moves tabs only; no saved rules changed.";
-  if (saves.length > 0) {
+  if (reviewsRuleChanges) {
+    savesClause = "Click a site to skip it or save it as a rule.";
+  } else if (saves.length > 0) {
     savesClause = `Also saves ${joinList(saves.map(([count, long]) => plural(count, long)))}.`;
   } else if (savesNewRules || savesExistingDomains) {
     savesClause = "No saved rules will change.";
   }
+  const unsorted = new Set(state?.unsorted);
+  const failedCount = getPendingTabs(state).filter((tab) => unsorted.has(tab)).length;
+  const stayCount = pendingForReassign - failedCount;
+  const stayClause = stayCount === 1 ? "stays in place" : "stay in place";
+  const pendingClause = failedCount
+    ? `${stayCount} ${stayClause}, ${failedCount} failed`
+    : `${plural(stayCount, "tab")} ${stayClause}`;
   const subtitle = isEmptyPlan
     ? "No eligible tabs needed grouping."
-    : `${plural(keptGroups, "group")} kept (${plural(keptTabs, "tab")}), ${plural(pendingForReassign, "tab")} ungrouped. ${savesClause}`;
+    : `${plural(keptGroups, "group")} kept (${plural(keptTabs, "tab")}), ${pendingClause}. ${savesClause}`;
 
   return {
     keptNew,
@@ -376,7 +496,6 @@ export const computePlanStats = (
     pendingForReassign,
     subtitle,
     footerMeta,
-    applyLabel,
     canApply,
   };
 };

@@ -3,9 +3,45 @@
 // Group Rules pinned above the tab bar and never removing native nodes.
 
 import { CONFIG, PREF_HIDDEN_CLASS, h } from "./config.mjs";
+import { svgIcon } from "./svg-icons.mjs";
+
+export const DIALOG_BOTTOM_PAD = 16;
+export const DIALOG_TOP_CLEARANCE = 64;
+
+/**
+ * Smoothly scroll Sine's settings <dialog> down until `bottomTargetEl` (a menu,
+ * opened drawer or tab panel) is visible, never pushing `topAnchorEl` under the
+ * title bar. Does nothing when it already fits.
+ */
+export const scrollRangeNow = (dialog, topAnchorEl, bottomTargetEl) => {
+  if (!dialog?.isConnected || !topAnchorEl?.isConnected || !bottomTargetEl?.isConnected) return;
+  if (!dialog.getBoundingClientRect) return;
+  const dialogRect = dialog.getBoundingClientRect();
+  const topRect = topAnchorEl.getBoundingClientRect();
+  const bottomRect = bottomTargetEl.getBoundingClientRect();
+  if (!dialogRect.height || !bottomRect.height) return;
+
+  const overflowBottom = bottomRect.bottom - (dialogRect.bottom - DIALOG_BOTTOM_PAD);
+  if (overflowBottom <= 0) return;
+
+  const maxDown = Math.max(0, topRect.top - (dialogRect.top + DIALOG_TOP_CLEARANCE));
+  const delta = Math.min(overflowBottom, maxDown);
+  if (delta <= 0) return;
+
+  if (dialog.scrollBy) {
+    const calm = dialog.ownerDocument?.defaultView?.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches;
+    dialog.scrollBy({ top: delta, behavior: calm ? "auto" : "smooth" });
+  } else {
+    dialog.scrollTop += delta;
+  }
+};
+
+export const nextFrame = (fn) => {
+  if (globalThis.requestAnimationFrame) requestAnimationFrame(fn);
+  else setTimeout(fn, 0);
+};
 
 export const SEPARATOR_LABEL_SELECTOR = ".separator-label";
-const PREF_DESC_CLASS = "zao-pref-description";
 
 export const SECTION_LABELS = {
   GROUP_RULES: "Group Rules",
@@ -18,29 +54,6 @@ export const SECTION_LABELS = {
 // Inline section descriptions injected as siblings AFTER a Sine separator.
 // Paragraph-length text breaks Sine's bold separator header layout, so each
 // entry is rendered as a sibling description div: [labelPrefix, description].
-const SECTION_DESCRIPTIONS = [
-  [
-    SECTION_LABELS.GROUP_RULES,
-    "Add groups plus URL-domain and page-title matches below; changes save instantly.",
-  ],
-  [
-    SECTION_LABELS.SKIP_DOMAINS,
-    "Hostnames in this list are never touched by the tidy click: matching tabs are ejected from any group and parked at the top of the workspace. Useful for tabs you want to always keep visible and ungrouped.",
-  ],
-  [
-    SECTION_LABELS.BACKUP_RESTORE,
-    "Export your rules, skip list, and custom icons as JSON for safekeeping, or import a previously-saved file to restore them.",
-  ],
-  [
-    SECTION_LABELS.LOOK_AND_FEEL,
-    "Tweaks to how grouped tabs render, sort, and how URL/title rules are prioritized.",
-  ],
-  [
-    SECTION_LABELS.AI_SORTING,
-    "Optional second pass after the rule engine. Two backends available: a small built-in model (fast but only handles obvious matches into existing groups) or a local Ollama daemon (much smarter, also forms new groups; requires Ollama running on your machine).",
-  ],
-];
-
 export const SETTINGS_TABS = [
   { id: "appearance", label: "Appearance" },
   { id: "rules", label: "Rule Behavior" },
@@ -69,24 +82,6 @@ export const tagSeparatorContainers = (dialog) => {
 };
 
 /**
- * Insert inline `.zao-pref-description` divs directly after matching Sine
- * separator containers. Idempotent across dialog reopen calls.
- */
-export const injectSectionDescriptions = (dialog) => {
-  const seps = Array.from(dialog.querySelectorAll(SEPARATOR_LABEL_SELECTOR));
-  for (const [prefix, text] of SECTION_DESCRIPTIONS) {
-    const sep = seps.find((lbl) => lbl.textContent.trim().startsWith(prefix));
-    if (!sep) continue;
-    const container = sep.closest("vbox") || sep.parentElement;
-    if (container.nextElementSibling?.classList?.contains(PREF_DESC_CLASS)) continue;
-    const desc = h("div");
-    desc.className = PREF_DESC_CLASS;
-    desc.textContent = text;
-    container.parentNode.insertBefore(desc, container.nextSibling);
-  }
-};
-
-/**
  * Locate a Sine separator outer container by its visible label prefix.
  */
 export const findSeparatorContainer = (dialog, prefix) => {
@@ -111,6 +106,21 @@ export const insertAfter = (parent, newNode, refNode) => {
 };
 
 /**
+ * Open `url` in a new browser tab. A plain link or window.open from
+ * about:preferences leaves a blank tab, so the browser window opens it.
+ */
+export const openWebTab = (url) => {
+  try {
+    const browserWin = Services.wm.getMostRecentWindow("navigator:browser");
+    if (browserWin?.openTrustedLinkIn) {
+      browserWin.openTrustedLinkIn(url, "tab");
+      return;
+    }
+  } catch {}
+  window.open(url, "_blank", "noopener,noreferrer");
+};
+
+/**
  * Add the Support button into Sine's dialog top bar while keeping the native
  * Close button as the default autofocus target for Enter/Space safety.
  */
@@ -127,16 +137,7 @@ export const injectSupportButton = (dialog) => {
   btn.appendChild(heart);
   btn.appendChild(document.createTextNode("Support"));
 
-  btn.addEventListener("click", () => {
-    try {
-      const browserWin = Services.wm.getMostRecentWindow("navigator:browser");
-      if (browserWin?.openTrustedLinkIn) {
-        browserWin.openTrustedLinkIn(CONFIG.DONATE_URL, "tab");
-        return;
-      }
-    } catch {}
-    window.open(CONFIG.DONATE_URL, "_blank", "noopener,noreferrer");
-  });
+  btn.addEventListener("click", () => openWebTab(CONFIG.DONATE_URL));
 
   const titleEl = topBar.querySelector(":scope > h3");
   const closeBtn = topBar.querySelector(":scope > button");
@@ -161,10 +162,6 @@ const hideMovedSeparators = (dialog, lookupSeparator) => {
     const sep = lookupSeparator(dialog, prefix);
     if (!sep) continue;
     sep.classList.add(PREF_HIDDEN_CLASS);
-    const next = sep.nextElementSibling;
-    if (next?.classList?.contains(PREF_DESC_CLASS)) {
-      next.classList.add(PREF_HIDDEN_CLASS);
-    }
   }
 };
 
@@ -248,6 +245,29 @@ const appendRowToList = (list, node) => {
   list.appendChild(node);
 };
 
+/**
+ * Collapsed `<details>` drawer with a summary title, side note and chevron.
+ * Callers fill `body`, a card list, and may reword `title` and `meta` later.
+ */
+export const makeDrawer = (titleText = "") => {
+  const drawer = h("details", { class: "zao-ai-drawer" });
+  const summary = h("summary", { class: "zao-ai-drawer-summary" });
+  const text = h("span", { class: "zao-ai-drawer-text" });
+  const title = h("span", { class: "zao-ai-drawer-title", text: titleText });
+  const meta = h("span", { class: "zao-ai-drawer-meta" });
+  text.appendChild(title);
+  text.appendChild(meta);
+  const chev = h("span", { class: "zao-ai-drawer-chev" });
+  chev.appendChild(svgIcon("chev"));
+  chev.setAttribute("aria-hidden", "true");
+  summary.appendChild(text);
+  summary.appendChild(chev);
+  const body = h("div", { class: "zao-ai-drawer-body zao-glist" });
+  drawer.appendChild(summary);
+  drawer.appendChild(body);
+  return { drawer, title, meta, body };
+};
+
 const makeCardGroup = (headingText, rows) => {
   const wrap = h("div", { class: "zao-group-section" });
   if (headingText) {
@@ -280,10 +300,6 @@ const styleGroupRulesHeader = (dialog, lookupSeparator) => {
     groupSep.appendChild(
       h("span", { class: "zao-section-meta", text: "Changes save instantly" }),
     );
-  }
-  const next = groupSep.nextElementSibling;
-  if (next?.classList?.contains(PREF_DESC_CLASS)) {
-    next.classList.add(PREF_HIDDEN_CLASS);
   }
 };
 
@@ -335,6 +351,17 @@ export const installSettingsTabs = (
     }
   };
 
+  const reveal = (top, bottom) => nextFrame(() => scrollRangeNow(dialog, top, bottom));
+  // Only a user's tab choice scrolls; the initial activation leaves the page still.
+  const chooseTab = (tabId, options) => {
+    activateTab(tabId, options);
+    reveal(tabBar, panelsWrap);
+  };
+  // `toggle` does not bubble, so capture it to cover every drawer in the panels.
+  panelsWrap.addEventListener("toggle", ({ target }) => {
+    if (target.open) reveal(target, target);
+  }, true);
+
   for (const tab of SETTINGS_TABS) {
     const btn = h("button", { class: "zao-tab-btn", text: tab.label });
     btn.type = "button";
@@ -342,7 +369,7 @@ export const installSettingsTabs = (
     btn.dataset.zaoTab = tab.id;
     btn.setAttribute("role", "tab");
     btn.setAttribute("aria-controls", `zao-panel-${tab.id}`);
-    btn.addEventListener("click", () => activateTab(tab.id));
+    btn.addEventListener("click", () => chooseTab(tab.id));
     tabBar.appendChild(btn);
     buttons.push(btn);
 
@@ -355,7 +382,7 @@ export const installSettingsTabs = (
     panelById.set(tab.id, panel);
   }
 
-  wireTabKeyboard(tabBar, buttons, activateTab);
+  wireTabKeyboard(tabBar, buttons, chooseTab);
 
   // Anchor divider + tab bar directly beneath the pinned Group Rules editor.
   const rulesEditor = dialog.querySelector(".zao-rules-editor");
@@ -363,9 +390,7 @@ export const installSettingsTabs = (
   if (!anchor) {
     const groupSep = lookupSeparator(dialog, SECTION_LABELS.GROUP_RULES);
     if (groupSep?.parentNode === content) {
-      anchor = groupSep.nextElementSibling?.classList?.contains(PREF_DESC_CLASS)
-        ? groupSep.nextElementSibling
-        : groupSep;
+      anchor = groupSep;
     }
   }
   insertAfter(content, panelsWrap, anchor);
@@ -394,6 +419,11 @@ export const installSettingsTabs = (
   appendRowToList(ruleBehaviorList, rowFor(CONFIG.STRICT_RULES_PREF));
   appendRowToList(ruleBehaviorList, rowFor(CONFIG.MATCH_MODE_PREF));
   rulesPanel.appendChild(ruleBehaviorList);
+  const breakUp = makeDrawer("Remove groups that have no rule");
+  for (const pref of [CONFIG.BREAK_UP_AI_OFF_PREF, CONFIG.BREAK_UP_AI_ON_PREF, CONFIG.KEEP_COLLAPSED_PREF]) {
+    appendRowToList(breakUp.body, rowFor(pref));
+  }
+  rulesPanel.appendChild(breakUp.drawer);
 
   const aiTabPanel = panelById.get("ai");
   appendIfPresent(aiTabPanel, aiPanel);
@@ -405,7 +435,7 @@ export const installSettingsTabs = (
     skipCard.appendChild(
       makeDataHeader(
         SECTION_LABELS.SKIP_DOMAINS,
-        "Hostnames or wildcards like *.host.com ignored during tab sorting",
+        "Moved to the top, above groups, on each click.",
       ),
     );
     skipCard.appendChild(skipEditor);

@@ -52,10 +52,10 @@ func TestV11SettingsChecks(t *testing.T) {
 	}, "ai")
 	evalSettingsChecks(report, settingsProbeResult{
 		SkipPillRadius:    "999px",
-		HasRemoveConfirm:  true,
 		ReopenIdempotent:  true,
 		NestedButtonCount: 0,
 	}, "data")
+	evalSettingsChecks(report, settingsProbeResult{ScrollTop: 120, TopBarSticky: true}, "scrolled")
 	if !report.AllPassed() {
 		t.Fatalf("expected all settings-v11 checks to pass: %+v", report.Assertions)
 	}
@@ -73,29 +73,30 @@ func TestV11SettingsChecks(t *testing.T) {
 
 	badData := &ScenarioReport{Scenario: scenarioSettingsV11}
 	evalSettingsChecks(badData, settingsProbeResult{
-		SkipPillRadius:    "6px",
-		HasRemoveConfirm:  false,
+		SkipPillRadius:    "5px",
 		ReopenIdempotent:  true,
 		NestedButtonCount: 0,
 	}, "data")
 	if badData.AllPassed() {
 		t.Fatal("expected invalid settings-v11 data probe to fail")
 	}
+	unscrolled := &ScenarioReport{Scenario: scenarioSettingsV11}
+	evalSettingsChecks(unscrolled, settingsProbeResult{TopBarSticky: true}, "scrolled")
+	if unscrolled.AllPassed() {
+		t.Fatal("the sticky top bar check requires actual scroll")
+	}
 }
 
 func TestV11PreviewChecks(t *testing.T) {
 	report := &ScenarioReport{Scenario: scenarioPreviewModal}
 	evalPreviewChecks(report, previewProbeResult{
-		NestedButtonCount:  0,
-		TitleAttrCount:     0,
-		HasNewsHost:        true,
-		HasLocalPage:       true,
-		HasMultiCluster:    true,
-		HasWarnHelper:      true,
-		HasNeutralLiveDot:  true,
-		FooterExcludesLive: true,
-		ReassignLabels:     []string{"Planned groups", "Existing groups", "New groups"},
-		HasReassignNote:    true,
+		NestedButtonCount: 0,
+		TitleAttrCount:    0,
+		HasNewsHost:       true,
+		HasMultiCluster:   true,
+		HasWarnHelper:     true,
+		ReassignLabels:    []string{"Planned groups", "Existing groups", "New groups"},
+		HasReassignNote:   true,
 	}, "open")
 	evalPreviewChecks(report, previewProbeResult{
 		TooltipInDialog: true,
@@ -116,5 +117,26 @@ func TestV11PreviewChecks(t *testing.T) {
 	}, "open")
 	if bad.AllPassed() {
 		t.Fatal("expected invalid preview-modal open probe to fail")
+	}
+}
+
+func TestWindowSizeFlag(t *testing.T) {
+	cfg, err := parseCLI([]string{"--scenario", scenarioSettingsV11, "--window", "1366x768"})
+	if err != nil {
+		t.Fatalf("parseCLI --window failed: %v", err)
+	}
+	if cfg.window.w != 1366 || cfg.window.h != 768 {
+		t.Fatalf("unexpected window: %+v", cfg.window)
+	}
+	if got := cfg.window.orDefault(1280, 1200); got.w != 1366 || got.h != 768 {
+		t.Fatalf("override should win, got %+v", got)
+	}
+	if got := (windowSize{}).orDefault(1280, 1200); got.w != 1280 || got.h != 1200 {
+		t.Fatalf("default should apply, got %+v", got)
+	}
+	for _, bad := range []string{"1366", "0x768", "axb", "-1x5"} {
+		if _, err := parseCLI([]string{"--window", bad}); err == nil {
+			t.Fatalf("expected error for --window %q", bad)
+		}
 	}
 }
