@@ -13,31 +13,40 @@
 export const LOG = "[ZenTabWand]";
 
 // +tag.N suffix (dev builds only) flags a stale module-cache load in the Browser Console.
-export const BUILD_VERSION = "1.0.9.1";
+export const BUILD_VERSION = "1.1.0";
 
 export const PROGRESS_STYLE_PREF = "extensions.zen-auto-organize.progress-style";
 export const PROGRESS_COLOR_PREF = "extensions.zen-auto-organize.progress-color";
 export const PROGRESS_FILL_BY_TABS_PREF = "extensions.zen-auto-organize.progress-fill-by-tabs";
+export const GRADIENT_STYLE_MIGRATED_PREF = "extensions.zen-auto-organize.gradient-style-migrated";
 export const DEFAULT_PROGRESS_STYLE = "shimmer";
 export const DEFAULT_PROGRESS_COLOR = "#7aa2f7";
 export const PROGRESS_STYLES = {
-  shimmer: "Accent Shimmer fill",
-  solid: "Solid separator line fill",
-  ring: "Stop square with progress ring",
+  shimmer: "Shimmer",
+  solid: "Solid line",
+  ring: "Ring",
 };
 export const ARIA_INVALID_ATTR = "aria-invalid";
 export const ARIA_LABEL_ATTR = "aria-label";
+export const ARIA_PRESSED_ATTR = "aria-pressed";
+export const DISABLED_ATTR = "disabled";
 export const DIALOG_SELECTOR = ".sineItemPreferenceDialog";
+export const PREF_HIDDEN_CLASS = "zao-pref-hidden";
+// Marks rule swatches, dots, and badges drawn in the neutral Minimal style.
+export const MINIMAL_CLASS = "is-minimal";
 export const isValidProgressStyle = (style) =>
   typeof style === "string" && Object.prototype.hasOwnProperty.call(PROGRESS_STYLES, style);
+
+// Match-mode pref values shared by sorting, matching, and settings.
+export const MATCH_MODE = Object.freeze({
+  URL_ONLY: "url-only",
+  TITLE_ONLY: "title-only",
+  URL_THEN_TITLE: "url-then-title",
+});
 
 export const CONFIG = {
   MAX_INIT_CHECKS: 50,
   INIT_CHECK_INTERVAL: 100,
-
-  // Sine's loadPrefs() is async — the dialog is added to the DOM before its content is populated.
-  INJECT_POLL_INTERVAL_MS: 100,
-  INJECT_MAX_POLL_ATTEMPTS: 30,
 
   WIGGLE_DURATION_MS: 600,
 
@@ -57,9 +66,14 @@ export const CONFIG = {
   COLLAPSED_GROUPS_PREF: "extensions.zen-auto-organize.collapsed-groups-json",
   MINIMAL_STYLE_PREF: "extensions.zen-auto-organize.minimal-style",
   STRICT_RULES_PREF: "extensions.zen-auto-organize.strict-rules",
+  // Alone decide whether a sort breaks up groups that have no saved rule.
+  BREAK_UP_AI_OFF_PREF: "extensions.zen-auto-organize.break-up-unruled-ai-off",
+  BREAK_UP_AI_ON_PREF: "extensions.zen-auto-organize.break-up-unruled-ai-on",
+  KEEP_COLLAPSED_PREF: "extensions.zen-auto-organize.break-up-keep-collapsed",
   SORT_BY_RULE_ORDER_PREF: "extensions.zen-auto-organize.sort-by-rule-order",
   MATCH_MODE_PREF: "extensions.zen-auto-organize.match-mode",
   GRADIENT_STYLE_PREF: "extensions.zen-auto-organize.gradient-style",
+  GRADIENT_STYLE_MIGRATED_PREF,
   PROGRESS_STYLE_PREF,
   PROGRESS_COLOR_PREF,
   PROGRESS_FILL_BY_TABS_PREF,
@@ -69,9 +83,18 @@ export const CONFIG = {
   AI_TITLE_LEARNING_PREF: "extensions.zen-auto-organize.ai-title-learning",
   AI_EXISTING_BEHAVIOR_PREF: "extensions.zen-auto-organize.ai-existing-behavior",
   AI_NEW_GROUP_BEHAVIOR_PREF: "extensions.zen-auto-organize.ai-new-group-behavior",
+  AI_OLLAMA_CUSTOM_ACTIVE_PREF: "extensions.zen-auto-organize.ai-ollama-custom-active",
+  AI_OLLAMA_CUSTOM_THINKING_PREF: "extensions.zen-auto-organize.ai-ollama-custom-thinking",
+  AI_OLLAMA_CUSTOM_GROUP_NAMES_PREF: "extensions.zen-auto-organize.ai-ollama-custom-group-names",
   AI_OLLAMA_HOST_PREF: "extensions.zen-auto-organize.ai-ollama-host",
   AI_OLLAMA_MODEL_PREF: "extensions.zen-auto-organize.ai-ollama-model",
   AI_OLLAMA_WARMUP_PREF: "extensions.zen-auto-organize.ai-ollama-warmup",
+  // Max tabs per Ollama classification request; larger inputs run as sequential batches.
+  AI_OLLAMA_BATCH_SIZE_PREF: "extensions.zen-auto-organize.ai-ollama-batch-size",
+  AI_OLLAMA_BATCH_SIZE_DEFAULT: 50, // dupe:allow unrelated to the other 50s; this is the only definition of the Ollama batch default
+  // Max earlier group names each later batch is told about (large Brainstorm runs, Custom Shared).
+  AI_OLLAMA_SHARED_NAMES_LIMIT_PREF: "extensions.zen-auto-organize.ollama-shared-names-limit",
+  AI_OLLAMA_SHARED_NAMES_LIMIT_DEFAULT: 60,
   // Each AI engine gets its own one-shot resource-warning-modal acknowledgement.
   OLLAMA_ACKNOWLEDGED_PREF: "extensions.zen-auto-organize.ollama-acknowledged",
   LOCAL_ACKNOWLEDGED_PREF: "extensions.zen-auto-organize.local-acknowledged",
@@ -155,16 +178,44 @@ export const PRESET_COLORS = [
 export const ZEN_COLOR_NAMES = new Set(PRESET_COLORS.map((c) => c.name));
 export const HEX_BY_NAME = new Map(PRESET_COLORS.map((c) => [c.name, c.hex]));
 
+export const FALLBACK_GRADIENT_STYLE = "left-right";
+
 export const GRADIENT_STYLES = {
-  "left-right": (a, b) => `linear-gradient(90deg, ${a}, ${b})`,
-  "right-left": (a, b) => `linear-gradient(270deg, ${a}, ${b})`,
-  "top-bottom": (a, b) => `linear-gradient(180deg, ${a}, ${b})`,
-  "bottom-top": (a, b) => `linear-gradient(0deg, ${a}, ${b})`,
-  "diagonal-down": (a, b) => `linear-gradient(135deg, ${a}, ${b})`,
-  "diagonal-up": (a, b) => `linear-gradient(45deg, ${a}, ${b})`,
-  "radial": (a, b) => `radial-gradient(circle at center, ${a}, ${b})`,
+  "none": null,
+  [FALLBACK_GRADIENT_STYLE]: (a, b, ...rest) => `linear-gradient(90deg, ${[a, b, ...rest].filter(Boolean).join(", ")})`,
+  "right-left": (a, b, ...rest) => `linear-gradient(270deg, ${[a, b, ...rest].filter(Boolean).join(", ")})`,
+  "top-bottom": (a, b, ...rest) => `linear-gradient(180deg, ${[a, b, ...rest].filter(Boolean).join(", ")})`,
+  "bottom-top": (a, b, ...rest) => `linear-gradient(0deg, ${[a, b, ...rest].filter(Boolean).join(", ")})`,
+  "diagonal-down": (a, b, ...rest) => `linear-gradient(135deg, ${[a, b, ...rest].filter(Boolean).join(", ")})`,
+  "diagonal-up": (a, b, ...rest) => `linear-gradient(45deg, ${[a, b, ...rest].filter(Boolean).join(", ")})`,
+  "radial": (a, b, ...rest) => `radial-gradient(circle at center, ${[a, b, ...rest].filter(Boolean).join(", ")})`,
 };
-export const DEFAULT_GRADIENT_STYLE = "left-right";
+export const GRADIENT_STYLE_KEYS = Object.keys(GRADIENT_STYLES);
+export const DEFAULT_GRADIENT_STYLE = "none";
+
+/**
+ * Extract non-empty color stops (`color`, `color2`, `color3`) from a rule in
+ * display order. Non-string or whitespace-only entries are omitted.
+ */
+export const getRuleStops = (rule) =>
+  [rule?.color, rule?.color2, rule?.color3].filter(
+    (v) => typeof v === "string" && v.trim() !== "",
+  );
+
+/**
+ * Build a CSS gradient string from resolved color stops and a gradient style.
+ * Returns "" when `style` is "none" or fewer than two truthy stops remain;
+ * unknown style keys fall back to "left-right".
+ */
+export const buildGradientCss = (stops, style = DEFAULT_GRADIENT_STYLE) => {
+  const clean = (stops || []).filter(Boolean);
+  if (style === "none" || clean.length < 2) return "";
+  const builder =
+    Object.prototype.hasOwnProperty.call(GRADIENT_STYLES, style) && GRADIENT_STYLES[style]
+      ? GRADIENT_STYLES[style]
+      : GRADIENT_STYLES[FALLBACK_GRADIENT_STYLE];
+  return builder(...clean);
+};
 
 export const isValidHex = (s) => typeof s === "string" && /^#[0-9a-fA-F]{3}([0-9a-fA-F]{3})?$/.test(s);
 export const isZenColorName = (s) => typeof s === "string" && ZEN_COLOR_NAMES.has(s);
@@ -172,6 +223,18 @@ export const isZenColorName = (s) => typeof s === "string" && ZEN_COLOR_NAMES.ha
 // Falls back to our hex only when the live Zen CSS var isn't defined (e.g. preferences scope).
 export const bgForName = (name) =>
   `var(--tab-group-color-${name}, ${HEX_BY_NAME.get(name) || "transparent"})`;
+
+/**
+ * Resolve a Zen preset name or hex string to a CSS color value.
+ * Trims surrounding whitespace and returns "" for empty or unrecognized inputs.
+ */
+export const resolveStopColor = (raw) => {
+  if (typeof raw !== "string") return "";
+  const color = raw.trim();
+  if (isZenColorName(color)) return bgForName(color);
+  if (isValidHex(color)) return color;
+  return "";
+};
 
 // about:preferences is a XUL-rooted document; elements need this namespace to avoid inheriting chrome theming.
 export const HTML_NS = "http://www.w3.org/1999/xhtml";

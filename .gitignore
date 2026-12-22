@@ -11,3 +11,4 @@ recovery-rules.json
 # zen-e2e build and recorded artifacts
 tools/zen-e2e/out/
 tools/zen-e2e/zen-e2e
+screenshots/

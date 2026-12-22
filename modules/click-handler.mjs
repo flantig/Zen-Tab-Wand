@@ -4,8 +4,8 @@
 
 import { CONFIG, FOLDER_GROUP_SELECTOR, LOG, BUILD_VERSION, closestFolderGroup } from "./config.mjs";
 // (CONFIG is used inside the click pipeline for thresholds, pref names, and DOM ids.)
-import { loadRules, readRulesPref, readSkipDomainsPref, isMinimalStyle, isStrictRulesEnforced, isRuleOrderSortEnabled, getProgressFillByTabs, getAIEngine, getOllamaHost, getOllamaModel, getAINewGroupBehavior, getAIExistingBehavior, getAITitleLearning } from "./rules.mjs";
-import { getEligibleTabs, isTabStillEligible } from "./tabs.mjs";
+import { loadRules, readRulesPref, readSkipDomainsPref, isMinimalStyle, isStrictRulesEnforced, isBreakUpUnruledEnabled, isKeepCollapsedEnabled, isRuleOrderSortEnabled, getProgressFillByTabs, getAIEngine, getOllamaHost, getOllamaModel, getAINewGroupBehavior, getAIExistingBehavior, getAITitleLearning, getOllamaCustomThinking, isOllamaCustomActive, getOllamaBatchSize } from "./rules.mjs";
+import { getEligibleTabs, isSkippedDomainTab, isTabStillEligible } from "./tabs.mjs";
 import {
   applyRuleOrdering,
   collectLiveWorkspaceGroups,
@@ -22,20 +22,25 @@ import {
 import { captureWorkspaceSnapshot, commitUndoSnapshotIfChanged } from "./undo.mjs";
 
 export { settleTabList };
-import { runPass1, applyPass1, matchesDomain } from "./pass1.mjs";
-import { runPass2, runPass2Fresh, applyPass2 } from "./ai.mjs";
+import { runPass1, applyPass1 } from "./pass1.mjs";
+import { runPass2, runPass2Fresh, applyPass2, emptyPlan } from "./ai.mjs";
 import { createProgressTracker } from "./progress-tracker.mjs";
-import { checkOllamaReady, reportOllamaError, normalizeOllamaHost, runPass2Ollama, runPass2OllamaFresh, classifyExistingGroupsBatch, proposeTitleTermPatches } from "./ollama.mjs";
+import { checkOllamaReady, reportOllamaError, normalizeOllamaHost, runPass2Ollama, runPass2OllamaFresh, runOllamaBrainstorm, classifyExistingGroupsBatch, proposeTitleTermPatches, describeOllamaFailure } from "./ollama.mjs";
 import {
   getWorkspaceWandButton,
   scrollWorkspaceToTop,
   setWandProgressState,
 } from "./browser-ui.mjs";
 import {
+  BRAINSTORM_BEHAVIOR,
+  CUSTOM_THINKING,
   DEFAULT_AI_EXISTING_BEHAVIOR,
   DEFAULT_AI_NEW_GROUP_BEHAVIOR,
+  BRAINSTORM_REVIEW_POLICY,
+  IDENTIFY_ONLY_BEHAVIOR,
 } from "./ai-engine-fields.mjs";
-import { showPreviewModal } from "./preview-modal.mjs";
+import { checkOllamaThinking, describeThinkingRequirement } from "./ollama-transport.mjs";
+import { MERGE_FAILED_NOTE, showPreviewModal } from "./preview-modal.mjs";
 import { showToast } from "./ui-toast.mjs";
 
 const DOUBLE_CLICK_GRACE_MS = 400;
@@ -137,14 +142,22 @@ const willRunUsePreviewModal = ({
 };
 
 // Map pending tabs into target rule buckets using Ollama batch classification.
+// Batches run sequentially inside classifyExistingGroupsBatch; a failed batch
+// toasts and rethrows so the preview modal keeps its plan and pending tabs.
 const classifyIntoRuleBuckets = async (pendingTabs, targetRules, runContext) => {
-  const assignmentMap = await classifyExistingGroupsBatch(
-    pendingTabs,
-    targetRules,
-    getOllamaHost(),
-    getOllamaModel(),
-    runContext,
-  );
+  let assignmentMap;
+  try {
+    assignmentMap = await classifyExistingGroupsBatch(
+      pendingTabs,
+      targetRules,
+      runContext.thinking?.host ?? getOllamaHost(),
+      runContext.thinking?.model ?? getOllamaModel(),
+      runContext,
+    );
+  } catch (e) {
+    if (!runContext?.signal?.aborted) showToast(describeOllamaFailure(e));
+    throw e;
+  }
   const assignments = [];
   const skipped = [];
   for (let i = 0; i < pendingTabs.length; i++) {
@@ -192,6 +205,30 @@ const applyStickiness = (pass2) => {
     );
     pass2.skipped = [...(pass2.skipped || []), ...displaced];
   }
+};
+
+/**
+ * Resolve Ollama Custom's Thinking setting for an AI step over `inputCount` tabs.
+ * `blocker` is the toast text when the model cannot be confirmed. Final pass
+ * needs no check for a single batch, since no final pass happens then.
+ */
+const resolveCustomThinking = async (inputCount, signal) => {
+  const mode = isOllamaCustomActive() ? getOllamaCustomThinking() : CUSTOM_THINKING.OFF;
+  if (mode === CUSTOM_THINKING.OFF) return {};
+  if (mode === CUSTOM_THINKING.FINAL_PASS && inputCount <= getOllamaBatchSize()) return {};
+  const host = getOllamaHost();
+  const model = getOllamaModel();
+  const status = await checkOllamaThinking(host, model, signal);
+  if (signal.aborted) return {};
+  if (!status.think) return { blocker: describeThinkingRequirement(status) };
+  return {
+    thinking: {
+      host,
+      model,
+      think: mode !== CUSTOM_THINKING.FINAL_PASS && status.think,
+      finalThink: mode !== CUSTOM_THINKING.ENABLED && status.think,
+    },
+  };
 };
 
 const defaultNow = () => globalThis.performance?.now?.() ?? Date.now();
@@ -273,7 +310,7 @@ export const handleOrganizeClick = async (options = {}) => {
     toCancel.controller.abort();
     setWandProgressState(getWorkspaceElement(toCancel.workspaceId), null);
     if (workspaceId && toCancel.workspaceId && toCancel.workspaceId !== workspaceId) {
-      showToast("Cancelled organize in another workspace");
+      showToast("Stopped sorting in another workspace");
     }
     return;
   }
@@ -305,7 +342,10 @@ export const handleOrganizeClick = async (options = {}) => {
   let settled = false;
   let undoCommitted = false;
   const fillByTabs = getProgressFillByTabs();
-  const preSnapshot = captureWorkspaceSnapshot(workspaceId);
+  const isBrainstorm = getAIEngine() === "ollama" && getAINewGroupBehavior() === BRAINSTORM_BEHAVIOR;
+  let brainstormRulesObserver;
+  let thinking;
+  let preSnapshot = isBrainstorm ? null : captureWorkspaceSnapshot(workspaceId);
 
   const emitWandProgress = (state) => {
     if (signal.aborted || activeRun !== currentRun) return;
@@ -325,6 +365,7 @@ export const handleOrganizeClick = async (options = {}) => {
     });
     reassignTracker.start();
     const reassignContext = {
+      thinking,
       workspaceId,
       signal,
       onProgress: (event) => {
@@ -344,35 +385,84 @@ export const handleOrganizeClick = async (options = {}) => {
   try {
     console.log(`${LOG} click START - v${BUILD_VERSION}`);
 
-    // 1. Merge any duplicate-name groups before lookups assume uniqueness.
-    const consolidation = consolidateDuplicateGroups(workspaceId);
-    if (consolidation.mergedLabels > 0 || consolidation.tabsMoved > 0) {
-      didMutateDom = true;
-    }
-    if (consolidation.mergedLabels > 0) {
-      console.log(`${LOG} pre-pass consolidation: merged ${consolidation.mergedLabels} duplicate label(s), moved ${consolidation.tabsMoved} tab(s)`);
+    if (isBrainstorm) {
+      const patterns = readSkipDomainsPref();
+      const tabs = getEligibleTabs(workspaceId).tabs.filter((tab) => !isSkippedDomainTab(tab, patterns));
+      if (tabs.length === 0) return;
+      let rulesChanged = false;
+      brainstormRulesObserver = { observe() { rulesChanged = true; } };
+      Services.prefs.addObserver(CONFIG.RULES_PREF, brainstormRulesObserver);
+      const rulesSnapshot = Services.prefs.getStringPref(CONFIG.RULES_PREF, "");
+      const rules = await loadRules();
+      if (signal.aborted) return;
+
+      const tracker = createProgressTracker({
+        totalTabs: tabs.length, pass1Sorted: 0, isPreview: true, determinate: fillByTabs, emit: emitWandProgress,
+      });
+      tracker.start();
+      const plan = await runOllamaBrainstorm(tabs, rules, {
+        signal, onProgress: (event) => tracker.update(event),
+      });
+      if (signal.aborted || plan.aborted || plan.failed) return;
+      setWandProgressState(getWorkspaceElement(workspaceId), null);
+
+      const approved = await showPreviewModal({
+        liveGroupNames: collectLiveWorkspaceGroups(workspaceId).map((g) => g.name),
+        plan, rules, rulesSnapshot, rulesChangedWhilePlanning: rulesChanged, policy: BRAINSTORM_REVIEW_POLICY, signal,
+      });
+      if (!approved || signal.aborted) return;
+      const livePlan = filterPlanForLiveTabs(approved, workspaceId);
+      preSnapshot = captureWorkspaceSnapshot(workspaceId);
+      const result = applyPass2(livePlan, workspaceId, rules, {
+        policy: BRAINSTORM_REVIEW_POLICY, canSaveApprovedRules: () => !rulesChanged,
+      });
+      didMutateDom = result.movedToExisting > 0 || result.newGroupsCreated > 0;
+      if (didMutateDom) {
+        dissolveEmptyGroups(workspaceId);
+        settleTabList();
+        settled = true;
+        scrollWorkspaceToTop(workspaceId);
+      }
+      if (fillByTabs && !signal.aborted) {
+        currentRun.completing = true;
+        tracker.complete({ applied: true });
+        await tracker.dwellCompletion(signal);
+      }
+      return;
     }
 
     // 2. Load rules BEFORE the stale-group sweep so we know which group names are valid.
     let rules = await loadRules();
     if (signal.aborted) return;
 
-    // Read AI engine + new-group behavior up front so Step 3 knows whether
-    // non-rule workspace groups should be preserved for AI routing or rollback.
+    // Read AI engine + new-group behavior up front so Step 3 knows which
+    // break-up setting applies.
     const aiEngine = getAIEngine();
     const newGroupBehavior = aiEngine !== "off" ? getAINewGroupBehavior() : "";
     const isFreshMode = newGroupBehavior === "fresh-categories";
-    const isIdentifyOnly = newGroupBehavior === "identify-only";
+    const isIdentifyOnly = newGroupBehavior === IDENTIFY_ONLY_BEHAVIOR;
     // Both fresh and identify-only reclassify ALL tabs and bypass Pass 1's apply.
     // Identify-only also gates the apply step on user confirmation via modal.
     const isFreshLike = isFreshMode || isIdentifyOnly;
 
-    // 3. Dissolve groups whose names don't match any current rule, only when AI
-    // is off or strict rules are enabled in a non-fresh mode. In non-strict AI
-    // modes and fresh/preview modes, keep live groups intact for AI routing and
-    // safe cancellation or failure rollback.
-    if (aiEngine === "off" || (!isFreshLike && isStrictRulesEnforced())) {
-      const dissolution = dissolveStaleGroups(workspaceId, rules);
+    // Fresh-like modes merge duplicate groups only when they apply, so a
+    // cancelled preview or failed run leaves the workspace untouched.
+    const mergeDuplicateGroups = () => {
+      const consolidation = consolidateDuplicateGroups(workspaceId, {
+        keepCollapsed: isKeepCollapsedEnabled() && isBreakUpUnruledEnabled(aiEngine !== "off"),
+      });
+      if (consolidation.mergedLabels > 0 || consolidation.tabsMoved > 0) didMutateDom = true;
+      if (consolidation.mergedLabels > 0) {
+        console.log(`${LOG} consolidation: merged ${consolidation.mergedLabels} duplicate label(s), moved ${consolidation.tabsMoved} tab(s)`);
+      }
+    };
+    if (!isFreshLike) mergeDuplicateGroups();
+
+    // 3. Break up groups with no saved rule, only when the user turned it on for
+    // this kind of sort. Fresh/preview modes keep live groups intact for safe
+    // cancellation or failure rollback.
+    if (!isFreshLike && isBreakUpUnruledEnabled(aiEngine !== "off")) {
+      const dissolution = dissolveStaleGroups(workspaceId, rules, { keepCollapsed: isKeepCollapsedEnabled() });
       if (dissolution.dissolved > 0 || dissolution.ungrouped > 0) {
         didMutateDom = true;
       }
@@ -389,26 +479,32 @@ export const handleOrganizeClick = async (options = {}) => {
       return;
     }
 
-    // 4b. Handle skip-domains. Tabs whose hostname matches any skip pattern get
-    // ejected from any current group and parked at the top of the workspace,
-    // then excluded from the rest of the pipeline (Pass 1 + Pass 2). The skip
-    // list is authoritative — re-applied on every click, so manually moving a
-    // skipped tab into a group is reverted on the next tidy.
+    // 4b. Skip-domains tabs are excluded from Pass 1 and Pass 2 and parked at
+    // the top of the workspace (fresh-like modes: only when they apply). The skip
+    // list is authoritative, so manually grouping one is reverted on the next tidy.
     const skipPatterns = readSkipDomainsPref();
-    let tabs = allTabs;
-    if (skipPatterns.length > 0) {
-      const skipped = allTabs.filter((t) =>
-        skipPatterns.some((p) => matchesDomain(t.hostname, p))
-      );
-      if (skipped.length > 0) {
-        const moved = moveTabsToTop(skipped.map((s) => s._tab), workspaceId);
-        if (moved > 0) didMutateDom = true;
-        console.log(`${LOG} skip-domains: parked ${moved} tab(s) at the top of the workspace`);
-        const skippedSet = new Set(skipped);
-        tabs = allTabs.filter((t) => !skippedSet.has(t));
-      }
-    }
+    const parked = allTabs.filter((t) => isSkippedDomainTab(t, skipPatterns));
+    const parkedSet = new Set(parked);
+    const tabs = allTabs.filter((t) => !parkedSet.has(t));
+
+    const parkSkippedTabs = () => {
+      const live = parked.filter((t) => isTabStillEligible(t._tab, workspaceId, t.url));
+      if (live.length === 0) return;
+      const moved = moveTabsToTop(live.map((t) => t._tab), workspaceId);
+      if (moved > 0) didMutateDom = true;
+      console.log(`${LOG} skip-domains: parked ${moved} tab(s) at the top of the workspace`);
+    };
+    if (!isFreshLike) parkSkippedTabs();
+    let freshApplied = false;
+    const applyDeferredTidy = () => {
+      freshApplied = true;
+      mergeDuplicateGroups();
+      parkSkippedTabs();
+    };
+
     if (tabs.length === 0) {
+      // Auto-Tidy without a preview has nothing to wait for.
+      if (isFreshMode) applyDeferredTidy();
       console.log(`${LOG} no non-skipped eligible tabs in workspace ${workspaceId}`);
       return;
     }
@@ -478,8 +574,9 @@ export const handleOrganizeClick = async (options = {}) => {
         // them. Strict mode never fires in fresh/identify-only modes — those
         // bypass Pass 1 entirely.
         if (isStrictRulesEnforced()) {
+          const ruled = new Set(rules.map((r) => r.name));
           const candidates = unmatched.filter(
-            (t) => t.currentGroup && isTabStillEligible(t._tab, workspaceId, t.url),
+            (t) => ruled.has(t.currentGroup) && isTabStillEligible(t._tab, workspaceId, t.url),
           );
           if (candidates.length > 0) {
             const ejected = moveTabsToTop(candidates.map((t) => t._tab), workspaceId);
@@ -576,7 +673,13 @@ export const handleOrganizeClick = async (options = {}) => {
           if (signal.aborted || activeRun !== currentRun) return;
           activeTracker.update(event);
         };
-        const runContext = { workspaceId, signal, onProgress };
+        // Checked only now, so a failed check skips the AI step alone.
+        let thinkingBlocker;
+        if (aiEngine === "ollama") {
+          ({ thinking, blocker: thinkingBlocker } = await resolveCustomThinking(inputCount, signal));
+          if (signal.aborted) return;
+        }
+        const runContext = { workspaceId, signal, onProgress, thinking };
         const ruleNameSet = new Set(rules.map((r) => r.name));
         const liveGroups = collectLiveWorkspaceGroups(workspaceId, ruleNameSet);
         const existingTargets = [...rules, ...liveGroups];
@@ -586,29 +689,25 @@ export const handleOrganizeClick = async (options = {}) => {
           let pass2Failed = false;
           let pass2Declined = false;
           if (aiEngine === "ollama") {
-            const host = getOllamaHost();
-            const model = getOllamaModel();
-            const status = await checkOllamaReady(host, model, signal);
+            const host = thinking?.host ?? getOllamaHost();
+            const model = thinking?.model ?? getOllamaModel();
+            const status = thinkingBlocker ? null : await checkOllamaReady(host, model, signal);
             if (signal.aborted || status?.aborted) {
               console.log(`${LOG} Pass 2 cancelled during Ollama readiness check`);
               return;
             }
-            if (!status.reachable || !status.modelAvailable) {
-              reportOllamaError(host, model, status);
+            if (!status?.reachable || !status.modelAvailable) {
+              if (thinkingBlocker) showToast(thinkingBlocker);
+              else reportOllamaError(host, model, status);
               pass2Failed = true;
-              pass2 = {
-                assignedToExisting: [],
-                newGroups: [],
-                skipped: isFreshMode ? tabs : unmatched,
-                failed: true,
-              };
+              pass2 = emptyPlan({ skipped: isFreshMode ? tabs : unmatched, failed: true });
             } else {
               console.debug(`${LOG} Ollama ready at ${normalizeOllamaHost(host)} (model: ${model})`);
               const t0 = performance.now();
               if (isFreshLike) {
                 pass2 = await runPass2OllamaFresh(tabs, runContext);
               } else if (unmatched.length === 0) {
-                pass2 = { assignedToExisting: [], newGroups: [], skipped: [] };
+                pass2 = emptyPlan();
               } else {
                 pass2 = await runPass2Ollama(unmatched, existingTargets, runContext);
                 if (!signal.aborted && !pass2?.aborted) applyStickiness(pass2);
@@ -641,12 +740,12 @@ export const handleOrganizeClick = async (options = {}) => {
             if (localInput.length > CONFIG.AI_LOCAL_CONFIRM_THRESHOLD) {
               const proceed = window.confirm(
                 `You have ${localInput.length} ${isFreshLike ? "" : "unmatched "}tabs.\n\n` +
-                `Running the Local AI on this many can take minutes and briefly lag the browser.\n\n` +
+                `Running Built-in AI on this many can take minutes and briefly lag the browser.\n\n` +
                 `Continue?`
               );
               if (!proceed) {
                 console.log(`${LOG} Pass 2 cancelled by user (soft cap at ${CONFIG.AI_LOCAL_CONFIRM_THRESHOLD})`);
-                pass2 = { assignedToExisting: [], newGroups: [], skipped: localInput };
+                pass2 = emptyPlan({ skipped: localInput });
                 pass2Declined = true;
               }
             }
@@ -747,8 +846,8 @@ export const handleOrganizeClick = async (options = {}) => {
                 pass2.rulePatches = await proposeTitleTermPatches(
                   ruleOnlyPlan,
                   rules,
-                  getOllamaHost(),
-                  getOllamaModel(),
+                  thinking?.host ?? getOllamaHost(),
+                  thinking?.model ?? getOllamaModel(),
                   titleLearningMode,
                   runContext,
                 );
@@ -769,6 +868,10 @@ export const handleOrganizeClick = async (options = {}) => {
               setWandProgressState(getWorkspaceElement(workspaceId), null);
               planToApply = await showPreviewModal({
                 plan: pass2,
+                rules,
+                liveGroupNames: liveGroups.map((g) => g.name),
+                existingBehavior: getAIExistingBehavior(),
+                newGroupBehavior,
                 signal,
                 // "Re-assign to new" - open-ended clustering for pending tabs.
                 // Always uses a fresh classifier so the model isn't biased by
@@ -778,7 +881,10 @@ export const handleOrganizeClick = async (options = {}) => {
                   const r = aiEngine === "local"
                     ? await runPass2Fresh(pendingTabs, reassignContext)
                     : await runPass2OllamaFresh(pendingTabs, reassignContext);
-                  return { newGroups: r.newGroups, skipped: r.skipped };
+                  // A failed or cancelled Ollama run already toasted (or was cancelled):
+                  // null keeps the preview and the pending selection for a retry.
+                  if (aiEngine !== "local" && (r.failed || r.aborted)) return null;
+                  return { newGroups: r.newGroups, skipped: r.skipped, mergeFailed: r.mergeFailed };
                 }),
                 // "Re-assign to planned" - constrained-vocabulary classification.
                 // Treats each kept bucket (new group or existing-target) as a
@@ -819,7 +925,10 @@ export const handleOrganizeClick = async (options = {}) => {
             if (planToApply) {
               if (showModal) {
                 planToApply = filterPlanForLiveTabs(planToApply, workspaceId);
+              } else if (planToApply.mergeFailed) {
+                showToast(MERGE_FAILED_NOTE);
               }
+              if (isFreshLike) applyDeferredTidy();
               const ai = applyPass2(planToApply, workspaceId, rules);
               if (showModal) {
                 appliedViaModal = true;
@@ -831,22 +940,23 @@ export const handleOrganizeClick = async (options = {}) => {
                 rules = readRulesPref() || rules;
               }
               console.log(`${LOG} Pass 2 applied: ${ai.movedToExisting} tab(s) -> existing groups, ${ai.newGroupsCreated} new group(s), ${ai.rulesGrown} domain rule add(s), ${ai.titleTermsGrown || 0} title term add(s), ${ai.newRulesCreated} new rule(s)`);
+              // Tabs the model never answered for stay where they are.
+              const unanswered = new Set(pass2.unsorted);
               // Use the filtered plan's skipped list for the post-apply cleanup
               // (in Preview Only, this includes tabs from un-kept groups, which
               // should also get ungrouped from their pre-tidy containers).
               pass2 = planToApply;
 
-              // Fresh-like cleanup: AI's contract is "re-org everything", but
-              // applyPass2 only moves tabs AI explicitly placed. Skipped tabs
-              // (singletons dropped, "skipped" picks) would stay in their pre-tidy
-              // groups, leaving e.g. Google Utils alive just to hold one orphan.
-              // Yank them out to workspace top, then dissolveEmptyGroups can
-              // remove the newly-emptied containers.
-              if (isFreshLike) {
+              // Fresh Rebuild's contract is "re-org everything", but applyPass2
+              // only moves tabs the AI placed, so yank its skipped tabs out to
+              // the top or their old groups survive just to hold an orphan.
+              // Preview Only is excluded: skipped or excluded tabs stay put.
+              if (isFreshMode) {
                 const tabsContainer = getWorkspaceTabsContainer(workspaceId);
                 if (tabsContainer) {
                   const groupedSkipped = (pass2.skipped || [])
-                    .filter((tabInfo) => isTabStillEligible(tabInfo?._tab, workspaceId, tabInfo?.url))
+                    .filter((tabInfo) => !unanswered.has(tabInfo) &&
+                      isTabStillEligible(tabInfo?._tab, workspaceId, tabInfo?.url))
                     .map((tabInfo) => tabInfo._tab)
                     .filter((tab) => closestFolderGroup(tab));
                   const movedSkipped = moveTabsToTop(groupedSkipped, workspaceId);
@@ -855,6 +965,9 @@ export const handleOrganizeClick = async (options = {}) => {
                     console.log(`${LOG} ${newGroupBehavior} mode: ungrouped ${movedSkipped} AI-skipped tab(s) from their previous groups`);
                   }
                 }
+              }
+              // Both fresh-like modes can empty a group by moving its tabs.
+              if (isFreshLike) {
                 const dropped = dissolveEmptyGroups(workspaceId);
                 if (dropped > 0) {
                   didMutateDom = true;
@@ -868,6 +981,8 @@ export const handleOrganizeClick = async (options = {}) => {
 
           if (pass2Ok && !modalCancelled && !signal.aborted) {
             pass2Succeeded = true;
+            // A successful Auto-Tidy that proposed no groups still applies.
+            if (isFreshMode && !freshApplied) applyDeferredTidy();
           }
         } catch (e) {
           if (signal.aborted) return;
@@ -878,9 +993,9 @@ export const handleOrganizeClick = async (options = {}) => {
       if (signal.aborted) return;
 
       // 8, 8b, 9. Final ungrouped-to-top, rule-order sort, and styling sync
-      // when Pass 2 ran or in fresh-like modes (non-fresh Pass-1-only runs
+      // when Pass 2 ran or a fresh-like run applied (non-fresh Pass-1-only runs
       // already finished orderAndSyncWorkspace in step 6c above).
-      if (isFreshLike || shouldRunPass2) {
+      if (isFreshLike ? freshApplied : shouldRunPass2) {
         didMutateDom = orderAndSyncWorkspace(workspaceId, rules, {
           isFreshLike,
           didMutateDom,
@@ -934,6 +1049,7 @@ export const handleOrganizeClick = async (options = {}) => {
     console.log(`${LOG} click END`);
   } finally {
     try {
+      if (brainstormRulesObserver) Services.prefs.removeObserver(CONFIG.RULES_PREF, brainstormRulesObserver);
       if (didMutateDom && !settled) {
         settleTabList(signal.aborted ? "abort tab-list settle" : "early-return tab-list settle");
         settled = true;

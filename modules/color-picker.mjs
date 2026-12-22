@@ -5,21 +5,31 @@
 import {
   ARIA_INVALID_ATTR,
   ARIA_LABEL_ATTR,
+  ARIA_PRESSED_ATTR,
   CONFIG,
   DEFAULT_PROGRESS_COLOR,
   DIALOG_SELECTOR,
+  FALLBACK_GRADIENT_STYLE,
   LOG,
   PRESET_COLORS,
   HEX_BY_NAME,
   h,
-  bgForName,
-  isZenColorName,
+  buildGradientCss,
+  getRuleStops,
   isValidHex,
+  resolveStopColor,
 } from "./config.mjs";
 
 const MOUSEDOWN_EVENT = "mousedown";
 const activePopoverCleanups = new Map();
 let hexHintSeq = 0;
+
+/** Close the popovers owned by a settings dialog, including deferred listeners. */
+export const closeDialogPopovers = (dialog) => {
+  for (const popover of activePopoverCleanups.values()) {
+    if (popover.dialog === dialog) popover.cleanup();
+  }
+};
 
 // Zen's --tab-group-color-* CSS vars are defined in tabs.css which only loads in
 // browser.xhtml, not in about:preferences. Reach into the main browser window and
@@ -50,26 +60,60 @@ export const fetchZenColorsFromBrowser = () => {
   }
 };
 
-const swatchBackground = (color) => {
-  if (color && isZenColorName(color)) {
-    return bgForName(color);
-  }
-  if (color && isValidHex(color)) return color;
-  return "";
-};
+/**
+ * Resolve a Zen preset name or hex string to a CSS background value.
+ * Returns "" for empty or unrecognized inputs.
+ */
+export const swatchBackground = (color) => resolveStopColor(color);
 
-export const updateSwatchAppearance = (swatch, color, color2) => {
-  const bg1 = swatchBackground(color);
-  const bg2 = swatchBackground(color2);
-  if (!bg1 && !bg2) {
+/**
+ * Paint a swatch element from either a rule object/stop array and gradient style
+ * or legacy `(color, color2, style)` string arguments. Falls back to solid fill
+ * when `gradientStyle` is "none" or fewer than two resolved stops exist.
+ */
+export const updateSwatchAppearance = (
+  swatch,
+  ruleOrColor,
+  color2OrStyle = "",
+  maybeStyle = undefined,
+) => {
+  let rawStops;
+  let gradientStyle;
+  if (ruleOrColor && typeof ruleOrColor === "object") {
+    rawStops = Array.isArray(ruleOrColor)
+      ? ruleOrColor.filter((v) => typeof v === "string" && v.trim() !== "")
+      : getRuleStops(ruleOrColor);
+    gradientStyle = color2OrStyle || "none";
+  } else {
+    rawStops = [ruleOrColor, color2OrStyle].filter(
+      (v) => typeof v === "string" && v.trim() !== "",
+    );
+    gradientStyle = maybeStyle ?? FALLBACK_GRADIENT_STYLE;
+  }
+
+  const resolved = rawStops
+    .map((raw) => ({ raw, bg: swatchBackground(raw) }))
+    .filter((stop) => stop.bg);
+  if (resolved.length === 0) {
     swatch.style.background = "";
     swatch.classList.add("zao-swatch-empty");
     swatch.title = "Click to pick a color";
     return;
   }
+
   swatch.classList.remove("zao-swatch-empty");
-  swatch.style.background = bg1 && bg2 ? `linear-gradient(90deg, ${bg1}, ${bg2})` : (bg1 || bg2);
-  swatch.title = bg1 && bg2 ? `Gradient: ${color} to ${color2}` : `Color: ${color || color2}`;
+  const gradientCss = buildGradientCss(
+    resolved.map((stop) => stop.bg),
+    gradientStyle,
+  );
+  if (gradientCss) {
+    swatch.style.background = gradientCss;
+    swatch.title = `Gradient: ${resolved.map((stop) => stop.raw).join(" to ")}`;
+    return;
+  }
+
+  swatch.style.background = resolved[0].bg;
+  swatch.title = `Color: ${resolved[0].raw}`;
 };
 
 /**
@@ -85,7 +129,9 @@ export const mountAnchoredPopover = (
   { onDismiss, focusEl, selectFocus = false, focusAsync = false, replaceSelector } = {},
 ) => {
   if (replaceSelector) {
-    activePopoverCleanups.get(replaceSelector)?.();
+    for (const popover of activePopoverCleanups.values()) {
+      if (popover.replaceSelector === replaceSelector) popover.cleanup();
+    }
     document.querySelectorAll(replaceSelector).forEach((p) => p.remove());
   }
 
@@ -106,9 +152,7 @@ export const mountAnchoredPopover = (
     pop.remove();
     document.removeEventListener(MOUSEDOWN_EVENT, closeIfOutside, true);
     document.removeEventListener("keydown", onKey, true);
-    if (replaceSelector && activePopoverCleanups.get(replaceSelector) === cleanup) {
-      activePopoverCleanups.delete(replaceSelector);
-    }
+    activePopoverCleanups.delete(pop);
     onDismiss?.();
   };
   const close = ({ restoreFocus = false } = {}) => {
@@ -116,26 +160,28 @@ export const mountAnchoredPopover = (
     cleanup();
     if (restoreFocus) anchor?.focus?.();
   };
-  if (replaceSelector) {
-    activePopoverCleanups.set(replaceSelector, cleanup);
-  }
-
-  // Append INSIDE the dialog (not document.body) so the popover shares the
-  // top-layer that .showModal() creates. Anything outside the dialog gets hidden
-  // by the modal backdrop.
-  const dialog = anchor.closest?.(DIALOG_SELECTOR) || document.body;
+  // Append INSIDE the nearest <dialog> or Sine preference dialog (not document.body)
+  // so the popover shares the top-layer that .showModal() creates. Anything outside
+  // the dialog gets hidden by the modal backdrop.
+  const dialog =
+    anchor.closest?.(`dialog, ${DIALOG_SELECTOR}`) ||
+    anchor.closest?.(DIALOG_SELECTOR) ||
+    document.body;
+  activePopoverCleanups.set(pop, { dialog, replaceSelector, cleanup });
   dialog.appendChild(pop);
 
-  // Position above the anchor (fixed coords, relative to viewport), clamped so
-  // the popover never clips off the right or bottom edge on narrow viewports.
+  // Position below the anchor (matches the prototype), flipping above only when
+  // it would clip off the bottom. Fixed coords are clamped to the viewport.
   const r = anchor.getBoundingClientRect();
   const popRect = pop.getBoundingClientRect();
   const gap = CONFIG.POPOVER_GAP_PX;
   const viewW = document.documentElement?.clientWidth || window.innerWidth || 0;
   const maxLeft = viewW > 0 ? Math.max(gap, viewW - popRect.width - gap) : r.left;
   pop.style.left = `${Math.min(Math.max(gap, r.left), maxLeft)}px`;
-  const aboveTop = r.top - popRect.height - gap;
-  pop.style.top = `${aboveTop >= gap ? aboveTop : r.bottom + gap}px`;
+  const viewH = document.documentElement?.clientHeight || window.innerHeight || 0;
+  const belowTop = r.bottom + gap;
+  const fitsBelow = viewH === 0 || belowTop + popRect.height + gap <= viewH;
+  pop.style.top = `${fitsBelow ? belowTop : Math.max(gap, r.top - popRect.height - gap)}px`;
 
   const applyFocus = () => {
     focusEl?.focus?.({ preventScroll: true });
@@ -155,26 +201,47 @@ export const mountAnchoredPopover = (
 
 /**
  * Open a shared color popover shell anchored to `swatch`.
- * Builds keyboard-accessible preset dots from `PRESET_COLORS` and mounts the
- * popover via `mountAnchoredPopover`.
+ * Mounts an optional `.zao-pop-top` region above keyboard-accessible preset dots
+ * and supports either a plain DOM node or `{ el, onRefresh }` from `buildFields`
+ * so multi-stop callers can refresh hex inputs and action labels in place.
  */
-const openPopoverShell = (swatch, { getPresetValue, getPresetBackground, isPresetActive, onSelectPreset, buildFields }) => {
+export const openPopoverShell = (
+  swatch,
+  {
+    className = "",
+    getPresetValue,
+    getPresetBackground,
+    isPresetActive,
+    onSelectPreset,
+    buildTop,
+    buildFields,
+  },
+) => {
   const pop = h("div");
-  pop.className = "zao-color-popover";
+  pop.className = className ? `zao-color-popover ${className}` : "zao-color-popover";
 
   const presets = h("div");
   presets.className = "zao-presets";
 
   let closePopover = () => {};
+  let refreshFieldsFn = null;
   const close = (opts) => closePopover(opts);
+  const refreshFields = () => refreshFieldsFn?.();
 
   const syncActiveDots = (selectedValue) => {
     presets.querySelectorAll(".zao-preset").forEach((p) => {
       const active = isPresetActive(p.dataset.zaoColor, selectedValue);
       p.classList.toggle("zao-preset-active", active);
-      p.setAttribute("aria-pressed", active ? "true" : "false");
+      p.setAttribute(ARIA_PRESSED_ATTR, active ? "true" : "false");
     });
   };
+
+  if (buildTop) {
+    const top = h("div");
+    top.className = "zao-pop-top";
+    pop.appendChild(top);
+    buildTop({ container: top, close, syncActiveDots, refreshFields });
+  }
 
   for (const preset of PRESET_COLORS) {
     const value = getPresetValue(preset);
@@ -186,7 +253,7 @@ const openPopoverShell = (swatch, { getPresetValue, getPresetBackground, isPrese
     dot.dataset.zaoColor = value;
     dot.style.background = getPresetBackground(preset);
     const active = isPresetActive(value);
-    dot.setAttribute("aria-pressed", active ? "true" : "false");
+    dot.setAttribute(ARIA_PRESSED_ATTR, active ? "true" : "false");
     if (active) dot.classList.add("zao-preset-active");
     dot.title = preset.name;
 
@@ -204,8 +271,15 @@ const openPopoverShell = (swatch, { getPresetValue, getPresetBackground, isPrese
   }
   pop.appendChild(presets);
 
-  const fields = buildFields({ close, syncActiveDots });
-  if (fields) pop.appendChild(fields);
+  const fieldsResult = buildFields({ close, syncActiveDots });
+  if (fieldsResult) {
+    const isDescriptor = typeof fieldsResult === "object" && "el" in fieldsResult;
+    const fieldsEl = isDescriptor ? fieldsResult.el : fieldsResult;
+    if (fieldsEl) pop.appendChild(fieldsEl);
+    if (isDescriptor && fieldsResult.onRefresh) {
+      refreshFieldsFn = fieldsResult.onRefresh;
+    }
+  }
 
   const focusTarget =
     pop.querySelector?.("input") ||
@@ -216,61 +290,7 @@ const openPopoverShell = (swatch, { getPresetValue, getPresetBackground, isPrese
     focusEl: focusTarget,
   }));
 
-  return { pop, presets, close, syncActiveDots };
-};
-
-// Open the color popover anchored above the given swatch element.
-// `onChange` is called whenever the rule's color is mutated (so the caller can persist).
-export const openColorPopover = (rule, swatch, onChange) => {
-  let hexInput; // declared up here so preset clicks can mirror the primary color
-
-  openPopoverShell(swatch, {
-    getPresetValue: (preset) => preset.name,
-    getPresetBackground: (preset) => bgForName(preset.name),
-    isPresetActive: (dotValue, selected = rule.color) => dotValue === selected,
-    onSelectPreset: (_preset, name) => {
-      rule.color = name;
-      onChange();
-      updateSwatchAppearance(swatch, name, rule.color2);
-      if (hexInput) hexInput.value = name;
-    },
-    buildFields: ({ close }) => {
-      const fields = h("div", { class: "zao-color-fields" });
-      const makeHexInput = (key, placeholder) => {
-        const input = h("input");
-        input.type = "text";
-        input.className = "zao-color-hex";
-        input.placeholder = placeholder;
-        input.value = rule[key] || "";
-        input.spellcheck = false;
-        input.addEventListener("input", () => {
-          const v = input.value.trim();
-          if (v === "") {
-            delete rule[key];
-            onChange();
-            updateSwatchAppearance(swatch, rule.color, rule.color2);
-          } else if (isValidHex(v) || isZenColorName(v)) {
-            rule[key] = v;
-            onChange();
-            updateSwatchAppearance(swatch, rule.color, rule.color2);
-          }
-        });
-        input.addEventListener("keydown", (e) => {
-          if (e.key === "Enter" || e.key === "Escape") {
-            e.preventDefault();
-            e.stopPropagation();
-            close({ restoreFocus: true });
-          }
-        });
-        input.addEventListener("click", (e) => e.stopPropagation());
-        return input;
-      };
-      hexInput = makeHexInput("color", "#start or name");
-      fields.appendChild(hexInput);
-      fields.appendChild(makeHexInput("color2", "#end or name"));
-      return fields;
-    },
-  });
+  return { pop, presets, close, syncActiveDots, refreshFields };
 };
 
 /**

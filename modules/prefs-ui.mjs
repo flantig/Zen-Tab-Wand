@@ -7,10 +7,13 @@ import {
   ARIA_LABEL_ATTR,
   CONFIG,
   LOG,
+  MATCH_MODE,
   DEFAULT_RULES,
+  DEFAULT_GRADIENT_STYLE,
   DEFAULT_PROGRESS_COLOR,
   DEFAULT_PROGRESS_STYLE,
   DIALOG_SELECTOR,
+  PREF_HIDDEN_CLASS,
   PROGRESS_STYLES,
   BUILD_VERSION,
   h,
@@ -23,6 +26,7 @@ import {
   getProgressColor,
   getProgressStyle,
   isProgressColorVisible,
+  migrateGradientStylePref,
 } from "./rules.mjs";
 import {
   applyAIEngineFieldVisibility,
@@ -40,17 +44,48 @@ import {
   teardownSkipPrefObserver,
 } from "./widget.mjs";
 import {
+  closeDialogPopovers,
   fetchZenColorsFromBrowser,
   openSingleColorPopover,
   updateSwatchAppearance,
 } from "./color-picker.mjs";
+import {
+  alignSettingRows,
+  installTactileSwitches,
+  syncTactileSwitches,
+  teardownTactileSwitches,
+} from "./prefs-switches.mjs";
+import {
+  SECTION_LABELS,
+  SEPARATOR_LABEL_SELECTOR,
+  tagSeparatorContainers,
+  findSeparatorContainer,
+  insertAfter,
+  injectSupportButton,
+  installSettingsTabs,
+  DIALOG_BOTTOM_PAD,
+  DIALOG_TOP_CLEARANCE,
+  nextFrame,
+  scrollRangeNow,
+} from "./prefs-tabs.mjs";
+import {
+  buildAIPanel,
+  maybeShowEngineWarning,
+  teardownAIPanelObserver,
+} from "./prefs-ai-panel.mjs";
 
-console.log(`[ZenTabWand] prefs-ui.mjs loaded — v${BUILD_VERSION}`);
+console.log(`[ZenTabWand] prefs-ui.mjs loaded - v${BUILD_VERSION}`);
 
-const PREF_HIDDEN_CLASS = "zao-pref-hidden";
+const RULES_EDITOR_SELECTOR = ".zao-rules-editor";
+const BACKUP_SECTION_SELECTOR = ".zao-backup-section";
+const SKIP_EDITOR_SELECTOR = ".zao-skip-editor";
+const AI_PANEL_SELECTOR = ".zao-ai-panel";
+const LIVE_PANEL_SELECTORS = [RULES_EDITOR_SELECTOR, SKIP_EDITOR_SELECTOR, AI_PANEL_SELECTOR];
 const PREF_CHANGED_TOPIC = "nsPref:changed";
 
 let settingsObserver = null;
+let stylesheetRequest = 0;
+const mountedDialogs = new Set();
 
 // Returns true if `dialog` contains a Sine separator whose label starts with
 // "Group Rules" — our marker for "this is our mod's settings dialog". We use
@@ -58,80 +93,33 @@ let settingsObserver = null;
 // has been inconsistent across versions and our id changed mid-flight.
 const isOurDialog = (dialog) => {
   if (!dialog) return false;
-  for (const lbl of dialog.querySelectorAll(".separator-label")) {
-    if (lbl.textContent.trim().startsWith("Group Rules")) return true;
+  for (const lbl of dialog.querySelectorAll(SEPARATOR_LABEL_SELECTOR)) {
+    if (lbl.textContent.trim().startsWith(SECTION_LABELS.GROUP_RULES)) return true;
   }
   return false;
 };
 
+// Only the latest open may apply CSS, and teardown invalidates pending fetches.
 const injectStylesheet = async () => {
+  const request = ++stylesheetRequest;
   try {
     // ?t=<timestamp> defeats Gecko's chrome:// fetch cache so iterative CSS edits
     // show up after a simple dialog close+reopen (no Zen restart needed).
     const res = await fetch(`${CONFIG.CSS_URL}?t=${Date.now()}`, { cache: "no-store" });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const css = await res.text();
+    if (request !== stylesheetRequest || mountedDialogs.size === 0) return;
     const existing = document.querySelector("style[data-zao-style]");
-    if (existing) existing.remove();
+    if (existing) {
+      if (existing.textContent !== css) existing.textContent = css;
+      return;
+    }
     const style = document.createElement("style");
     style.setAttribute("data-zao-style", "1");
     style.textContent = css;
     (document.head || document.documentElement).appendChild(style);
   } catch (e) {
     console.warn(`${LOG} failed to inject stylesheet:`, e);
-  }
-};
-
-// Inline section descriptions injected as siblings AFTER a Sine separator.
-// We can't put paragraph-length text in the separator's label itself — Sine
-// renders that as a bold section header and the long string visually breaks the
-// surrounding layout. Each entry: [labelPrefix, descriptionText].
-const SECTION_DESCRIPTIONS = [
-  [
-    "Group Rules",
-    "Add groups plus URL-domain and page-title matches below; changes save instantly.",
-  ],
-  [
-    "Skip Domains",
-    "Hostnames in this list are never touched by the tidy click — matching tabs are ejected from any group and parked at the top of the workspace. Useful for tabs you want to always keep visible and ungrouped.",
-  ],
-  [
-    "Backup & Restore",
-    "Export your rules, skip list, and custom icons as JSON for safekeeping, or import a previously-saved file to restore them.",
-  ],
-  [
-    "Look & Feel",
-    "Tweaks to how grouped tabs render, sort, and how URL/title rules are prioritized.",
-  ],
-  [
-    "AI Sorting",
-    "Optional second pass after the rule engine. Two backends available: a small built-in model (fast but only handles obvious matches into existing groups) or a local Ollama daemon (much smarter, also forms new groups — requires Ollama running on your machine).",
-  ],
-];
-
-// Tag each separator's outer container so CSS can style the row (border-bottom,
-// margins) without applying layout properties to the XUL <label> itself —
-// XUL labels behave unpredictably with `display: block` and pseudo-element
-// overrides.
-const tagSeparatorContainers = (dialog) => {
-  for (const lbl of dialog.querySelectorAll(".separator-label")) {
-    const container = lbl.closest("vbox") || lbl.parentElement;
-    container?.classList?.add("zao-section-header-row");
-  }
-};
-
-const injectSectionDescriptions = (dialog) => {
-  const seps = Array.from(dialog.querySelectorAll(".separator-label"));
-  for (const [prefix, text] of SECTION_DESCRIPTIONS) {
-    const sep = seps.find((lbl) => lbl.textContent.trim().startsWith(prefix));
-    if (!sep) continue;
-    const container = sep.closest("vbox") || sep.parentElement;
-    // Idempotency — re-injecting on dialog reopen shouldn't pile up <div>s.
-    if (container.nextElementSibling?.classList?.contains("zao-pref-description")) continue;
-    const desc = h("div");
-    desc.className = "zao-pref-description";
-    desc.textContent = text;
-    container.parentNode.insertBefore(desc, container.nextSibling);
   }
 };
 
@@ -154,37 +142,14 @@ const findPrefRow = (dialog, prefName) => {
   return dialog.querySelector(`#${CSS.escape(id)}`);
 };
 
-const CHECKBOX_RIGHT_PREFS = [
-  CONFIG.MINIMAL_STYLE_PREF,
-  CONFIG.STRICT_RULES_PREF,
-  CONFIG.SORT_BY_RULE_ORDER_PREF,
-  CONFIG.PROGRESS_FILL_BY_TABS_PREF,
-  CONFIG.AI_OLLAMA_WARMUP_PREF,
-];
-
-const CONTROL_ROW_PREFS = [
-  CONFIG.MINIMAL_STYLE_PREF,
-  CONFIG.STRICT_RULES_PREF,
-  CONFIG.SORT_BY_RULE_ORDER_PREF,
+const VISIBLE_DROPDOWN_PREFS = [
   CONFIG.MATCH_MODE_PREF,
   CONFIG.GRADIENT_STYLE_PREF,
   CONFIG.PROGRESS_STYLE_PREF,
-  CONFIG.PROGRESS_COLOR_PREF,
-  CONFIG.PROGRESS_FILL_BY_TABS_PREF,
-  CONFIG.AI_ENGINE_PREF,
-  CONFIG.AI_TITLE_LEARNING_PREF,
-  CONFIG.AI_EXISTING_BEHAVIOR_PREF,
-  CONFIG.AI_NEW_GROUP_BEHAVIOR_PREF,
-  CONFIG.AI_OLLAMA_HOST_PREF,
-  CONFIG.AI_OLLAMA_MODEL_PREF,
-  CONFIG.AI_OLLAMA_WARMUP_PREF,
-  CONFIG.AI_LOCAL_BATCH_SIZE_PREF,
 ];
 
 const DROPDOWN_PREFS = [
-  CONFIG.MATCH_MODE_PREF,
-  CONFIG.GRADIENT_STYLE_PREF,
-  CONFIG.PROGRESS_STYLE_PREF,
+  ...VISIBLE_DROPDOWN_PREFS,
   CONFIG.AI_ENGINE_PREF,
   CONFIG.AI_TITLE_LEARNING_PREF,
   CONFIG.AI_EXISTING_BEHAVIOR_PREF,
@@ -193,17 +158,18 @@ const DROPDOWN_PREFS = [
 
 const DROPDOWN_CONFIGS = {
   [CONFIG.MATCH_MODE_PREF]: {
-    defaultValue: "url-then-title",
+    defaultValue: MATCH_MODE.URL_THEN_TITLE,
     options: [
-      ["url-only", "URL only"],
-      ["title-only", "Title only"],
-      ["url-then-title", "URL then Title"],
+      [MATCH_MODE.URL_ONLY, "URL only"],
+      [MATCH_MODE.TITLE_ONLY, "Title only"],
+      [MATCH_MODE.URL_THEN_TITLE, "URL then Title"],
       ["title-then-url", "Title then URL"],
     ],
   },
   [CONFIG.GRADIENT_STYLE_PREF]: {
-    defaultValue: "left-right",
+    defaultValue: DEFAULT_GRADIENT_STYLE,
     options: [
+      ["none", "None (solid colors)"],
       ["left-right", "Left to right"],
       ["right-left", "Right to left"],
       ["top-bottom", "Top to bottom"],
@@ -220,71 +186,37 @@ const DROPDOWN_CONFIGS = {
   [CONFIG.AI_ENGINE_PREF]: {
     defaultValue: "off",
     options: [
-      ["off", "None"],
-      ["local", "Local — Built-in model, limited capability"],
-      ["ollama", "Ollama — Stronger model, requires Ollama running locally"],
+      ["off", "Off"],
+      ["local", "Built-in AI"],
+      ["ollama", "Ollama"],
     ],
   },
   [CONFIG.AI_TITLE_LEARNING_PREF]: {
     defaultValue: "off",
     options: [
-      ["off", "None"],
-      ["review-save-simple", "Review and Save (Simple)"],
-      ["review-save-complex", "Review and Save (Complex)"],
+      ["off", "Off"],
+      ["review-save-simple", "Titles only"],
+      ["review-save-complex", "Titles + page descriptions"],
     ],
   },
   [CONFIG.AI_EXISTING_BEHAVIOR_PREF]: {
     defaultValue: DEFAULT_AI_EXISTING_BEHAVIOR,
     options: [
-      ["always-add", "Move + Save Domain — Move the tab and add its domain to the matched rule"],
-      ["transient", "Move Once — Move the tab now; do not update saved rules"],
+      ["always-add", "Review & save site"],
+      ["transient", "Move once"],
     ],
   },
   [CONFIG.AI_NEW_GROUP_BEHAVIOR_PREF]: {
     defaultValue: DEFAULT_AI_NEW_GROUP_BEHAVIOR,
     options: [
-      ["auto-add", "Preview + Save Rule — Review first; kept groups become saved rules"],
-      ["transient", "Group Once — Create groups now; do not save rules"],
-      ["prompt", "Zen Edit Prompt — Create groups, then open Zen's rename/color dialog"],
-      ["fresh-categories", "Fresh Rebuild — Ignore current rules and regroup all tabs from scratch"],
-      ["identify-only", "Preview Only — Review/re-assign first; apply groups without saving rules"],
+      ["auto-add", "Review & save rule"],
+      ["transient", "Group once"],
+      ["prompt", "Zen edit dialog"],
+      ["fresh-categories", "Auto-Tidy"],
+      ["brainstorm", "Brainstorm"],
+      ["identify-only", "Auto-Tidy with preview"],
     ],
   },
-};
-
-const normalizeMatchModeLabel = (row) => {
-  const label = row.querySelector(".sineItemPreferenceLabel") || row.firstElementChild;
-  if (!label) return;
-  label.textContent = label.textContent.replace(/^\s+/, "");
-  for (const attr of ["value", "label"]) {
-    if (label.hasAttribute?.(attr)) {
-      label.setAttribute(attr, label.getAttribute(attr).replace(/^\s+/, ""));
-    }
-  }
-};
-
-const alignSettingRows = (dialog) => {
-  for (const prefName of CONTROL_ROW_PREFS) {
-    const row = findPrefRow(dialog, prefName);
-    if (!row) continue;
-    row.classList.add("zao-control-row");
-    if (prefName === CONFIG.MATCH_MODE_PREF) {
-      row.classList.add("zao-match-mode-row");
-      normalizeMatchModeLabel(row);
-    }
-  }
-  for (const prefName of CHECKBOX_RIGHT_PREFS) {
-    const row = findPrefRow(dialog, prefName);
-    if (!row) continue;
-    row.classList.add("zao-checkbox-right");
-    const checkbox = row.querySelector('input[type="checkbox"], checkbox, [role="checkbox"]');
-    if (checkbox) {
-      checkbox.classList.add("zao-checkbox-control");
-      if (row.firstElementChild !== checkbox) {
-        row.insertBefore(checkbox, row.firstElementChild);
-      }
-    }
-  }
 };
 
 const shortOptionLabel = (label) =>
@@ -308,38 +240,6 @@ const closeCustomDropdowns = (dialog, except = null) => {
     wrap.classList.remove("zao-open", "zao-open-up");
     wrap.querySelector(".zao-custom-dropdown-button")?.setAttribute("aria-expanded", "false");
   }
-};
-
-const DIALOG_BOTTOM_PAD = 16;
-const DIALOG_TOP_CLEARANCE = 64;
-
-// Smoothly scroll Sine's settings <dialog> downward so `bottomTargetEl` (an
-// open dropdown menu or newly-unhidden conditional AI rows) is fully visible
-// without pushing `topAnchorEl` off the top beneath the dialog title bar.
-const scrollRangeNow = (dialog, topAnchorEl, bottomTargetEl) => {
-  if (!dialog?.isConnected || !topAnchorEl?.isConnected || !bottomTargetEl?.isConnected) return;
-  const dialogRect = dialog.getBoundingClientRect();
-  const topRect = topAnchorEl.getBoundingClientRect();
-  const bottomRect = bottomTargetEl.getBoundingClientRect();
-  if (!dialogRect.height || !bottomRect.height) return;
-
-  const overflowBottom = bottomRect.bottom - (dialogRect.bottom - DIALOG_BOTTOM_PAD);
-  if (overflowBottom <= 0) return;
-
-  const maxDown = Math.max(0, topRect.top - (dialogRect.top + DIALOG_TOP_CLEARANCE));
-  const delta = Math.min(overflowBottom, maxDown);
-  if (delta <= 0) return;
-
-  if (typeof dialog.scrollBy === "function") {
-    dialog.scrollBy({ top: delta, behavior: "smooth" });
-  } else {
-    dialog.scrollTop += delta;
-  }
-};
-
-const nextFrame = (fn) => {
-  if (typeof requestAnimationFrame === "function") requestAnimationFrame(fn);
-  else setTimeout(fn, 0);
 };
 
 const openCustomDropdown = (dialog, wrap, button, menu) => {
@@ -378,27 +278,6 @@ const openCustomDropdown = (dialog, wrap, button, menu) => {
   });
 };
 
-const CONDITIONAL_AI_PREF_ORDER = [
-  CONFIG.AI_TITLE_LEARNING_PREF,
-  CONFIG.AI_EXISTING_BEHAVIOR_PREF,
-  CONFIG.AI_NEW_GROUP_BEHAVIOR_PREF,
-  CONFIG.AI_OLLAMA_HOST_PREF,
-  CONFIG.AI_OLLAMA_MODEL_PREF,
-  CONFIG.AI_OLLAMA_WARMUP_PREF,
-  CONFIG.AI_LOCAL_BATCH_SIZE_PREF,
-];
-
-const scrollRevealedAIFieldsIntoView = (dialog) => {
-  const engineRow = findPrefRow(dialog, CONFIG.AI_ENGINE_PREF);
-  if (!engineRow) return;
-  let lastVisible = null;
-  for (const pref of CONDITIONAL_AI_PREF_ORDER) {
-    const row = findPrefRow(dialog, pref);
-    if (row && !row.classList.contains(PREF_HIDDEN_CLASS)) lastVisible = row;
-  }
-  if (lastVisible) nextFrame(() => scrollRangeNow(dialog, engineRow, lastVisible));
-};
-
 const selectedDropdownOption = (config, value) =>
   config.options.find(([v]) => v === value) || config.options.find(([v]) => v === config.defaultValue) || config.options[0];
 
@@ -429,7 +308,10 @@ const syncCustomDropdown = (dialog, prefName, engine) => {
   const selected = selectedDropdownOption(config, value);
   const button = wrap.querySelector(".zao-custom-dropdown-button");
   const label = selected?.[1] || "";
-  button.textContent = shortOptionLabel(label);
+  const nextLabel = shortOptionLabel(label);
+  if (button.textContent !== nextLabel) {
+    button.textContent = nextLabel;
+  }
   button.title = label;
   button.dataset.value = selected?.[0] || "";
   for (const item of wrap.querySelectorAll(".zao-custom-dropdown-item")) {
@@ -473,9 +355,6 @@ const installCustomDropdown = (dialog, prefName) => {
       closeCustomDropdowns(dialog);
       syncCustomDropdown(dialog, prefName);
       updateConditionalFields(dialog);
-      if (prefName === CONFIG.AI_ENGINE_PREF && (value === "local" || value === "ollama")) {
-        scrollRevealedAIFieldsIntoView(dialog);
-      }
     });
     menu.appendChild(item);
   }
@@ -524,15 +403,18 @@ const installCustomDropdown = (dialog, prefName) => {
 const installCustomDropdowns = (dialog) => {
   if (!dialog._zaoCustomDropdownClose) {
     dialog._zaoCustomDropdownClose = true;
-    document.addEventListener("click", (e) => {
-      if (!dialog.isConnected || dialog.contains(e.target)) return;
-      closeCustomDropdowns(dialog);
-    });
     dialog.addEventListener("click", (e) => {
       if (!e.target.closest?.(".zao-custom-dropdown")) closeCustomDropdowns(dialog);
     });
   }
-  for (const prefName of DROPDOWN_PREFS) installCustomDropdown(dialog, prefName);
+  for (const prefName of VISIBLE_DROPDOWN_PREFS) installCustomDropdown(dialog, prefName);
+};
+
+// One document listener serves all mounted dialogs without capturing their DOM.
+const closeDropdownsOnOutsideClick = (event) => {
+  for (const dialog of mountedDialogs) {
+    if (dialog.isConnected && !dialog.contains(event.target)) closeCustomDropdowns(dialog);
+  }
 };
 
 const optionValue = (option) =>
@@ -587,6 +469,7 @@ const syncProgressColorControl = (dialog) => {
   const styleRow = findPrefRow(dialog, CONFIG.PROGRESS_STYLE_PREF);
   const swatch = styleRow?.querySelector?.(".zao-progress-color-swatch");
   if (!swatch) return;
+  swatch.classList?.toggle(PREF_HIDDEN_CLASS, !isProgressColorVisible(getProgressStyle()));
   updateSwatchAppearance(swatch, getProgressColor(), "");
 };
 
@@ -660,6 +543,10 @@ export const installProgressColorControl = (dialog) => {
  * alignment using prefs as the single source of truth. Never mutates prefs.
  */
 export const updateConditionalFields = (dialog) => {
+  // Single visibility owner invariant: once settings tabs are mounted,
+  // prefs-ai-panel.mjs exclusively owns visibility of the 4 reparented AI rows.
+  if (dialog?.dataset?.zaoTabsMounted === "true") return;
+
   const engine = getAIEngine();
 
   // Ollama shows both existing-behavior and new-group-behavior rows.
@@ -673,6 +560,8 @@ export const updateConditionalFields = (dialog) => {
     ollamaHost: findPrefRow(dialog, CONFIG.AI_OLLAMA_HOST_PREF),
     ollamaModel: findPrefRow(dialog, CONFIG.AI_OLLAMA_MODEL_PREF),
     ollamaWarmup: findPrefRow(dialog, CONFIG.AI_OLLAMA_WARMUP_PREF),
+    ollamaBatchSize: findPrefRow(dialog, CONFIG.AI_OLLAMA_BATCH_SIZE_PREF),
+    ollamaSharedNames: findPrefRow(dialog, CONFIG.AI_OLLAMA_SHARED_NAMES_LIMIT_PREF),
     localBatchSize: findPrefRow(dialog, CONFIG.AI_LOCAL_BATCH_SIZE_PREF),
   };
 
@@ -689,164 +578,16 @@ export const updateConditionalFields = (dialog) => {
   for (const prefName of DROPDOWN_PREFS) {
     syncCustomDropdown(dialog, prefName, engine);
   }
-  alignSettingRows(dialog);
+  alignSettingRows(dialog, findPrefRow);
 };
 
-// First-time AI engine warning modals.
-//
-// Each engine (Local, Ollama) has its own one-shot warning that fires when
-// the user picks it from the dropdown for the first time. Acknowledgement is
-// recorded in a per-engine pref so each modal only ever appears once.
-//
-// The modals do NOT re-fire on settings reopen — that would be too
-// aggressive. If the user ESC's, the way to re-see is to switch engines
-// off and back.
-//
-// The "I Understand" button is disabled for 3 seconds with a live countdown
-// in the label so the user has to actually read the warning before clicking.
-const COUNTDOWN_SECONDS = 3;
-
-// Build + show a warning modal. `contentNodes` are appended to the dialog
-// body in order, before the action button. `ackPref` is the pref key whose
-// boolean tracks acknowledgement (skip if true, set true on confirm).
-const showAckModal = ({ ackPref, contentNodes, logTag }) => {
-  let alreadyAck = false;
-  try { alreadyAck = Services.prefs.getBoolPref(ackPref, false); } catch {}
-  if (alreadyAck) {
-    return;
-  }
-  if (document.querySelector(".zao-warning-dialog[open]")) {
-    return;
-  }
-
-  const modal = h("dialog", { class: "zao-warning-dialog" });
-  for (const n of contentNodes) modal.appendChild(n);
-
-  const actions = h("div", { class: "zao-warning-actions" });
-  const btn = h("button", { class: "zao-warning-confirm" });
-  btn.type = "button";
-  btn.setAttribute("disabled", "true");
-  let remaining = COUNTDOWN_SECONDS;
-  const updateLabel = () => {
-    btn.textContent = remaining > 0 ? `${remaining}  I Understand` : "I Understand";
-  };
-  updateLabel();
-  const tick = setInterval(() => {
-    remaining--;
-    if (remaining <= 0) {
-      clearInterval(tick);
-      btn.removeAttribute("disabled");
-    }
-    updateLabel();
-  }, 1000);
-
-  btn.addEventListener("click", () => {
-    if (btn.hasAttribute("disabled")) return;
-    try { Services.prefs.setBoolPref(ackPref, true); }
-    catch (e) { console.warn(`${LOG} failed to set ${ackPref}:`, e); }
-    try { modal.close(); } catch {}
-    modal.remove();
-  });
-  // On ESC / external close, stop the countdown so it doesn't keep firing
-  // against a detached DOM node.
-  modal.addEventListener("close", () => { clearInterval(tick); });
-
-  actions.appendChild(btn);
-  modal.appendChild(actions);
-  // Append to documentElement (top-level), NOT inside Sine's dialog. Nested
-  // <dialog>.showModal() doesn't reliably layer above the parent and can
-  // get clipped by its boundaries.
-  document.documentElement.appendChild(modal);
-  try {
-    modal.showModal();
-  } catch (e) {
-    console.warn(`${LOG} [${logTag}] showModal() failed — falling back to confirm():`, e);
-    modal.remove();
-  }
-};
-
-const maybeShowOllamaWarning = () => {
-  const title = h("h3", { class: "zao-warning-title", text: "Heads up: Ollama runs on your machine" });
-
-  const lead = h("p", { class: "zao-warning-lead" });
-  lead.appendChild(document.createTextNode("Ollama uses your computer's "));
-  lead.appendChild(h("strong", { text: "RAM and VRAM" }));
-  lead.appendChild(document.createTextNode(" to run AI models."));
-
-  const list = h("ul", { class: "zao-warning-list" });
-
-  const li1 = h("li");
-  li1.appendChild(h("strong", { text: "Risk: " }));
-  li1.appendChild(document.createTextNode("a model too big for your hardware can slow or crash your system."));
-
-  const li2 = h("li");
-  li2.appendChild(h("strong", { text: "Safe default: " }));
-  li2.appendChild(document.createTextNode("qwen2.5:1.5b (~1 GB) — runs on most machines."));
-
-  const li3 = h("li");
-  li3.appendChild(h("strong", { text: "Going bigger? " }));
-  const link = h("a", { class: "zao-warning-link", text: "See the model guide" });
-  link.href = "https://github.com/flantig/Zen-Tab-Wand";
-  link.target = "_blank";
-  link.rel = "noopener noreferrer";
-  li3.appendChild(link);
-  li3.appendChild(document.createTextNode(" first."));
-
-  list.appendChild(li1);
-  list.appendChild(li2);
-  list.appendChild(li3);
-
-  showAckModal({
-    ackPref: CONFIG.OLLAMA_ACKNOWLEDGED_PREF,
-    contentNodes: [title, lead, list],
-    logTag: "ollama-warning",
-  });
-};
-
-const maybeShowLocalWarning = () => {
-  const title = h("h3", { class: "zao-warning-title", text: "Heads up: Local AI runs inside Firefox" });
-
-  const lead = h("p", { class: "zao-warning-lead" });
-  lead.appendChild(document.createTextNode("The Local engine uses "));
-  lead.appendChild(h("strong", { text: "Firefox's built-in ML model" }));
-  lead.appendChild(document.createTextNode(" — no extra setup, but it runs inside the browser."));
-
-  const list = h("ul", { class: "zao-warning-list" });
-
-  const li1 = h("li");
-  li1.appendChild(h("strong", { text: "Risk: " }));
-  li1.appendChild(document.createTextNode("with hundreds of tabs, the AI pass can briefly spike CPU and lag the browser."));
-
-  const li2 = h("li");
-  li2.appendChild(h("strong", { text: "Limited: " }));
-  li2.appendChild(document.createTextNode("creates simpler hostname/intent-based groups than Ollama."));
-
-  const li3 = h("li");
-  li3.appendChild(h("strong", { text: "Want stronger results? " }));
-  li3.appendChild(document.createTextNode("Try Ollama for cluster-and-name. "));
-  const link = h("a", { class: "zao-warning-link", text: "See the model guide" });
-  link.href = "https://github.com/flantig/Zen-Tab-Wand";
-  link.target = "_blank";
-  link.rel = "noopener noreferrer";
-  li3.appendChild(link);
-  li3.appendChild(document.createTextNode("."));
-
-  list.appendChild(li1);
-  list.appendChild(li2);
-  list.appendChild(li3);
-
-  showAckModal({
-    ackPref: CONFIG.LOCAL_ACKNOWLEDGED_PREF,
-    contentNodes: [title, lead, list],
-    logTag: "local-warning",
-  });
-};
-
-// Re-run conditional row sync whenever the AI engine or progress appearance
-// prefs change. AI warning modals stay gated strictly on `AI_ENGINE_PREF` so
-// progress style or color updates never trigger them.
+// Re-run appearance/progress sync or legacy conditional row sync whenever
+// observed prefs change. Once tabbed, AI row visibility stays owned exclusively
+// by prefs-ai-panel.mjs; AI warning modals stay gated on `AI_ENGINE_PREF`.
 const OBSERVED_PREFS = [
   CONFIG.AI_ENGINE_PREF,
+  CONFIG.GRADIENT_STYLE_PREF,
+  CONFIG.MINIMAL_STYLE_PREF,
   CONFIG.PROGRESS_STYLE_PREF,
   CONFIG.PROGRESS_COLOR_PREF,
 ];
@@ -856,17 +597,29 @@ const setupEnginePrefObserver = () => {
   enginePrefObserver = {
     observe(_subject, topic, data) {
       if (topic !== PREF_CHANGED_TOPIC || !OBSERVED_PREFS.includes(data)) return;
-      for (const d of document.querySelectorAll(DIALOG_SELECTOR)) {
-        if (isOurDialog(d)) {
-          updateConditionalFields(d);
-          if (data === CONFIG.AI_ENGINE_PREF) {
-            const engine = getAIEngine();
-            // First-time engine warning. Each engine has its own one-shot
-            // acknowledgement pref; neither modal re-fires once acknowledged.
-            if (engine === "ollama") maybeShowOllamaWarning();
-            else if (engine === "local") maybeShowLocalWarning();
+      for (const d of mountedDialogs) {
+        if (!d.isConnected) continue;
+        if (d.dataset?.zaoTabsMounted === "true") {
+          if (data === CONFIG.GRADIENT_STYLE_PREF) {
+            syncCustomDropdown(d, data);
+          } else if (
+            data === CONFIG.PROGRESS_STYLE_PREF ||
+            data === CONFIG.PROGRESS_COLOR_PREF
+          ) {
+            syncProgressColorControl(d);
+            if (data === CONFIG.PROGRESS_STYLE_PREF) syncCustomDropdown(d, data);
           }
-          break;
+        } else {
+          updateConditionalFields(d);
+        }
+        if (
+          data === CONFIG.GRADIENT_STYLE_PREF ||
+          data === CONFIG.MINIMAL_STYLE_PREF
+        ) {
+          d.querySelector(RULES_EDITOR_SELECTOR)?._zaoSyncSwatches?.();
+        }
+        if (data === CONFIG.AI_ENGINE_PREF) {
+          maybeShowEngineWarning(getAIEngine());
         }
       }
     },
@@ -884,72 +637,13 @@ const teardownEnginePrefObserver = () => {
   enginePrefObserver = null;
 };
 
-// Locate a Sine separator by the prefix of its visible label, returning the
-// outer container element (so injectAfter places content as a sibling of it).
-const findSeparatorContainer = (dialog, prefix) => {
-  for (const lbl of dialog.querySelectorAll(".separator-label")) {
-    if (lbl.textContent.trim().startsWith(prefix)) {
-      return lbl.closest("vbox") || lbl.parentElement;
-    }
-  }
-  return null;
-};
-
-const insertAfter = (parent, newNode, refNode) => {
-  if (refNode && refNode.parentNode === parent) {
-    parent.insertBefore(newNode, refNode.nextSibling);
-  } else {
-    parent.insertBefore(newNode, parent.firstChild);
-  }
-};
-
-const injectSupportButton = (dialog) => {
-  const topBar = dialog.querySelector(".sineItemPreferenceDialogTopBar");
-  if (!topBar || topBar.querySelector(".zao-support-btn")) return;
-
-  // Use a real HTML <button> so both Support and Close share the scoped
-  // `.zao-our-dialog .sineItemPreferenceDialogTopBar > button` style in
-  // userChrome.css. Sine wires Close synchronously before loadPrefs().
-  const btn = h("button", { class: "zao-support-btn" });
-  btn.type = "button";
-  btn.title = `Support Zen Tab Wand (${CONFIG.DONATE_URL})`;
-
-  const heart = h("span", { class: "zao-support-heart", text: "♥" });
-  heart.setAttribute("aria-hidden", "true");
-  btn.appendChild(heart);
-  btn.appendChild(document.createTextNode("Support"));
-
-  btn.addEventListener("click", () => {
-    try {
-      const browserWin = Services.wm.getMostRecentWindow("navigator:browser");
-      if (browserWin?.openTrustedLinkIn) {
-        browserWin.openTrustedLinkIn(CONFIG.DONATE_URL, "tab");
-        return;
-      }
-    } catch {}
-    window.open(CONFIG.DONATE_URL, "_blank", "noopener,noreferrer");
-  });
-
-  const titleEl = topBar.querySelector(":scope > h3");
-  const closeBtn = topBar.querySelector(":scope > button");
-  // Inserting Support before Close would otherwise make Support the first
-  // focusable element for `<dialog>.showModal()`. Keep Close as the default
-  // dialog focus target so pressing Enter/Space never opens PayPal accidentally.
-  if (closeBtn && !dialog.querySelector("[autofocus]")) closeBtn.autofocus = true;
-  if (titleEl) {
-    topBar.insertBefore(btn, titleEl.nextSibling);
-  } else if (closeBtn) {
-    topBar.insertBefore(btn, closeBtn);
-  } else {
-    topBar.appendChild(btn);
-  }
-};
-
 const performInject = (dialog) => {
-  if (dialog.querySelector(".zao-rules-editor")) return;
+  if (dialog.querySelector(RULES_EDITOR_SELECTOR)) return;
 
   const content = dialog.querySelector(".sineItemPreferenceDialogContent");
   if (!content) return;
+
+  migrateGradientStylePref();
 
   // Seed the rules pref with defaults on first open if currently empty.
   // keepIncomplete: true so a blank row the user added in a previous session
@@ -967,131 +661,164 @@ const performInject = (dialog) => {
   const backupSection = buildBackupRestoreSection();
 
   // Each section's content lives as a sibling immediately after its Sine
-  // separator. injectSectionDescriptions runs next and will insert its
-  // description paragraph BETWEEN the separator and our content (because it
-  // checks `nextElementSibling` for a description and inserts at separator+1
-  // when not found).
-  insertAfter(content, rulesEditor, findSeparatorContainer(dialog, "Group Rules"));
-  insertAfter(content, skipEditor, findSeparatorContainer(dialog, "Skip Domains"));
-  insertAfter(content, customIconsEditor, findSeparatorContainer(dialog, "Look & Feel"));
-  insertAfter(content, backupSection, findSeparatorContainer(dialog, "Backup & Restore"));
+  // separator.
+  insertAfter(content, rulesEditor, findSeparatorContainer(dialog, SECTION_LABELS.GROUP_RULES));
+  insertAfter(content, skipEditor, findSeparatorContainer(dialog, SECTION_LABELS.SKIP_DOMAINS));
+  insertAfter(content, customIconsEditor, findSeparatorContainer(dialog, SECTION_LABELS.LOOK_AND_FEEL));
+  insertAfter(content, backupSection, findSeparatorContainer(dialog, SECTION_LABELS.BACKUP_RESTORE));
 
   tagSeparatorContainers(dialog);
-  injectSectionDescriptions(dialog);
   injectSupportButton(dialog);
   installCustomDropdowns(dialog);
   installProgressColorControl(dialog);
+  const aiPanel = buildAIPanel(dialog, { findPrefRow });
+  installSettingsTabs(dialog, {
+    aiPanel,
+    customIconsEditor,
+    skipEditor,
+    backupSection,
+    findPrefRow,
+    findSeparatorContainer,
+  });
+  alignSettingRows(dialog, findPrefRow);
+  installTactileSwitches(dialog);
   setupEnginePrefObserver();
-  updateConditionalFields(dialog);
-  console.log(`${LOG} injected rules + skip + backup sections into Sine settings dialog`);
+  console.log(`${LOG} injected rules + skip + backup + tabs + AI panel into Sine settings dialog`);
 };
 
-// Sine's loadPrefs() is async — the dialog is added to DOM before its content is
-// populated. Poll for the "Group Rules" separator (or legacy "Rules") to appear,
-// then inject once. Also wire a re-render hook for when the dialog is reopened.
+const refreshDialogPanels = (dialog, reason, { reopened = false } = {}) => {
+  dialog.querySelector(RULES_EDITOR_SELECTOR)?._zaoRefresh?.(reason);
+  dialog.querySelector(RULES_EDITOR_SELECTOR)?._zaoSyncSwatches?.();
+  dialog.querySelector(SKIP_EDITOR_SELECTOR)?._zaoSkipRefresh?.();
+  dialog.querySelector(BACKUP_SECTION_SELECTOR)?._zaoRefresh?.();
+  dialog.querySelector(AI_PANEL_SELECTOR)?._zaoRefresh?.({ reopened });
+  syncTactileSwitches(dialog);
+  syncProgressColorControl(dialog);
+  if (dialog.dataset?.zaoTabsMounted === "true") {
+    for (const prefName of VISIBLE_DROPDOWN_PREFS) {
+      syncCustomDropdown(dialog, prefName);
+    }
+  } else {
+    updateConditionalFields(dialog);
+  }
+};
+
+// Set up live subscriptions once per mount. A reinserted dialog keeps its UI
+// and reads current prefs again before resuming live updates.
 const onOurDialogFound = (dialog) => {
-  // Marker class — scopes our separator-restyling CSS to our dialog only,
-  // so we don't restyle SuperPins or any other mod's section headers.
   dialog.classList.add("zao-our-dialog");
+  mountedDialogs.add(dialog);
 
-  if (dialog.querySelector(".zao-rules-editor")) {
-    const editor = dialog.querySelector(".zao-rules-editor");
-    editor?._zaoRefresh?.("dialog reopened");
-    return;
-  }
+  const watcher = new MutationObserver((records) => {
+    if (dialog._zaoOpenWatcher !== watcher || !dialog.isConnected) return;
+    if (dialog.hasAttribute("open") && records.some((record) => record.oldValue === null)) {
+      refreshDialogPanels(dialog, "dialog reopened", { reopened: true });
+      injectStylesheet();
+    }
+  });
+  watcher.observe(dialog, { attributes: true, attributeFilter: ["open"], attributeOldValue: true });
+  dialog._zaoOpenWatcher = watcher;
 
-  if (!dialog._zaoOpenWatcher) {
-    const watcher = new MutationObserver(() => {
-      if (dialog.hasAttribute("open")) {
-        const editor = dialog.querySelector(".zao-rules-editor");
-        editor?._zaoRefresh?.("dialog open attr");
-        // Re-sync visibility — Sine may have re-rendered controls on reopen.
-        updateConditionalFields(dialog);
+  try {
+    if (dialog.querySelector(RULES_EDITOR_SELECTOR)) {
+      for (const selector of LIVE_PANEL_SELECTORS) {
+        dialog.querySelector(selector)?._zaoObservePrefs?.();
       }
-    });
-    watcher.observe(dialog, { attributes: true, attributeFilter: ["open"] });
-    dialog._zaoOpenWatcher = watcher;
+      installTactileSwitches(dialog);
+      setupEnginePrefObserver();
+      refreshDialogPanels(dialog, "dialog reattached", { reopened: true });
+    } else {
+      performInject(dialog);
+    }
+    injectStylesheet();
+  } catch (e) {
+    disposeDialog(dialog);
+    console.error(`${LOG} inject failed:`, e);
   }
-
-  injectStylesheet();
-
-  let attempts = 0;
-  const poll = () => {
-    // If the dialog was removed mid-poll (user closed the prefs page), abandon —
-    // querying a detached node burns CPU and pollutes the console with warnings.
-    if (!dialog.isConnected) return;
-    if (dialog.querySelector(".zao-rules-editor")) return;
-    let separator = null;
-    for (const lbl of dialog.querySelectorAll(".separator-label")) {
-      const text = lbl.textContent.trim();
-      if (text.startsWith("Group Rules") || text.startsWith("Rules")) {
-        separator = lbl.closest("vbox") || lbl.parentElement;
-        break;
-      }
-    }
-    if (separator) {
-      try { performInject(dialog); }
-      catch (e) { console.error(`${LOG} inject failed:`, e); }
-      return;
-    }
-    attempts++;
-    if (attempts >= CONFIG.INJECT_MAX_POLL_ATTEMPTS) {
-      console.warn(`${LOG} Rules separator not found after ${attempts * CONFIG.INJECT_POLL_INTERVAL_MS}ms; injecting at content top`);
-      try { performInject(dialog); }
-      catch (e) { console.error(`${LOG} inject failed:`, e); }
-      return;
-    }
-    setTimeout(poll, CONFIG.INJECT_POLL_INTERVAL_MS);
-  };
-  poll();
 };
 
-// Watch for Sine's per-mod settings dialog. Identify by the presence of a
-// "Group Rules" separator inside any .sineItemPreferenceDialog — robust against
-// Sine's mod-id attribute scheme changing across versions.
+// Drop module-level references to this mount while leaving the DOM reusable.
+// Each panel releases only its own listener, including when another is mounted.
+const disposeDialog = (dialog) => {
+  mountedDialogs.delete(dialog);
+  dialog._zaoOpenWatcher?.disconnect();
+  delete dialog._zaoOpenWatcher;
+  closeCustomDropdowns(dialog);
+  closeDialogPopovers(dialog);
+  teardownTactileSwitches(dialog);
+  for (const selector of LIVE_PANEL_SELECTORS) {
+    dialog.querySelector(selector)?._zaoDispose?.();
+  }
+  if (mountedDialogs.size === 0) teardownEnginePrefObserver();
+};
+
+// Discover dialogs in added subtrees and retry incomplete Sine dialogs on
+// population. Mutations inside mounted dialogs need no discovery or refresh.
 export const setupSettingsObserver = () => {
   if (settingsObserver) return;
 
-  // Pull Zen's live tab-group palette so the picker matches the native modal exactly.
   fetchZenColorsFromBrowser();
 
-  const scanForOurDialog = (root) => {
-    if (!root || root.nodeType !== 1) return;
-    const dialogs = [];
-    if (root.matches?.(DIALOG_SELECTOR)) dialogs.push(root);
-    root.querySelectorAll?.(DIALOG_SELECTOR).forEach((d) => dialogs.push(d));
-    for (const d of dialogs) {
-      if (isOurDialog(d)) onOurDialogFound(d);
+  const mountReadyDialogs = (candidates) => {
+    for (const dialog of candidates) {
+      if (!dialog.isConnected || mountedDialogs.has(dialog)) continue;
+      if (isOurDialog(dialog) && dialog.querySelector(".sineItemPreferenceDialogContent")) {
+        onOurDialogFound(dialog);
+      }
     }
   };
 
-  settingsObserver = new MutationObserver((muts) => {
-    for (const m of muts) {
-      for (const node of m.addedNodes) {
-        scanForOurDialog(node);
-      }
-      // Also: a child separator-label may be added LATER to an existing dialog
-      // (Sine's loadPrefs is async). Re-check the dialog the mutation happened in.
-      if (m.target?.closest) {
-        const dialog = m.target.closest(DIALOG_SELECTOR);
-        if (dialog && isOurDialog(dialog)) onOurDialogFound(dialog);
+  const observer = new MutationObserver((mutations) => {
+    if (settingsObserver !== observer) return;
+    const candidates = new Set();
+    let hasRemovals = false;
+
+    for (const mutation of mutations) {
+      const dialog = mutation.target?.closest?.(DIALOG_SELECTOR);
+      if (dialog && mountedDialogs.has(dialog)) continue;
+      if (dialog && mutation.addedNodes?.length) candidates.add(dialog);
+      if (mutation.removedNodes?.length) hasRemovals = true;
+      for (const node of mutation.addedNodes || []) {
+        if (node.nodeType !== 1) continue;
+        if (node.matches?.(DIALOG_SELECTOR)) candidates.add(node);
+        node.querySelectorAll?.(DIALOG_SELECTOR).forEach((nested) => candidates.add(nested));
       }
     }
-  });
-  settingsObserver.observe(document.body, { childList: true, subtree: true });
 
-  // Catch any dialog already in the DOM at init time.
-  document.querySelectorAll(DIALOG_SELECTOR).forEach((d) => {
-    if (isOurDialog(d)) onOurDialogFound(d);
+    let detached = false;
+    if (hasRemovals) {
+      for (const dialog of mountedDialogs) {
+        if (dialog.isConnected) continue;
+        disposeDialog(dialog);
+        detached = true;
+      }
+    }
+    mountReadyDialogs(candidates);
+    if (detached && mountedDialogs.size) {
+      // The last surviving mount may have lost its singleton subscriptions.
+      const owner = [...mountedDialogs].at(-1);
+      const rules = owner.querySelector(RULES_EDITOR_SELECTOR);
+      const skip = owner.querySelector(SKIP_EDITOR_SELECTOR);
+      if (rules?._zaoObservePrefs?.()) rules._zaoRefresh?.("dialog resumed");
+      if (skip?._zaoObservePrefs?.()) skip._zaoSkipRefresh?.();
+    }
   });
+  settingsObserver = observer;
+  observer.observe(document.body, { childList: true, subtree: true });
+  document.addEventListener("click", closeDropdownsOnOutsideClick);
+  mountReadyDialogs(document.querySelectorAll(DIALOG_SELECTOR));
   console.log(`${LOG} settings observer installed`);
 };
 
 export const teardownSettingsObserver = () => {
+  stylesheetRequest++;
   if (settingsObserver) {
     settingsObserver.disconnect();
     settingsObserver = null;
+    document.removeEventListener("click", closeDropdownsOnOutsideClick);
   }
+  for (const dialog of mountedDialogs) disposeDialog(dialog);
+  teardownAIPanelObserver();
   teardownEnginePrefObserver();
   teardownRulesPrefObserver();
   teardownSkipPrefObserver();

@@ -20,9 +20,11 @@ import { readCustomIconsPref } from "./custom-icons.mjs";
 import {
   DEFAULT_AI_EXISTING_BEHAVIOR,
   DEFAULT_AI_NEW_GROUP_BEHAVIOR,
+  BRAINSTORM_REVIEW_POLICY,
+  IDENTIFY_ONLY_BEHAVIOR,
 } from "./ai-engine-fields.mjs";
 import { getTabTitle, isEligibleTabElement, isTabStillEligible } from "./tabs.mjs";
-import { extractTabSnippets, selectHostnameRepresentatives } from "./page-meta.mjs";
+import { extractTabSnippets, isHttpUrl, selectHostnameRepresentatives } from "./page-meta.mjs";
 import {
   findGroupByLabel,
   getWorkspaceFolderGroups,
@@ -31,6 +33,7 @@ import {
   applyGroupAppearance,
   createWorkspaceTabGroup,
 } from "./groups.mjs";
+import { clusterFreshHostnames } from "./fresh-clustering.mjs";
 import { showToast } from "./ui-toast.mjs";
 import { PROGRESS_PHASE, PROGRESS_STAGE, emitProgress } from "./progress-tracker.mjs";
 // Math/naming primitives live in dedupe.mjs — a standalone leaf both this file
@@ -44,6 +47,9 @@ import {
   resolveNameCollisions,
   mergeSimilarClusters,
 } from "./dedupe.mjs";
+
+/** A Pass 2 plan that moves nothing; `extra` overrides or adds fields. */
+export const emptyPlan = (extra) => ({ assignedToExisting: [], newGroups: [], skipped: [], ...extra });
 
 export { PROGRESS_PHASE, emitProgress };
 
@@ -204,7 +210,7 @@ export const embedBatch = async (inputs, opts = {}) => {
     emitProgress(onProgress, {
       phase: PROGRESS_PHASE.MODEL_LOAD,
       indeterminate: true,
-      message: "Loading local AI model...",
+      message: "Loading Built-in AI...",
     });
   }
   let alreadyRecreated = false;
@@ -392,7 +398,7 @@ const nameClusterWithTopic = async (members, opts = {}) => {
       emitProgress(onProgress, {
         phase: PROGRESS_PHASE.MODEL_LOAD,
         indeterminate: true,
-        message: "Loading topic naming model...",
+        message: "Naming groups...",
       });
     }
     const engine = await loadTopicEngine();
@@ -451,7 +457,7 @@ export const resetEnginesForTests = () => {
  */
 export const runPass2 = async (unmatched, rules, workspaceId, runContext = {}) => {
   const { signal, onProgress } = runContext || {};
-  const empty = { assignedToExisting: [], newGroups: [], skipped: [] };
+  const empty = emptyPlan();
   if (!unmatched || unmatched.length === 0) return empty;
   if (signal?.aborted) return { ...empty, aborted: true };
 
@@ -533,7 +539,7 @@ export const runPass2 = async (unmatched, rules, workspaceId, runContext = {}) =
   } catch (e) {
     if (signal?.aborted) return { ...empty, aborted: true };
     console.error(`${LOG} AI: failed to load embedding engine:`, e);
-    showToast("AI sorting unavailable - embedding model failed to load");
+    showToast("Built-in AI could not start. Your rules were still applied.");
     return { ...empty, failed: "embedding engine load failed" };
   }
 
@@ -677,8 +683,6 @@ export const runPass2 = async (unmatched, rules, workspaceId, runContext = {}) =
 // (homepage-style pages cluster together regardless of topic), so results are
 // quirkier than Ollama's — Preview Only lets the user rename before applying.
 
-const FRESH_CLUSTER_THRESHOLD = 0.55; // raw cosine — broader than existing-group matching
-const FRESH_MERGE_THRESHOLD = 0.40;   // 3rd-pass centroid-merge — looser than initial pairing
 const FRESH_MIN_CLUSTER_SIZE = 2;     // singletons demoted to skipped
 
 const nameClusterFromHostnames = (tabs) => {
@@ -755,12 +759,26 @@ const STOPWORDS = new Set([
   "best","top","latest","new","more","less","free","all","most","least","good","great",
 ]);
 
-const tokenizeForKeywords = (text) =>
-  text.toLowerCase()
-    .replace(/&[a-z]+;|&#\d+;/gi, " ")     // strip HTML entities
-    .replace(/[^\w\s'-]/g, " ")            // keep hyphens + apostrophes inside words
-    .split(/\s+/)
-    .filter((w) => w.length >= 3 && !STOPWORDS.has(w) && !/^\d+$/.test(w));
+const isKeyword = (word) => word.length >= 3 && !STOPWORDS.has(word) && !/^\d+$/.test(word);
+
+/**
+ * Collect words and short contiguous phrases within each title segment.
+ * Interior stopwords remain part of a phrase, but its endpoints carry signal.
+ */
+const collectTitleKeywords = (text, hostnameTokens, keywords) => {
+  const segments = text.toLowerCase().replace(/&[a-z]+;|&#\d+;/gi, " ").split(/[^\w\s'-]+/);
+  for (const segment of segments) {
+    const words = segment.trim().split(/\s+/);
+    for (let i = 0; i < words.length; i++) {
+      if (!isKeyword(words[i]) || hostnameTokens.has(words[i])) continue;
+      keywords.add(words[i]);
+      for (let j = i + 1; j < Math.min(words.length, i + 4); j++) {
+        if (hostnameTokens.has(words[j])) break;
+        if (isKeyword(words[j])) keywords.add(words.slice(i, j + 1).join(" "));
+      }
+    }
+  }
+};
 
 const parseTopicFromSnippet = (snippet) => {
   if (!snippet) return "";
@@ -768,44 +786,29 @@ const parseTopicFromSnippet = (snippet) => {
   return m ? m[1].trim() : "";
 };
 
-// Find words that recur across multiple distinct hostnames in the cluster.
-// Counting by HOSTNAME (not raw token frequency) prevents a chatty
-// single-site cluster from inflating its own brand into the cluster label.
-const extractClusterKeywords = (tabs, snippetByHostname) => {
+/**
+ * Choose a phrase or fallback keyword shared by at least half the hosts and
+ * at least two distinct hosts. Repeated tabs on one site count as one vote.
+ */
+const extractClusterKeyword = (tabs, snippetByHostname) => {
   const tokensByHostname = new Map();
-  for (const t of tabs) {
-    // Skip hostless tabs so they don't bucket under the empty-string fake host
-    // and inflate uniqueHosts (which would skew the minShare threshold).
-    const hostname = t.hostname;
+  for (const { hostname, title } of tabs) {
     if (!hostname) continue;
-    const topic = parseTopicFromSnippet(snippetByHostname.get(hostname));
-    const text = `${t.title || ""} ${topic}`;
-    const tokens = new Set(tokenizeForKeywords(text));
-    // Don't let a token win just because the brand IS the word (yugipedia
-    // tabs containing "yugipedia") — strip hostname-derived tokens so the
-    // shared content words dominate.
-    const hostBaseTokens = tokenizeForKeywords(hostname.replace(/\./g, " "));
-    for (const ht of hostBaseTokens) tokens.delete(ht);
-    if (!tokensByHostname.has(hostname)) tokensByHostname.set(hostname, new Set());
-    const acc = tokensByHostname.get(hostname);
-    for (const tok of tokens) acc.add(tok);
+    const keywords = tokensByHostname.get(hostname) ?? new Set();
+    const hostnameTokens = new Set(hostname.toLowerCase().split("."));
+    collectTitleKeywords(title || "", hostnameTokens, keywords);
+    collectTitleKeywords(parseTopicFromSnippet(snippetByHostname.get(hostname)), hostnameTokens, keywords);
+    tokensByHostname.set(hostname, keywords);
   }
-  const wordToHosts = new Map();
-  for (const [hostname, tokens] of tokensByHostname) {
-    for (const tok of tokens) {
-      if (!wordToHosts.has(tok)) wordToHosts.set(tok, new Set());
-      wordToHosts.get(tok).add(hostname);
-    }
+  const counts = new Map();
+  for (const keywords of tokensByHostname.values()) {
+    for (const keyword of keywords) counts.set(keyword, (counts.get(keyword) || 0) + 1);
   }
-  const uniqueHosts = tokensByHostname.size;
-  // Require the word to appear in at least min(half-the-hosts, 2) so it's a
-  // shared signal, not single-site noise.
-  const minShare = Math.max(2, Math.ceil(uniqueHosts / 2));
-  return [...wordToHosts.entries()]
-    .filter(([, hosts]) => hosts.size >= minShare)
-    .sort((a, b) => b[1].size - a[1].size)
-    .slice(0, 2)
-    .map(([word]) => word);
+  const minShare = Math.max(2, Math.ceil(tokensByHostname.size / 2));
+  const shared = [...counts].filter(([, count]) => count >= minShare);
+  shared.sort(([a, countA], [b, countB]) => countB - countA || b.length - a.length || a.localeCompare(b));
+  const phrase = shared.find(([keyword]) => keyword.includes(" "));
+  return (phrase ?? shared[0])?.[0] ?? "";
 };
 
 // Light Title-Case for arbitrary tokens that may already contain hyphens
@@ -819,27 +822,19 @@ const titleCaseToken = (s) =>
 //   3. intent label alone                 → "Reading"
 //   4. hostname stitch                    → "Github & Gitlab"
 const nameClusterFromSignals = (tabs, snippetByHostname) => {
-  // 1+3 — intent label from og:type majority
+  const hosts = new Set(tabs.map((tab) => tab.hostname));
   const intentCounts = new Map();
-  for (const t of tabs) {
-    const snip = snippetByHostname.get(t.hostname);
-    const ogType = parseOgTypeFromSnippet(snip);
-    const intent = intentFromOgType(ogType);
+  for (const host of hosts) {
+    const intent = intentFromOgType(parseOgTypeFromSnippet(snippetByHostname.get(host)));
     if (intent) intentCounts.set(intent, (intentCounts.get(intent) || 0) + 1);
   }
-  let intentName = null;
-  if (intentCounts.size > 0) {
-    const sorted = [...intentCounts.entries()].sort((a, b) => b[1] - a[1]);
-    const [topIntent, topCount] = sorted[0];
-    if (topCount >= Math.ceil(tabs.length / 2)) intentName = topIntent;
-  }
-  // 1+2 — keyword extraction from titles + [topic:] across distinct hostnames
-  const keywords = extractClusterKeywords(tabs, snippetByHostname);
-  if (keywords.length > 0 && intentName) {
-    return `${titleCaseToken(keywords[0])} ${intentName}`;
-  }
-  if (keywords.length > 0) {
-    return keywords.map(titleCaseToken).join(" ");
+  const [[topIntent, topCount = 0] = [], [, nextCount = 0] = []] =
+    [...intentCounts].sort((a, b) => b[1] - a[1]);
+  const intentName = topCount > nextCount && topCount >= Math.ceil(hosts.size / 2) ? topIntent : null;
+  const keyword = extractClusterKeyword(tabs, snippetByHostname);
+  if (keyword) {
+    const title = titleCaseToken(keyword);
+    return intentName ? `${title} ${intentName}` : title;
   }
   if (intentName) return intentName;
   // 4 — hostname stitch fallback
@@ -855,7 +850,7 @@ const nameClusterFromSignals = (tabs, snippetByHostname) => {
  * @param {Object} [runContext] - optional { workspaceId, signal, onProgress }
  */
 export const runPass2Fresh = async (tabs, runContext = {}) => {
-  const empty = { assignedToExisting: [], newGroups: [], skipped: [] };
+  const empty = emptyPlan();
   if (!tabs || tabs.length === 0) return empty;
   if (runContext?.signal?.aborted) return { ...empty, aborted: true };
 
@@ -919,81 +914,16 @@ export const runPass2Fresh = async (tabs, runContext = {}) => {
   } catch (e) {
     if (runContext?.signal?.aborted) return { ...empty, aborted: true };
     console.error(`${LOG} Local Fresh: embedding engine failed:`, e);
-    showToast("Local clustering unavailable - embedding model failed to load");
+    showToast("Built-in AI could not start. Nothing was moved.");
     return { ...empty, skipped: tabs, failed: "embedding engine load failed" };
   }
 
-  // Union-find over UNIQUE hostnames (same hostname always clusters together
-  // since they share an embedding — no point comparing per-tab).
-  const hostnames = [...hostToEmb.keys()];
-  const parent = Array.from({ length: hostnames.length }, (_, i) => i);
-  const find = (i) => (parent[i] === i ? i : (parent[i] = find(parent[i])));
-  const union = (i, j) => { parent[find(i)] = find(j); };
-
-  for (let i = 0; i < hostnames.length; i++) {
-    const a = hostToEmb.get(hostnames[i]);
-    for (let j = i + 1; j < hostnames.length; j++) {
-      const b = hostToEmb.get(hostnames[j]);
-      if (cosineSimilarity(a, b) >= FRESH_CLUSTER_THRESHOLD) union(i, j);
-    }
-  }
-
+  const memberships = await clusterFreshHostnames(hostToEmb, runContext?.signal);
+  if (!memberships || runContext?.signal?.aborted) return { ...empty, aborted: true };
   const hostnameToCluster = new Map();
-  for (let i = 0; i < hostnames.length; i++) {
-    hostnameToCluster.set(hostnames[i], find(i));
-  }
-
-  // ── 3rd pass: centroid-similarity merge ─────────────────────────────────────
-  // Tight per-pair clustering can over-fragment (similar clusters whose centroids
-  // never quite crossed the tight threshold); merge cluster pairs whose centroids
-  // hit a looser threshold instead — hierarchical-clustering-lite without full
-  // single-linkage bookkeeping.
-  const groupHostnamesByCluster = new Map(); // clusterId → [hostname, ...]
-  for (let i = 0; i < hostnames.length; i++) {
-    const cid = find(i);
-    if (!groupHostnamesByCluster.has(cid)) groupHostnamesByCluster.set(cid, []);
-    groupHostnamesByCluster.get(cid).push(hostnames[i]);
-  }
-  const centroids = new Map();
-  for (const [cid, hosts] of groupHostnamesByCluster) {
-    const embs = hosts.map((h) => hostToEmb.get(h)).filter(Boolean);
-    if (embs.length === 0) continue;
-    const avg = averageVectors(embs);
-    if (avg) centroids.set(cid, l2Normalize(avg));
-  }
-  const mergeCids = [...centroids.keys()];
-  const mergeParent = new Map(mergeCids.map((c) => [c, c]));
-  const findM = (c) => {
-    let r = c;
-    while (mergeParent.get(r) !== r) r = mergeParent.get(r);
-    let cur = c;
-    while (mergeParent.get(cur) !== r) {
-      const next = mergeParent.get(cur);
-      mergeParent.set(cur, r);
-      cur = next;
-    }
-    return r;
-  };
-  let mergedPairs = 0;
-  for (let i = 0; i < mergeCids.length; i++) {
-    const a = centroids.get(mergeCids[i]);
-    for (let j = i + 1; j < mergeCids.length; j++) {
-      const b = centroids.get(mergeCids[j]);
-      const sim = cosineSimilarity(a, b);
-      if (sim >= FRESH_MERGE_THRESHOLD && findM(mergeCids[i]) !== findM(mergeCids[j])) {
-        mergeParent.set(findM(mergeCids[i]), findM(mergeCids[j]));
-        mergedPairs++;
-      }
-    }
-  }
-  if (mergedPairs > 0) {
-    console.log(`${LOG} Local Fresh: merge pass linked ${mergedPairs} cluster pair(s) at centroid-sim ≥ ${FRESH_MERGE_THRESHOLD}`);
-    // Re-apply merge to hostname→cluster mapping
-    for (const h of hostnameToCluster.keys()) {
-      const oldCid = hostnameToCluster.get(h);
-      hostnameToCluster.set(h, findM(oldCid));
-    }
-  }
+  memberships.forEach((hosts, cid) => {
+    for (const host of hosts) hostnameToCluster.set(host, cid);
+  });
 
   // Bucket every input tab into its cluster (or skip if its hostname had no
   // embedding — e.g. about:* tabs).
@@ -1006,33 +936,20 @@ export const runPass2Fresh = async (tabs, runContext = {}) => {
     clusters.get(cid).push(t);
   }
 
-  // Demote singletons to skipped; attach each group's centroid (reusing hostToEmb, no
-  // new embedding calls) for the name-collision dedupe pass below.
   const rawGroups = [];
   for (const members of clusters.values()) {
     if (members.length < FRESH_MIN_CLUSTER_SIZE) {
       skipped.push(...members);
     } else {
-      const embs = members.map((t) => hostToEmb.get(t.hostname)).filter(Boolean);
-      const centroid = embs.length > 0 ? l2Normalize(averageVectors(embs)) : null;
       rawGroups.push({
         name: nameClusterFromSignals(members, snippetByHostname),
         tabs: members,
-        _centroid: centroid,
       });
     }
   }
 
-  // Name-dedupe: if hostname naming produced collisions (e.g. two Google-flavored
-  // clusters both named "Google"), merge content-similar groups or disambiguate ones
-  // that just share a name coincidentally.
-  const newGroups = resolveNameCollisions(rawGroups, {
-    getCentroid: (g) => g._centroid || null,
-    threshold: CONFIG.NAME_COLLISION_MERGE_THRESHOLD,
-  }).map(({ _centroid, ...g }) => g);
-  if (newGroups.length !== rawGroups.length) {
-    console.log(`${LOG} Local Fresh: name-collision dedupe collapsed ${rawGroups.length} → ${newGroups.length} cluster(s)`);
-  }
+  // Disambiguate names without changing the vetted memberships.
+  const newGroups = resolveNameCollisions(rawGroups, { getCentroid: () => null });
 
   console.log(
     `${LOG} Local Fresh: ${newGroups.length} cluster(s), ${skipped.length} singleton(s)/no-host tab(s) skipped`
@@ -1101,7 +1018,7 @@ const openZenEditModalForGroup = (groupEl) => {
   try {
     const tgm = window.gBrowser?.tabGroupMenu;
     if (tgm) {
-      if (typeof tgm.openEditModal === "function") { tgm.openEditModal(groupEl); return true; }
+      if (typeof tgm.openEditModal === "function") { tgm.openEditModal(groupEl); return true; } // dupe:allow JS typeof operator tag
       if (typeof tgm.openCreate === "function")    { tgm.openCreate(groupEl); return true; }
     }
     // Generic last-resort: click the group's label to invoke the inline rename, if any.
@@ -1113,17 +1030,28 @@ const openZenEditModalForGroup = (groupEl) => {
   return false;
 };
 
-export const applyPass2 = (pass2Result, workspaceId, rules) => {
-  const existingBehavior = getAIExistingBehavior();
-  const newGroupBehavior = getAINewGroupBehavior();
+/**
+ * Move eligible tabs, then persist rule changes against the current pref.
+ * Brainstorm requires individual approvals tied to the reviewed rules snapshot.
+ */
+export const applyPass2 = (pass2Result, workspaceId, rules, { policy, canSaveApprovedRules } = {}) => {
+  const reviewed = policy === BRAINSTORM_REVIEW_POLICY;
+  const approvals = reviewed ? pass2Result.ruleApprovals : null;
+  const existingBehavior = reviewed ? "" : getAIExistingBehavior();
+  const newGroupBehavior = reviewed ? "" : getAINewGroupBehavior();
 
   let movedToExisting = 0;
   let rulesGrown = 0;
   let titleTermsGrown = 0;
   let newGroupsCreated = 0;
   let newRulesCreated = 0;
-  const rulePatches = Array.isArray(pass2Result.rulePatches) ? pass2Result.rulePatches : [];
+  const rulePatches = !reviewed && Array.isArray(pass2Result.rulePatches) ? pass2Result.rulePatches : [];
   const isAutoAdd = newGroupBehavior === DEFAULT_AI_NEW_GROUP_BEHAVIOR;
+  // Prompt mode uses Zen's edit dialog with no preview modal, so avoid unreviewed domain writes.
+  const canSaveExistingDomain =
+    existingBehavior === DEFAULT_AI_EXISTING_BEHAVIOR && newGroupBehavior !== "prompt";
+  const savesDomain = (name, { hostname, url }) =>
+    Boolean(hostname && isHttpUrl(url) && (canSaveExistingDomain || approvals?.existingDomains?.get(name)?.has(hostname)));
   const domainAdditions = [];
   const newRuleAdditions = [];
 
@@ -1156,7 +1084,7 @@ export const applyPass2 = (pass2Result, workspaceId, rules) => {
       if (!isSavedRule || bufferedTabs.has(tab)) continue;
       bufferedTabs.add(tab);
       if (!missingRuleBuckets.has(a.groupName)) missingRuleBuckets.set(a.groupName, []);
-      missingRuleBuckets.get(a.groupName).push({ tab, hostname: a.tabInfo?.hostname || "" });
+      missingRuleBuckets.get(a.groupName).push({ tab, hostname: a.tabInfo.hostname, url: a.tabInfo.url });
       continue;
     }
     try {
@@ -1167,7 +1095,7 @@ export const applyPass2 = (pass2Result, workspaceId, rules) => {
         gBrowser.moveTabToExistingGroup(tab, groupEl);
         movedToExisting++;
       }
-      if (isSavedRule && existingBehavior === DEFAULT_AI_EXISTING_BEHAVIOR && a.tabInfo?.hostname) {
+      if (isSavedRule && savesDomain(a.groupName, a.tabInfo)) {
         domainAdditions.push({ groupName: a.groupName, hostname: a.tabInfo.hostname });
       }
     } catch (e) {
@@ -1196,10 +1124,8 @@ export const applyPass2 = (pass2Result, workspaceId, rules) => {
         continue;
       }
       movedToExisting += entries.length;
-      if (existingBehavior === DEFAULT_AI_EXISTING_BEHAVIOR) {
-        for (const { hostname } of entries) {
-          if (hostname) domainAdditions.push({ groupName, hostname });
-        }
+      for (const entry of entries) {
+        if (savesDomain(groupName, entry)) domainAdditions.push({ groupName, hostname: entry.hostname });
       }
     } catch (e) {
       console.error(`${LOG} AI: failed to create missing rule group "${groupName}":`, e);
@@ -1214,7 +1140,10 @@ export const applyPass2 = (pass2Result, workspaceId, rules) => {
     );
     if (survivingEntries.length === 0) continue;
     const tabs = survivingEntries.map((t) => t._tab);
-    const hostnames = [...new Set(survivingEntries.map((t) => t.hostname).filter(Boolean))];
+    const approvedHosts = approvals?.newRules?.get(cluster.name);
+    const hostnames = [...new Set(survivingEntries.filter(({ hostname, url }) =>
+      hostname && isHttpUrl(url) && (isAutoAdd || approvedHosts?.has(hostname))
+    ).map(({ hostname }) => hostname))];
 
     const existingGroup = findGroupByLabel(cluster.name, workspaceId);
     if (existingGroup?.isConnected) {
@@ -1227,7 +1156,7 @@ export const applyPass2 = (pass2Result, workspaceId, rules) => {
           }
         }
         if (wasCollapsed) collapseGroup(existingGroup);
-        if (isAutoAdd && hostnames.length > 0) {
+        if (hostnames.length > 0) {
           const existingColor = isZenColorName(existingGroup.color) ? existingGroup.color : null;
           newRuleAdditions.push({ name: cluster.name, hostnames, color: existingColor });
         }
@@ -1263,7 +1192,7 @@ export const applyPass2 = (pass2Result, workspaceId, rules) => {
       }
       newGroupsCreated++;
 
-      if (isAutoAdd && hostnames.length > 0) {
+      if (hostnames.length > 0) {
         // Include the chosen color so syncAllGroupColors keeps it on future tidy-clicks.
         newRuleAdditions.push({ name: cluster.name, hostnames, color });
       } else if (newGroupBehavior === "prompt") {
@@ -1280,7 +1209,11 @@ export const applyPass2 = (pass2Result, workspaceId, rules) => {
   // 3. Apply incremental rule patches against a fresh pref snapshot so edits
   // and incomplete draft rows made in Settings mid-flight are preserved, and
   // caller-owned arrays (including DEFAULT_RULES) are never mutated.
-  if (domainAdditions.length > 0 || newRuleAdditions.length > 0 || rulePatches.length > 0) {
+  // Preview Only never writes rules, even when a rename moves tabs into a saved one.
+  const mayWrite = newGroupBehavior !== IDENTIFY_ONLY_BEHAVIOR && (!reviewed || (approvals &&
+    canSaveApprovedRules?.() !== false &&
+    Services.prefs.getStringPref(CONFIG.RULES_PREF, "") === approvals.rulesSnapshot));
+  if (mayWrite && (domainAdditions.length > 0 || newRuleAdditions.length > 0 || rulePatches.length > 0)) {
     const freshFromPref = readRulesPref({ keepIncomplete: true });
     const freshRules = freshFromPref
       ? freshFromPref.map(cloneRule)
@@ -1302,7 +1235,7 @@ export const applyPass2 = (pass2Result, workspaceId, rules) => {
         freshUsedColors.add(chosenColor);
         freshRules.push({ name, domains: [...hostnames], color: chosenColor });
         newRulesCreated++;
-      } else {
+      } else if (!reviewed) {
         for (const hostname of hostnames) {
           if (addDomainToRule(name, hostname, freshRules)) rulesGrown++;
         }

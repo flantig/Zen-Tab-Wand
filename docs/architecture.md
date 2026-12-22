@@ -44,7 +44,6 @@ The same `auto-organize.uc.mjs` is loaded into two different documents by Sine:
                   │     └── openEmojiPopover()       ──▶ emoji-picker.mjs
                   ├── buildBackupRestoreSection() ──▶ widget.mjs
                   ├── tagSeparatorContainers()
-                  ├── injectSectionDescriptions()
                   ├── setupEnginePrefObserver()
                   └── updateConditionalFields()
 ```
@@ -100,12 +99,12 @@ When the user clicks the wand button, `handleOrganizeClick` runs:
 1. **wiggle** — CSS animation on the wand for feedback
 2. **consolidate duplicates** (groups.mjs) — merge multiple tab-groups with the same label into the first
 3. **load rules + skip-domains** (rules.mjs) — pref > rules.json > defaults; separate `readSkipDomainsPref()` for the skip list
-4. **dissolve stale groups** (groups.mjs) — any tab-group whose name isn't in the current rule set gets its tabs ungrouped via `gBrowser.ungroupTab` then DOM-moved to the top of the workspace; the empty group is removed
+4. **dissolve stale groups** (groups.mjs, opt-in per AI off/on, never in fresh-like modes, collapsed groups kept by default) - any tab-group whose name isn't in the current rule set gets its tabs ungrouped via `gBrowser.ungroupTab` then DOM-moved to the top of the workspace; the empty group is removed
 5. **enumerate eligible tabs** (tabs.mjs) — non-pinned, non-empty, in the current workspace
 6. **skip-domain parking** — any tab whose hostname matches a pattern in the skip list is ungrouped + parked at the top via `moveTabsToTop`, then excluded from the rest of the pipeline
 7. **runPass1** (pass1.mjs) — assign each remaining tab a target group via first-match-wins
 8. **applyPass1** (pass1.mjs) — move tabs into their target groups; create new groups when needed (skipped in fresh-like AI modes since Pass 2 will reclassify everything)
-9. **strict-rule ejection** (opt-in via the `strict-rules` pref) — after `applyPass1`, any unmatched tab that's still inside a rule-named group is ungrouped + parked at the top via `moveTabsToTop`
+9. **strict-rule ejection** (opt-in via the `strict-rules` pref) - after `applyPass1`, any unmatched tab that's still inside a rule-named group (not an unruled one) is ungrouped + parked at the top via `moveTabsToTop`
 
 Then, if the AI engine is set to anything other than `"off"`:
 

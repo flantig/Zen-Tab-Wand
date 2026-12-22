@@ -223,14 +223,14 @@ describe("createProgressTracker state machine", () => {
 
     // Late MODEL_LOAD or indeterminate OLLAMA never drops ratio or flips indeterminate.
     const ratioBeforeLoad = emitted[emitted.length - 1].ratio;
-    tracker.update({ phase: PROGRESS_PHASE.MODEL_LOAD, indeterminate: true, message: "Loading topic naming model..." });
+    tracker.update({ phase: PROGRESS_PHASE.MODEL_LOAD, indeterminate: true, message: "Naming groups..." });
     assert.equal(emitted[emitted.length - 1].indeterminate, false);
     assert.equal(emitted[emitted.length - 1].ratio, ratioBeforeLoad);
-    assert.equal(emitted[emitted.length - 1].tooltip, "Loading topic naming model - click to cancel");
+    assert.equal(emitted[emitted.length - 1].tooltip, "Naming groups - click to cancel");
 
     // Tail stages map into [0.92, 0.99] of AI span and complete lands on 1.0.
-    tracker.update({ phase: PROGRESS_PHASE.OLLAMA, stage: PROGRESS_STAGE.MERGE, completed: 1, total: 2, message: "Merging similar categories..." });
-    tracker.update({ phase: PROGRESS_PHASE.OLLAMA, stage: PROGRESS_STAGE.TITLE_LEARNING, completed: 1, total: 1, message: "Proposing title rules..." });
+    tracker.update({ phase: PROGRESS_PHASE.OLLAMA, stage: PROGRESS_STAGE.MERGE, completed: 1, total: 2, message: "Combining similar groups..." });
+    tracker.update({ phase: PROGRESS_PHASE.OLLAMA, stage: PROGRESS_STAGE.TITLE_LEARNING, completed: 1, total: 1, message: "Suggesting title keywords..." });
     tracker.complete();
 
     const final = emitted[emitted.length - 1];
@@ -254,7 +254,7 @@ describe("createProgressTracker state machine", () => {
 
     tracker.start();
     assert.equal(emitted[0].ratio, 0);
-    assert.equal(emitted[0].tooltip, "Classifying 3 tabs - click to cancel");
+    assert.equal(emitted[0].tooltip, "Checking 3 tabs - click to cancel");
 
     // 3 unmatched tabs + 7 existing-group reference inputs = 10 embedding units total.
     tracker.update({
@@ -265,7 +265,7 @@ describe("createProgressTracker state machine", () => {
       tabsCompleted: 3,
       tabsTotal: 3,
     });
-    assert.equal(emitted[emitted.length - 1].tooltip, "Classifying 3 / 3 tabs - click to cancel");
+    assert.equal(emitted[emitted.length - 1].tooltip, "Checking 3 / 3 tabs - click to cancel");
 
     tracker.update({
       phase: PROGRESS_PHASE.EMBEDDING,
@@ -276,7 +276,7 @@ describe("createProgressTracker state machine", () => {
       tabsTotal: 3,
     });
     const afterExisting = emitted[emitted.length - 1];
-    assert.equal(afterExisting.tooltip, "Classifying 3 / 3 tabs - click to cancel");
+    assert.equal(afterExisting.tooltip, "Checking 3 / 3 tabs - click to cancel");
     assert.ok(afterExisting.ratio > 0.9);
 
     // Coalescing drops duplicate consecutive updates with identical ratioPct and tooltip.
@@ -292,7 +292,7 @@ describe("createProgressTracker state machine", () => {
     assert.equal(emitted.length, countBeforeDup);
 
     tracker.complete();
-    assert.equal(emitted[emitted.length - 1].tooltip, "Classified 3 / 3 tabs");
+    assert.equal(emitted[emitted.length - 1].tooltip, "Checked 3 / 3 tabs");
     tracker.complete({ applied: true });
     assert.equal(emitted[emitted.length - 1].tooltip, "Sorted 3 / 3 tabs");
   });
@@ -368,12 +368,12 @@ describe("createProgressTracker state machine", () => {
     tracker.update({ phase: PROGRESS_PHASE.OLLAMA, stage: PROGRESS_STAGE.CLASSIFY, completed: 1, total: 2 });
     assert.equal(emitted[emitted.length - 1].tooltip, "Sorting 2 / 3 tabs - click to cancel");
 
-    tracker.update({ phase: PROGRESS_PHASE.MODEL_LOAD, indeterminate: true, message: "Loading topic naming model..." });
-    assert.equal(emitted[emitted.length - 1].tooltip, "Loading topic naming model - click to cancel");
+    tracker.update({ phase: PROGRESS_PHASE.MODEL_LOAD, indeterminate: true, message: "Naming groups..." });
+    assert.equal(emitted[emitted.length - 1].tooltip, "Naming groups - click to cancel");
 
-    tracker.update({ phase: PROGRESS_PHASE.OLLAMA, stage: PROGRESS_STAGE.MERGE, completed: 1, total: 1, message: "Merging similar categories..." });
+    tracker.update({ phase: PROGRESS_PHASE.OLLAMA, stage: PROGRESS_STAGE.MERGE, completed: 1, total: 1, message: "Combining similar groups..." });
     const countBeforeDup = emitted.length;
-    tracker.update({ phase: PROGRESS_PHASE.OLLAMA, stage: PROGRESS_STAGE.MERGE, completed: 1, total: 1, message: "Merging similar categories..." });
+    tracker.update({ phase: PROGRESS_PHASE.OLLAMA, stage: PROGRESS_STAGE.MERGE, completed: 1, total: 1, message: "Combining similar groups..." });
     assert.equal(emitted.length, countBeforeDup);
 
     // complete() and dwellCompletion() are no-ops in indeterminate mode.
@@ -429,12 +429,12 @@ describe("handleOrganizeClick progress lifecycle", () => {
       assert.ok(states[i].ratio >= states[i - 1].ratio);
     }
 
-    // Local AI cold topic-model load emits "Loading topic naming model - click to cancel"
+    // Local AI cold topic-model load emits "Naming groups - click to cancel"
     // without dropping high-water ratio. Return orthogonal embeddings for Dev vs new tabs
     // so the new tabs form a fresh cluster that invokes topic naming.
     const localStates = setupLocalHobbyRun(env, prefs, btn);
     await handleOrganizeClick({ now: () => 2000 });
-    assert.ok(localStates.some((s) => s.tooltip === "Loading topic naming model - click to cancel"));
+    assert.ok(localStates.some((s) => s.tooltip === "Naming groups - click to cancel"));
     for (let i = 1; i < localStates.length; i++) {
       assert.ok(localStates[i].ratio >= localStates[i - 1].ratio);
     }
@@ -535,15 +535,15 @@ describe("handleOrganizeClick progress lifecycle", () => {
     const dialog1 = await waitForDialog(dialogs, 1);
     assert.equal(btn.getAttribute("data-zao-progress-state"), null);
 
-    // Toggle the first group card to skipped so Re-assign buttons enable, then click "Re-assign to existing".
-    const groupCard = dialog1.querySelector('[role="button"]');
+    // Toggle the first group row to skipped so Re-assign buttons enable, then click "Existing groups".
+    const groupCard = dialog1.querySelector(".pm-row-toggle");
     assert.ok(groupCard);
     groupCard.dispatchEvent({ type: "click", target: groupCard });
 
     const countBeforeReassign = statesCancel.length;
     globalThis.fetch = makeStreamFetch({ 0: "Dev", 1: "Dev" });
     const buttons = dialog1.querySelectorAll("button");
-    const reassignExistingBtn = buttons.find((b) => /Re-assign to existing/i.test(b.textContent || ""));
+    const reassignExistingBtn = buttons.find((b) => /^Existing groups$/i.test(b.textContent || ""));
     assert.ok(reassignExistingBtn);
     reassignExistingBtn.dispatchEvent({ type: "click", target: reassignExistingBtn });
     await new Promise((resolve) => setTimeout(resolve, 25));
@@ -551,7 +551,7 @@ describe("handleOrganizeClick progress lifecycle", () => {
     // Scoped Re-assign ran progress for pending tabs and cleared wand back to idle while modal stayed open.
     assert.ok(statesCancel.length > countBeforeReassign);
     const reassignStates = statesCancel.slice(countBeforeReassign);
-    assert.ok(reassignStates.some((s) => s.tooltip.includes("Classifying")));
+    assert.ok(reassignStates.some((s) => s.tooltip.includes("Checking")));
     assert.equal(btn.getAttribute("data-zao-progress-state"), null);
 
     // Click Cancel on the modal: complete() must NOT fire.
@@ -571,7 +571,7 @@ describe("handleOrganizeClick progress lifecycle", () => {
     }
     const dialog2 = dialogs[1];
     assert.equal(btn.getAttribute("data-zao-progress-state"), null);
-    const applyBtn = dialog2.querySelectorAll("button").find((b) => /^Apply$/i.test(b.textContent || ""));
+    const applyBtn = dialog2.querySelectorAll("button").find((b) => /^Apply\b/i.test(b.textContent || ""));
     assert.ok(applyBtn);
     applyBtn.dispatchEvent({ type: "click", target: applyBtn });
     await applyRun;
@@ -699,7 +699,7 @@ describe("handleOrganizeClick progress lifecycle", () => {
     const t1 = performance.now();
     await handleOrganizeClick({ now: () => 2000 });
     assert.ok(performance.now() - t1 < 120);
-    assert.ok(localStates.some((s) => s.tooltip === "Loading topic naming model - click to cancel"));
+    assert.ok(localStates.some((s) => s.tooltip === "Naming groups - click to cancel"));
     for (const s of localStates) {
       assert.equal(s.state, "indeterminate");
       assert.notEqual(s.ratio, 1);
@@ -731,24 +731,24 @@ describe("handleOrganizeClick progress lifecycle", () => {
     assert.equal(btn.getAttribute("data-zao-progress-state"), null);
 
     // Skip the group and trigger Re-assign to verify indeterminate Re-assign progress.
-    const groupCard = dialog.querySelector('[role="button"]');
+    const groupCard = dialog.querySelector(".pm-row-toggle");
     groupCard.dispatchEvent({ type: "click", target: groupCard });
 
     const countBeforeReassign = states.length;
     globalThis.fetch = makeStreamFetch({ 0: "Science", 1: "Science" });
     const buttons = dialog.querySelectorAll("button");
-    const reassignBtn = buttons.find((b) => /Re-assign to new/i.test(b.textContent || ""));
+    const reassignBtn = buttons.find((b) => /^New groups$/i.test(b.textContent || ""));
     reassignBtn.dispatchEvent({ type: "click", target: reassignBtn });
     await new Promise((resolve) => setTimeout(resolve, 25));
 
     const reassignStates = states.slice(countBeforeReassign);
-    assert.ok(reassignStates.some((s) => s.tooltip.includes("Classifying")));
+    assert.ok(reassignStates.some((s) => s.tooltip.includes("Checking")));
     for (const s of reassignStates) {
       assert.equal(s.state, "indeterminate");
     }
     assert.equal(btn.getAttribute("data-zao-progress-state"), null);
 
-    const applyBtn = dialog.querySelectorAll("button").find((b) => /^Apply$/i.test(b.textContent || ""));
+    const applyBtn = dialog.querySelectorAll("button").find((b) => /^Apply\b/i.test(b.textContent || ""));
     const tApply = performance.now();
     applyBtn.dispatchEvent({ type: "click", target: applyBtn });
     await runPromise;

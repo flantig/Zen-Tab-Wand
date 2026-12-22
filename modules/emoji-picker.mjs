@@ -3,6 +3,7 @@
 import { h } from "./config.mjs";
 import { mountAnchoredPopover } from "./color-picker.mjs";
 import { findCustomIcon, readCustomIconsPref } from "./custom-icons.mjs";
+import { svgIcon } from "./svg-icons.mjs";
 
 const EMOJI_SETS = [
   ["Work", "💼", "📌", "📊", "📈", "📉", "🧾", "📝", "📅", "📬", "✅", "⚙️", "🔒", "📋", "📎", "🗂️", "📁", "📇", "📑", "🗓️", "⏰", "⌛", "📣", "🏷️", "🔖", "✉️", "🕒", "📤"],
@@ -318,7 +319,7 @@ export const updateIconButtonAppearance = (button, icon) => {
   let label = "";
   button.replaceChildren();
   if (value) label = appendIconNode(button, value);
-  if (!value || label === null) button.textContent = "◇";
+  if (!value || label === null) button.appendChild(svgIcon("diamond"));
   const hasIcon = Boolean(value && label !== null);
   button.classList.toggle("zao-icon-empty", !hasIcon);
   button.title = hasIcon ? `Icon: ${label || value}` : "Pick an icon";

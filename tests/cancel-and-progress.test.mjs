@@ -121,7 +121,7 @@ const assertIdleWand = (btn, sep, { initialized = true } = {}) => {
   assert.equal(btn.style.getPropertyValue("--zao-progress-ratio"), "");
   assert.equal(
     btn.getAttribute("tooltiptext"),
-    initialized ? "Auto Organize Tabs (domain rules + AI fallback)" : null,
+    initialized ? "Zen Tab Wand: sort tabs" : null,
   );
   assert.equal(btn.getAttribute("aria-busy"), null);
   if (sep) {
@@ -354,13 +354,13 @@ describe("single-flight guard, double-click grace, and live progress wiring", ()
     assert.equal(getActiveRun().cancelling, true);
     assertIdleWand(btnA, sepA);
     assertIdleWand(btnB, null, { initialized: false });
-    assert.deepEqual(toasts, ["Cancelled organize in another workspace"]);
+    assert.deepEqual(toasts, ["Stopped sorting in another workspace"]);
 
     // Clicking again while still cancelling shows feedback without duplicating
     // the cross-workspace cancel toast or starting a concurrent run.
     await handleOrganizeClick({ now: () => 1500 });
     assert.deepEqual(toasts, [
-      "Cancelled organize in another workspace",
+      "Stopped sorting in another workspace",
       "Still cancelling...",
     ]);
 
@@ -569,7 +569,7 @@ describe("single-flight guard, double-click grace, and live progress wiring", ()
     );
 
     await handleOrganizeClick({ now: () => 2000 });
-    assert.ok(tooltips.some((tip) => tip === "Merging similar categories with Ollama - click to cancel"));
+    assert.ok(tooltips.some((tip) => tip === "Combining similar groups with Ollama - click to cancel"));
     assertIdleWand(btnA);
   });
 });

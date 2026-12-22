@@ -99,6 +99,8 @@ const CONDITIONAL_ROW_KEYS = [
   "ollamaHost",
   "ollamaModel",
   "ollamaWarmup",
+  "ollamaBatchSize",
+  "ollamaSharedNames",
   "localBatchSize",
 ];
 
@@ -112,6 +114,8 @@ const EXPECT_VISIBLE = {
     "ollamaHost",
     "ollamaModel",
     "ollamaWarmup",
+    "ollamaBatchSize",
+    "ollamaSharedNames",
   ],
 };
 
@@ -142,6 +146,9 @@ describe("ai-engine-fields visibility matrix", () => {
     assert.equal(getAIEngineFieldVisibility("local").localBatchSize, true);
     assert.equal(getAIEngineFieldVisibility("ollama").localBatchSize, false);
     assert.equal(getAIEngineFieldVisibility("off").localBatchSize, false);
+    assert.equal(getAIEngineFieldVisibility("ollama").ollamaBatchSize, true);
+    assert.equal(getAIEngineFieldVisibility("local").ollamaBatchSize, false);
+    assert.equal(getAIEngineFieldVisibility("off").ollamaBatchSize, false);
 
     applyAIEngineFieldVisibility(rows, "mystery-engine");
     assertVisibilityState(rows, "mystery-engine");
@@ -162,7 +169,7 @@ describe("ai-engine-fields new-group behavior helpers", () => {
   it("returns allowed sets for valid engines and null for unknown/prototype keys", () => {
     assert.deepEqual(
       [...getAllowedNewGroupOptions("local")],
-      [DEFAULT_AI_NEW_GROUP_BEHAVIOR, "transient", "fresh-categories"],
+      [DEFAULT_AI_NEW_GROUP_BEHAVIOR, "transient", "fresh-categories", "identify-only"],
     );
     assert.deepEqual(
       [...getAllowedNewGroupOptions("ollama")],
@@ -172,6 +179,7 @@ describe("ai-engine-fields new-group behavior helpers", () => {
         "prompt",
         "fresh-categories",
         "identify-only",
+        "brainstorm",
       ],
     );
     for (const bad of ["off", "", null, undefined, "toString", "constructor", "__proto__"]) {
@@ -179,12 +187,9 @@ describe("ai-engine-fields new-group behavior helpers", () => {
     }
   });
 
-  it("coerces Ollama-only choices under local and preserves valid choices under ollama/off", () => {
+  it("coerces Ollama-only prompt choice under local and preserves valid choices under ollama/off", () => {
     assert.equal(getEffectiveNewGroupBehavior("local", "prompt"), DEFAULT_AI_NEW_GROUP_BEHAVIOR);
-    assert.equal(
-      getEffectiveNewGroupBehavior("local", "identify-only"),
-      DEFAULT_AI_NEW_GROUP_BEHAVIOR,
-    );
+    assert.equal(getEffectiveNewGroupBehavior("local", "identify-only"), "identify-only");
     assert.equal(getEffectiveNewGroupBehavior("local", "transient"), "transient");
     assert.equal(getEffectiveNewGroupBehavior("local", "fresh-categories"), "fresh-categories");
 
@@ -287,16 +292,16 @@ describe("updateConditionalFields regression", () => {
     t.after(restore);
 
     const engineDropdown = makeFakeDropdown("off", [
-      ["off", "None"],
-      ["local", "Local -- Built-in model"],
+      ["off", "Off"],
+      ["local", "Built-in AI"],
       ["ollama", "Ollama -- External model"],
     ]);
     const newGroupOptions = [
-      [DEFAULT_AI_NEW_GROUP_BEHAVIOR, "Preview + Save Rule"],
-      ["transient", "Group Once"],
-      ["prompt", "Zen Edit Prompt"],
-      ["fresh-categories", "Fresh Rebuild"],
-      ["identify-only", "Preview Only"],
+      [DEFAULT_AI_NEW_GROUP_BEHAVIOR, "Review & save rule"],
+      ["transient", "Group once"],
+      ["prompt", "Zen edit dialog"],
+      ["fresh-categories", "Auto-Tidy"],
+      ["identify-only", "Auto-Tidy with preview"],
     ];
     const newGroupDropdown = makeFakeDropdown("prompt", newGroupOptions);
     const newGroupSelect = makeFakeSelect(
@@ -314,6 +319,10 @@ describe("updateConditionalFields regression", () => {
       ollamaHost: makeFakeRow(),
       ollamaModel: makeFakeRow(),
       ollamaWarmup: makeFakeRow(),
+      ollamaBatchSize: makeFakeRow(),
+      ollamaSharedNames: makeFakeRow(),
+      ollamaSharedNames: makeFakeRow(),
+      ollamaSharedNames: makeFakeRow(),
       localBatchSize: makeFakeRow(),
     };
     const dialog = makeFakeDialog({
@@ -324,6 +333,10 @@ describe("updateConditionalFields regression", () => {
       [CONFIG.AI_OLLAMA_HOST_PREF]: rows.ollamaHost,
       [CONFIG.AI_OLLAMA_MODEL_PREF]: rows.ollamaModel,
       [CONFIG.AI_OLLAMA_WARMUP_PREF]: rows.ollamaWarmup,
+      [CONFIG.AI_OLLAMA_BATCH_SIZE_PREF]: rows.ollamaBatchSize,
+      [CONFIG.AI_OLLAMA_SHARED_NAMES_LIMIT_PREF]: rows.ollamaSharedNames,
+      [CONFIG.AI_OLLAMA_SHARED_NAMES_LIMIT_PREF]: rows.ollamaSharedNames,
+      [CONFIG.AI_OLLAMA_SHARED_NAMES_LIMIT_PREF]: rows.ollamaSharedNames,
       [CONFIG.AI_LOCAL_BATCH_SIZE_PREF]: rows.localBatchSize,
     });
 
@@ -344,7 +357,7 @@ describe("updateConditionalFields regression", () => {
 
       // dupe:allow ARIA attribute name under test
       const ARIA_HIDDEN = "aria-hidden";
-      const ollamaOnly = new Set(["prompt", "identify-only"]);
+      const ollamaOnly = new Set(["prompt"]);
       const expectedSelected = [];
       for (const item of newGroupDropdown.items) {
         const value = item.dataset.value;
@@ -420,10 +433,10 @@ describe("updateConditionalFields regression", () => {
     prefs.setStringPref(CONFIG.AI_ENGINE_PREF, "ollama");
     assertNewGroupState("ollama", "prompt", "prompt");
 
-    // Repeat ollama -> local -> ollama with "identify-only".
+    // Repeat ollama -> local -> ollama with "identify-only" (now allowed under local).
     prefs.setStringPref(CONFIG.AI_NEW_GROUP_BEHAVIOR_PREF, "identify-only");
     prefs.setStringPref(CONFIG.AI_ENGINE_PREF, "local");
-    assertNewGroupState("local", DEFAULT_AI_NEW_GROUP_BEHAVIOR, "identify-only");
+    assertNewGroupState("local", "identify-only", "identify-only");
 
     prefs.setStringPref(CONFIG.AI_ENGINE_PREF, "ollama");
     assertNewGroupState("ollama", "identify-only", "identify-only");

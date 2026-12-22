@@ -13,7 +13,7 @@ Everything that pokes at `<tab-group>` elements: lookup, color application, diss
 | `clearGroupColor(groupEl)` | Strips our inline overrides. |
 | `syncAllGroupColors(workspaceId, rules, root = document)` | Walks every rule-matched group in the workspace/root and either applies its rule appearance or toggles `.zao-minimal` (when minimal-style pref is on). |
 | `moveUngroupedToTop(workspaceId)` | Pushes any remaining ungrouped tab to the top of the workspace's `tabsContainer`, preserving relative DOM order. |
-| `dissolveStaleGroups(workspaceId, rules)` | Moves tabs out of any group whose label isn't in the rules, then removes the empty group. Runs BEFORE Pass 1. |
+| `dissolveStaleGroups(workspaceId, rules, { keepCollapsed })` | Moves tabs out of any group whose label isn't in the rules, then removes the empty group. `keepCollapsed` skips collapsed groups. Runs BEFORE Pass 1, only when a break-up pref asks for it. |
 | `consolidateDuplicateGroups(workspaceId)` | Merges multiple groups sharing a label into the first; removes the empty duplicates. Runs FIRST so `findExistingGroup` sees a deduplicated state. |
 | `sortRuleGroupsInSidebar(workspaceId, rules, opts?)` | Orders direct rule-matched `<tab-group>` folders in `tabsContainer` to match `rules[]` row order, directly below top ungrouped tabs and ahead of non-rule groups and `#tabbrowser-arrowscrollbox-periphery`. |
 | `sortTabsInRuleGroups(workspaceId, rules, opts?)` | Orders tabs (and split-view wrappers) inside each rule-matched `<tab-group>`'s `.tab-group-container` by `getOrderedMatches(rule)`, preserving `.zen-tab-group-start`, label/overflow chrome, nested `zen-glance-tab`s, and collapse state. |
@@ -42,7 +42,7 @@ For hex, the setter would write `var(--tab-group-color-#abc)` which is undefined
 
 ## Stale group cleanup is destructive
 
-`dissolveStaleGroups` removes any group whose label doesn't match a rule — including user-created ones the user might want to keep. To protect a manual group, add a same-named row to the rules table (the domains array can stay empty).
+`dissolveStaleGroups` removes any group whose label doesn't match a rule, including user-created ones, so it is off by default. With it on, a manual group is protected by keeping it collapsed (default) or by a same-named rule row.
 
 ## Why a "consolidate" pass exists
 

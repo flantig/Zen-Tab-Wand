@@ -8,6 +8,7 @@
 //   Tier 3 (uncached fallback): ""
 
 import { PROGRESS_PHASE } from "./progress-tracker.mjs";
+import { isHttpUrl } from "./preview-plan.mjs";
 
 export const SNIPPET_MAX_CHARS = 400;
 
@@ -17,8 +18,7 @@ const PLACES_MODULE_URI = "resource://gre/modules/PlacesUtils.sys.mjs";
 
 const cleanText = (value) => String(value ?? "").replace(/\s+/g, " ").trim();
 
-const isHttpUrl = (url) =>
-  typeof url === "string" && (url.startsWith("http://") || url.startsWith("https://"));
+export { isHttpUrl };
 
 // Distinguish tab info wrappers ({ _tab, url, title, hostname }) from raw <tab> elements.
 const isTabInfo = (input) =>

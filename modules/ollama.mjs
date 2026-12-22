@@ -6,10 +6,19 @@
 // re-clusters everything; powers Fresh Rebuild / Preview Only).
 
 import { CONFIG, LOG } from "./config.mjs";
-import { getOllamaHost, getOllamaModel, isLocalAIAcknowledged } from "./rules.mjs";
+import {
+  getOllamaBatchSize,
+  getOllamaSharedNamesLimit,
+  getOllamaCustomGroupNames,
+  getOllamaHost,
+  getOllamaModel,
+  isLocalAIAcknowledged,
+  isOllamaCustomActive,
+} from "./rules.mjs";
+import { CUSTOM_GROUP_NAMES } from "./ai-engine-fields.mjs";
 import { extractTabSnippets, deduplicatePreferLoaded } from "./page-meta.mjs";
 import { showToast } from "./ui-toast.mjs";
-import { ollamaGenerateJson } from "./ollama-transport.mjs";
+import { checkOllamaThinking, describeThinkingRequirement, ollamaGenerateJson } from "./ollama-transport.mjs";
 import {
   buildClassifyPrompt,
   buildUnifiedPrompt,
@@ -21,9 +30,16 @@ import { findNameCollisionBuckets, resolveNameCollisions } from "./dedupe.mjs";
 import { createJsonEntryProgressScanner } from "./ollama-stream.mjs";
 import { emitProgress, PROGRESS_PHASE, PROGRESS_STAGE } from "./progress-tracker.mjs";
 // Not a cycle - ai.mjs never imports from ollama.mjs.
-import { embedBatch } from "./ai.mjs";
+import { embedBatch, emptyPlan } from "./ai.mjs";
+import { brainstormSampling, classifyBrainstormChunk, reconcileBrainstorm } from "./ollama-brainstorm.mjs";
+import { cleanGroupName } from "./preview-plan.mjs";
 
-const OLLAMA_CLASSIFY_MESSAGE = "Classifying tabs with Ollama...";
+const OLLAMA_CLASSIFY_MESSAGE = "Sorting tabs with Ollama...";
+// Brainstorm shares group names across batches only above this many tabs.
+const BRAINSTORM_SHARED_NAMES_OVER = 250;
+
+const usesCustomSharedNames = () =>
+  isOllamaCustomActive() && getOllamaCustomGroupNames() === CUSTOM_GROUP_NAMES.SHARED;
 
 const emitOllamaProgress = (onProgress, message = OLLAMA_CLASSIFY_MESSAGE) => {
   emitProgress(onProgress, {
@@ -59,9 +75,13 @@ const generateJsonWithProgress = ({
   weights = null,
   total,
   message = OLLAMA_CLASSIFY_MESSAGE,
+  think,
+  sampling,
 }) => {
+  // Every Thinking request leaves temperature to the model.
+  const options = { think, sampling: sampling ?? brainstormSampling(think) };
   if (!onProgress) {
-    return ollamaGenerateJson(host, model, prompt, signal);
+    return ollamaGenerateJson(host, model, prompt, signal, options);
   }
   emitProgress(onProgress, {
     phase: PROGRESS_PHASE.OLLAMA,
@@ -71,6 +91,7 @@ const generateJsonWithProgress = ({
   });
   const scanner = createJsonEntryProgressScanner({ weights, totalWeight: total });
   return ollamaGenerateJson(host, model, prompt, signal, {
+    ...options,
     onResponseDelta: (delta) => {
       const { completed, changed } = scanner.feed(delta);
       if (!changed) return;
@@ -85,6 +106,20 @@ const generateJsonWithProgress = ({
     },
   });
 };
+
+/** One classification request with Custom's Thinking value and per-tab progress. */
+const generateClassification = (prompt, host, model, runContext, weights, total) =>
+  generateJsonWithProgress({
+    host,
+    model,
+    prompt,
+    signal: runContext?.signal,
+    onProgress: runContext?.onProgress,
+    think: runContext?.thinking?.think,
+    stage: PROGRESS_STAGE.CLASSIFY,
+    weights,
+    total,
+  });
 
 /**
  * Decide whether newly proposed Ollama categories need a consolidation merge
@@ -120,6 +155,7 @@ const finalizeOllamaNewGroups = async (
       groups = await mergeNewCategoriesPass(groups, host, model, runContext, existingTargets);
     } catch (e) {
       if (signal?.aborted) return { groups: [], promotedExisting: [], aborted: true };
+      if (runContext.thinking?.think) throw e;
       console.warn(`${LOG} Ollama merge-pass errored - keeping un-merged groups:`, e);
     }
   }
@@ -260,12 +296,126 @@ const readTabSnippets = async (tabs, label, runContext = {}) => {
   return snippets;
 };
 
-const emptyPass2Result = (aborted = false) => ({
-  assignedToExisting: [],
-  newGroups: [],
-  skipped: [],
-  ...(aborted ? { aborted: true } : {}),
-});
+const emptyPass2Result = (aborted = false) => emptyPlan(aborted ? { aborted: true } : {});
+
+// Tabs the model never answered for: listed in `skipped` (stays pending) and
+// here, so Auto-Tidy leaves them where they are. Omitted when empty.
+const unsortedField = (unsorted) => (unsorted.length ? { unsorted } : {});
+
+// ─── Sequential batching ─────────────────────────────────────────────────────
+// Inputs larger than the Ollama batch size run one request chain at a time;
+// progress is scoped to the whole input and any failure or abort discards the
+// partial results of earlier batches.
+
+// Rewrite a batch's Ollama progress events to cover the full input: classify
+// counts are offset into the whole run, a non-final batch's merge stage stays
+// indeterminate (the tail band is reserved for the last merge), and the
+// default classify message names the batch.
+const scopeBatchProgress = (onProgress, { offset, total, batchNo, batchCount }) => {
+  if (!onProgress) return undefined;
+  const isLast = batchNo === batchCount;
+  const label = `Sorting tabs with Ollama (batch ${batchNo} of ${batchCount})...`;
+  return (ev) => {
+    if (ev?.phase !== PROGRESS_PHASE.OLLAMA) return onProgress(ev);
+    if (ev.stage === PROGRESS_STAGE.MERGE) {
+      if (isLast) return onProgress(ev);
+      return onProgress({ phase: ev.phase, stage: PROGRESS_STAGE.CLASSIFY, indeterminate: true, message: label });
+    }
+    const message = ev.message === OLLAMA_CLASSIFY_MESSAGE ? label : ev.message;
+    if (ev.indeterminate || ev.stage !== PROGRESS_STAGE.CLASSIFY) return onProgress({ ...ev, message });
+    return onProgress({ ...ev, completed: offset + ev.completed, total, message });
+  };
+};
+
+/**
+ * Run `runChunk(chunk, chunkContext, offset)` over consecutive slices of
+ * `items` sized by the Ollama batch size pref (read once here), strictly one
+ * at a time. Inputs within the limit take a single unscoped call. Returns the
+ * per-batch results in order, or null as soon as the signal aborts or a batch
+ * reports `aborted`; a throwing batch propagates so callers drop all partials.
+ * With `namesOf(result)`, each later batch gets the group names chosen so far
+ * (cleaned, first seen, capped by the shared names limit pref) as `chunkContext.sharedNames`.
+ */
+const runInOllamaBatches = async (items, runContext, runChunk, { maxSize = Infinity, namesOf } = {}) => {
+  const { signal, onProgress } = runContext || {};
+  const size = Math.min(getOllamaBatchSize(), maxSize);
+  if (items.length <= size) {
+    const only = await runChunk(items, runContext, 0);
+    return signal?.aborted || only?.aborted ? null : [only];
+  }
+  const batchCount = Math.ceil(items.length / size);
+  const results = [];
+  const used = new Map();
+  const namesLimit = namesOf && getOllamaSharedNamesLimit();
+  for (let offset = 0, batchNo = 1; offset < items.length; offset += size, batchNo++) {
+    if (signal?.aborted) return null;
+    const chunkContext = {
+      ...runContext,
+      onProgress: scopeBatchProgress(onProgress, { offset, total: items.length, batchNo, batchCount }),
+      ...(namesOf && { sharedNames: [...used.values()].slice(0, namesLimit) }),
+    };
+    const result = await runChunk(items.slice(offset, offset + size), chunkContext, offset);
+    if (signal?.aborted || result?.aborted) return null;
+    results.push(result);
+    for (const name of (namesOf?.(result) ?? []).map(cleanGroupName).filter(Boolean)) {
+      used.set(name.toLowerCase(), name);
+    }
+  }
+  return results;
+};
+
+// Combine per-batch Pass 2 plans: assignments and skipped tabs keep input
+// order; new groups sharing a trimmed, case-insensitive name coalesce in
+// first-seen order (same key parseIndexedAssignments uses within a batch).
+const combinePass2Results = (results) => {
+  if (results.length === 1) return results[0];
+  const byName = new Map();
+  for (const g of results.flatMap((r) => r.newGroups)) {
+    const key = String(g?.name || "").trim().toLowerCase();
+    const hit = byName.get(key);
+    if (hit) hit.tabs = hit.tabs.concat(g.tabs || []);
+    else byName.set(key, { ...g, tabs: [...(g.tabs || [])] });
+  }
+  return {
+    assignedToExisting: results.flatMap((r) => r.assignedToExisting),
+    newGroups: [...byName.values()],
+    skipped: results.flatMap((r) => r.skipped),
+    ...unsortedField(results.flatMap((r) => r.unsorted ?? [])),
+  };
+};
+
+// Shared Pass 2 entry: guards, sequential batches, and one combined plan.
+const runBatchedPass2 = async (tabs, runContext, runChunk, targets = []) => {
+  if (!tabs?.length) return emptyPass2Result();
+  if (runContext?.signal?.aborted) return emptyPass2Result(true);
+  const shared = usesCustomSharedNames();
+  const results = await runInOllamaBatches(tabs, runContext, runChunk, {
+    namesOf: shared ? (result) => result.newGroups.map(({ name }) => name) : undefined,
+  });
+  if (!results) return emptyPass2Result(true);
+  const combined = combinePass2Results(results);
+  const thinking = runContext?.thinking;
+  if (!thinking?.finalThink || results.length < 2 || !combined.newGroups.length) return combined;
+
+  const reconciled = await reconcileBrainstorm(
+    results.map(({ newGroups }) => ({ proposals: newGroups, skipped: [] })),
+    targets.filter((rule) => !rule.isLiveGroup),
+    (prompt, total) => generateMapping(
+      { ...thinking, think: thinking.finalThink }, prompt, runContext, PROGRESS_STAGE.MERGE, total,
+    ),
+    { keepOnError: true, signal: runContext.signal, shared },
+  );
+  if (reconciled.aborted) return emptyPass2Result(true);
+  return {
+    ...combined,
+    assignedToExisting: [
+      ...combined.assignedToExisting,
+      ...reconciled.assignedToExisting.map((entry) => ({ ...entry, similarity: 1.0 })),
+    ],
+    newGroups: reconciled.newGroups,
+    ...(reconciled.mergeFailed && { mergeFailed: true }),
+  };
+};
 
 // Dedup identical tabs (same hostname + title) while preferring loaded tabs so
 // Tier 1 PageInfo metadata is available whenever a duplicate is awake.
@@ -325,6 +475,7 @@ const parseIndexedAssignments = (
   const assignedToExisting = [];
   const newGroupsByKey = new Map();
   const skipped = [];
+  const unsorted = [];
 
   for (let i = 0; i < tabs.length; i++) {
     const dedupIdx = origToDeduped[i];
@@ -332,7 +483,7 @@ const parseIndexedAssignments = (
     const raw = stripMetaPrefix(value == null ? "" : String(value).trim());
     const lower = raw.toLowerCase();
 
-    if (!raw || lower === "skipped" || lower === "none") {
+    if (lower === "skipped" || lower === "none") {
       skipped.push(tabs[i]);
       continue;
     }
@@ -343,6 +494,13 @@ const parseIndexedAssignments = (
       continue;
     }
 
+    // No answer, or a name too long or unprintable to use as a group.
+    if (!cleanGroupName(raw)) {
+      skipped.push(tabs[i]);
+      unsorted.push(tabs[i]);
+      continue;
+    }
+
     // Group by case-insensitive key so "Gaming" and "gaming" still co-cluster.
     if (!newGroupsByKey.has(lower)) {
       newGroupsByKey.set(lower, { name: raw, tabs: [] });
@@ -350,7 +508,7 @@ const parseIndexedAssignments = (
     newGroupsByKey.get(lower).tabs.push(tabs[i]);
   }
 
-  return { assignedToExisting, newGroups: [...newGroupsByKey.values()], skipped };
+  return { assignedToExisting, newGroups: [...newGroupsByKey.values()], skipped, unsorted };
 };
 
 const fetchContentCandidateSnippets = async (groups, runContext = {}) => {
@@ -447,9 +605,10 @@ export const proposeTitleTermPatches = async (plan, rules, host, model, mode = "
     prompt,
     signal,
     onProgress,
+    think: runContext?.thinking?.think,
     stage: PROGRESS_STAGE.TITLE_LEARNING,
     total: candidates.length,
-    message: "Proposing title rules with Ollama...",
+    message: "Suggesting title keywords with Ollama...",
   });
   if (r.aborted || signal?.aborted) return [];
   if (!r.ok) {
@@ -477,14 +636,13 @@ export const proposeTitleTermPatches = async (plan, rules, host, model, mode = "
       ? (rawValue.category || rawValue.groupName || rawValue.label || rawValue.name)
       : rawValue;
     const groupRaw = stripMetaPrefix(String(rawGroupName || "").trim());
-    const groupLower = groupRaw.toLocaleLowerCase();
-    if (!groupRaw || groupLower === "none" || groupLower === "skipped") continue;
+    const groupName = existingRuleNameByLower.get(groupRaw.toLocaleLowerCase()) || cleanGroupName(groupRaw);
+    if (!groupName) continue;
 
-    const groupName = existingRuleNameByLower.get(groupLower) || groupRaw;
     const groupKey = groupName.toLocaleLowerCase();
     if (!byGroup.has(groupKey)) byGroup.set(groupKey, { groupName, titleTerms: [] });
     const item = { term: candidate.term };
-    if (!existingRuleNameByLower.has(groupKey)) item.warning = "Creates a title-only rule";
+    if (!existingRuleNameByLower.has(groupKey)) item.warning = "Creates a rule with title keywords only";
     if (candidate.sourceGroups.length > 1) {
       item.warning = item.warning
         ? `${item.warning}; also appeared in ${candidate.sourceGroups.join(", ")}`
@@ -502,25 +660,15 @@ export const proposeTitleTermPatches = async (plan, rules, host, model, mode = "
 // ─── Classify into existing rules ────────────────────────────────────────────
 // Returns Map<tabIndex, groupName | null>. Throws on transport/parse errors — caller must handle.
 
-export const classifyExistingGroupsBatch = async (unmatched, rules, host, model, runContext = {}) => {
+const classifyExistingChunk = async (unmatched, rules, host, model, runContext = {}) => {
   const { signal, onProgress } = runContext || {};
   if (!unmatched?.length || !rules?.length || signal?.aborted) return new Map();
   const snippets = await readTabSnippets(unmatched, "classify", runContext);
   if (signal?.aborted) return new Map();
-  const prompt = buildClassifyPrompt(rules, unmatched, snippets);
+  const prompt = buildClassifyPrompt(rules, unmatched, snippets, runContext.sharedNames);
   const groupNames = rules.map((r) => r?.name).filter(Boolean);
 
-  const r = await generateJsonWithProgress({
-    host,
-    model,
-    prompt,
-    signal,
-    onProgress,
-    stage: PROGRESS_STAGE.CLASSIFY,
-    weights: new Array(unmatched.length).fill(1),
-    total: unmatched.length,
-    message: OLLAMA_CLASSIFY_MESSAGE,
-  });
+  const r = await generateClassification(prompt, host, model, runContext, new Array(unmatched.length).fill(1), unmatched.length);
   if (r.aborted || signal?.aborted) return new Map();
   if (!r.ok) {
     throw new Error(`Ollama classify: ${r.error}`);
@@ -557,10 +705,92 @@ export const classifyExistingGroupsBatch = async (unmatched, rules, host, model,
   return out;
 };
 
+/**
+ * Classify `unmatched` into `rules` in sequential batches of the configured
+ * size. Returns Map<originalIndex, groupName | null>; an empty Map on abort.
+ * Throws on any batch failure so no partial assignments escape.
+ */
+export const classifyExistingGroupsBatch = async (unmatched, rules, host, model, runContext = {}) => {
+  if (!unmatched?.length || !rules?.length || runContext?.signal?.aborted) return new Map();
+  const maps = await runInOllamaBatches(unmatched, runContext, async (chunk, ctx, offset) => {
+    const local = await classifyExistingChunk(chunk, rules, host, model, ctx);
+    return new Map([...local].map(([i, name]) => [i + offset, name]));
+  }, { namesOf: usesCustomSharedNames() ? (map) => [...map.values()] : undefined });
+  return new Map((maps || []).flatMap((m) => [...m]));
+};
+
+/**
+ * Parse the final Thinking answer as an assignment object. Aborts return
+ * null so callers avoid showing or applying any partial workspace plan.
+ */
+const generateMapping = async (thinking, prompt, context, stage, total, weights = null) => {
+  const { signal, onProgress } = context;
+  const result = await generateJsonWithProgress({
+    ...thinking, prompt, signal, stage, total, weights, onProgress,
+    message: stage === PROGRESS_STAGE.CLASSIFY
+      ? OLLAMA_CLASSIFY_MESSAGE
+      : "Combining similar groups with Ollama...",
+  });
+  if (signal?.aborted || result.aborted) return null;
+  if (!result.ok) {
+    // `noReply` marks an unreachable daemon or HTTP error for Brainstorm's early exit.
+    throw Object.assign(new Error(result.error), { noReply: Boolean(result.noReply) });
+  }
+  if (!result.parsed || typeof result.parsed !== "object" || Array.isArray(result.parsed)) {
+    throw new Error("Expected a JSON object from Ollama");
+  }
+  return result.parsed;
+};
+
+/**
+ * Classify every eligible tab with Thinking off, then reconcile the proposals with
+ * the model's verified Thinking value. A failed check discards the plan; failed
+ * requests are retried and degrade to unsorted tabs or an unmerged plan.
+ */
+export const runOllamaBrainstorm = (tabs, rules, runContext = {}) =>
+  runOllamaPass(tabs, runContext, "Ollama Brainstorm", async (host, model) => {
+    const { signal, onProgress } = runContext;
+    emitOllamaProgress(onProgress, "Checking the model...");
+    const capability = await checkOllamaThinking(host, model, signal);
+    if (signal?.aborted) return emptyPass2Result(true);
+    if (!capability.think) throw new Error(describeThinkingRequirement(capability));
+
+    const thinking = { host, model, think: capability.think };
+    const fast = { ...thinking, think: false };
+
+    const shared = tabs.length > BRAINSTORM_SHARED_NAMES_OVER;
+    const batches = await runInOllamaBatches(tabs, runContext, (chunk, context, offset) => {
+      const { deduped, origToDeduped } = preparePromptTabs(chunk, "Ollama Brainstorm");
+      const weights = buildDedupTabWeights(origToDeduped, deduped.length);
+      // Retries still stream (same timeouts) but must not rewind the progress bar.
+      const quiet = { ...context, onProgress: context.onProgress && (() => {}) };
+      return classifyBrainstormChunk(chunk, deduped, origToDeduped, rules, (prompt, attempt) =>
+        generateMapping(
+          { ...fast, sampling: brainstormSampling(false, attempt) }, prompt,
+          attempt > 1 ? quiet : context, PROGRESS_STAGE.CLASSIFY, chunk.length, weights,
+        ), { signal, failFast: offset === 0, sharedNames: context.sharedNames });
+    }, {
+      maxSize: CONFIG.AI_OLLAMA_BATCH_SIZE_DEFAULT,
+      namesOf: shared ? (result) => result.proposals.map(({ name }) => name) : undefined,
+    });
+
+    if (!batches) return emptyPass2Result(true);
+    return reconcileBrainstorm(batches, rules, (prompt, count) =>
+      generateMapping(
+        thinking, prompt,
+        runContext, PROGRESS_STAGE.MERGE, count,
+      ),
+      { keywords: true, broad: true, shared, keepOnError: true, signal },
+    );
+  });
+
 // --- Fresh classification (internal shared driver) --------------------------
 // Used both by Fresh Rebuild and as unifiedClassifyOllama's zero-targets fallback.
 
-const freshClassifyOllama = async (allTabs, host, model, runContext = {}) => {
+const freshClassifyOllama = (allTabs, host, model, runContext = {}) =>
+  runBatchedPass2(allTabs, runContext, (chunk, ctx) => freshClassifyChunk(chunk, host, model, ctx));
+
+const freshClassifyChunk = async (allTabs, host, model, runContext = {}) => {
   const { signal, onProgress } = runContext || {};
   if (!allTabs?.length) return emptyPass2Result();
   if (signal?.aborted) return emptyPass2Result(true);
@@ -570,18 +800,8 @@ const freshClassifyOllama = async (allTabs, host, model, runContext = {}) => {
   const snippets = await readTabSnippets(deduped, "Ollama fresh", runContext);
   if (signal?.aborted) return emptyPass2Result(true);
 
-  const prompt = buildFreshPrompt(deduped, snippets);
-  const r = await generateJsonWithProgress({
-    host,
-    model,
-    prompt,
-    signal,
-    onProgress,
-    stage: PROGRESS_STAGE.CLASSIFY,
-    weights: buildDedupTabWeights(origToDeduped, deduped.length),
-    total: allTabs.length,
-    message: OLLAMA_CLASSIFY_MESSAGE,
-  });
+  const prompt = buildFreshPrompt(deduped, snippets, runContext.sharedNames);
+  const r = await generateClassification(prompt, host, model, runContext, buildDedupTabWeights(origToDeduped, deduped.length), allTabs.length);
   if (r.aborted || signal?.aborted) return emptyPass2Result(true);
   if (!r.ok) throw new Error(`Ollama fresh: ${r.error}`);
   const parsed = r.parsed;
@@ -591,7 +811,7 @@ const freshClassifyOllama = async (allTabs, host, model, runContext = {}) => {
 
   console.debug(`${LOG} Ollama fresh classification:`, parsed);
 
-  const { newGroups, skipped } = parseIndexedAssignments(allTabs, origToDeduped, parsed);
+  const { newGroups, skipped, unsorted } = parseIndexedAssignments(allTabs, origToDeduped, parsed);
 
   // Merge pass and name-collision dedupe; no existingTargets since Fresh ignores rules.
   const finalized = await finalizeOllamaNewGroups(
@@ -603,21 +823,25 @@ const freshClassifyOllama = async (allTabs, host, model, runContext = {}) => {
     { isFresh: true },
   );
   if (finalized.aborted) return emptyPass2Result(true);
-  return { assignedToExisting: [], newGroups: finalized.groups, skipped };
+  return emptyPlan({ newGroups: finalized.groups, skipped, ...unsortedField(unsorted) });
 };
 
 // --- Unified classification -------------------------------------------------
-// Single call: each tab gets an existing group, a new one, or "skipped". Followed by a merge pass.
+// Each batch: one call where every tab gets an existing group, a new one, or "skipped", then a merge pass.
 
-export const unifiedClassifyOllama = async (unmatched, existingTargets, host, model, runContext = {}) => {
+export const unifiedClassifyOllama = (unmatched, existingTargets, host, model, runContext = {}) =>
+  runBatchedPass2(unmatched, runContext, (chunk, ctx) =>
+    unifiedClassifyChunk(chunk, existingTargets, host, model, ctx), existingTargets);
+
+const unifiedClassifyChunk = async (unmatched, existingTargets, host, model, runContext = {}) => {
   const { signal, onProgress } = runContext || {};
   if (!unmatched?.length) return emptyPass2Result();
   if (signal?.aborted) return emptyPass2Result(true);
 
   const validTargets = (existingTargets || []).filter((r) => r?.name);
-  // No existing targets -> fall back to fresh classification with caller-supplied host/model.
+  // No existing targets -> the fresh worker; the caller's batch loop already bounded this chunk.
   if (validTargets.length === 0) {
-    return freshClassifyOllama(unmatched, host, model, runContext);
+    return freshClassifyChunk(unmatched, host, model, runContext);
   }
 
   const { deduped, origToDeduped } = preparePromptTabs(unmatched, "Ollama");
@@ -632,18 +856,8 @@ export const unifiedClassifyOllama = async (unmatched, existingTargets, host, mo
   );
   console.groupEnd();
 
-  const prompt = buildUnifiedPrompt(validTargets, deduped, snippets);
-  const r = await generateJsonWithProgress({
-    host,
-    model,
-    prompt,
-    signal,
-    onProgress,
-    stage: PROGRESS_STAGE.CLASSIFY,
-    weights: buildDedupTabWeights(origToDeduped, deduped.length),
-    total: unmatched.length,
-    message: OLLAMA_CLASSIFY_MESSAGE,
-  });
+  const prompt = buildUnifiedPrompt(validTargets, deduped, snippets, runContext.sharedNames);
+  const r = await generateClassification(prompt, host, model, runContext, buildDedupTabWeights(origToDeduped, deduped.length), unmatched.length);
   if (r.aborted || signal?.aborted) return emptyPass2Result(true);
   if (!r.ok) throw new Error(`Ollama unified: ${r.error}`);
   const parsed = r.parsed;
@@ -660,7 +874,7 @@ export const unifiedClassifyOllama = async (unmatched, existingTargets, host, mo
       .map((t) => [t.name.trim().toLowerCase(), true]),
   );
 
-  const { assignedToExisting, newGroups, skipped } = parseIndexedAssignments(
+  const { assignedToExisting, newGroups, skipped, unsorted } = parseIndexedAssignments(
     unmatched,
     origToDeduped,
     parsed,
@@ -685,7 +899,7 @@ export const unifiedClassifyOllama = async (unmatched, existingTargets, host, mo
     }
   }
 
-  return { assignedToExisting, newGroups: finalized.groups, skipped };
+  return { assignedToExisting, newGroups: finalized.groups, skipped, ...unsortedField(unsorted) };
 };
 
 // ─── 3rd-phase name-based dedupe ─────────────────────────────────────────────
@@ -778,17 +992,20 @@ const mergeNewCategoriesPass = async (newGroups, host, model, runContext = {}, e
     prompt,
     signal,
     onProgress,
+    think: runContext?.thinking?.think,
     stage: PROGRESS_STAGE.MERGE,
     total: newGroups.length,
-    message: "Merging similar categories with Ollama...",
+    message: "Combining similar groups with Ollama...",
   });
   if (r.aborted || signal?.aborted) return newGroups;
   if (!r.ok) {
+    if (runContext.thinking?.think) throw new Error(r.error);
     console.warn(`${LOG} Ollama merge-pass failed (${r.errorType}: ${r.error}), keeping original groups`);
     return newGroups;
   }
   const parsed = r.parsed;
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    if (runContext.thinking?.think) throw new Error("Expected a JSON object from Ollama");
     console.warn(`${LOG} Ollama merge-pass returned non-object, keeping original groups (got ${Array.isArray(parsed) ? "array" : typeof parsed})`);
     return newGroups;
   }
@@ -797,6 +1014,10 @@ const mergeNewCategoriesPass = async (newGroups, host, model, runContext = {}, e
   console.debug(`${LOG} Ollama merge-pass raw response:`, parsed);
 
   const origByLower = new Map(newGroups.map((g) => [g.name.toLowerCase(), g]));
+  // A target naming a saved or proposed group takes that group's casing; saved wins.
+  const knownNames = new Map(
+    [...newGroups, ...existingTargets].map((g) => String(g?.name || "").trim()).map((n) => [n.toLowerCase(), n]),
+  );
   const consumed = new Set();
   const byTarget = new Map();
 
@@ -804,13 +1025,14 @@ const mergeNewCategoriesPass = async (newGroups, host, model, runContext = {}, e
     const origKey = String(origName || "").trim().toLowerCase();
     const targetName = stripMetaPrefix(String(targetRaw || "").trim());
     const targetLower = targetName.toLowerCase();
-    if (!origKey || !targetName || targetLower === "skipped" || targetLower === "none") continue;
+    const name = knownNames.get(targetLower) ?? cleanGroupName(targetName);
+    if (!origKey || !name) continue;
     const src = origByLower.get(origKey);
     if (!src || consumed.has(origKey)) continue;
     consumed.add(origKey);
 
     if (!byTarget.has(targetLower)) {
-      byTarget.set(targetLower, { name: targetName, tabs: [] });
+      byTarget.set(targetLower, { name, tabs: [] });
     }
     byTarget.get(targetLower).tabs.push(...src.tabs);
   }
@@ -829,13 +1051,25 @@ const mergeNewCategoriesPass = async (newGroups, host, model, runContext = {}, e
 
 // ─── Pass 2 drivers (public API for click-handler) ───────────────────────────
 
-const runOllamaPass = async (tabs, runContext, label, toastPrefix, runFn) => {
+/**
+ * Toast text for a failed Ollama run. Thinking requirement messages are already
+ * plain; other raw errors stay in the console.
+ */
+export const describeOllamaFailure = (e) => {
+  const raw = String(e?.message || e);
+  if (raw.includes("Thinking-capable")) return raw;
+  return /non-object|JSON|empty response|no valid tab assignment/i.test(raw)
+    ? "Ollama gave an unreadable answer. Try again, or try another model."
+    : "Ollama could not finish. Check that it is running, then try again.";
+};
+
+const runOllamaPass = async (tabs, runContext, label, runFn) => {
   const { signal } = runContext || {};
   if (!tabs?.length) return emptyPass2Result();
   if (signal?.aborted) return emptyPass2Result(true);
 
-  const host = getOllamaHost();
-  const model = getOllamaModel();
+  const host = runContext?.thinking?.host ?? getOllamaHost();
+  const model = runContext?.thinking?.model ?? getOllamaModel();
   try {
     const result = await runFn(host, model);
     if (result?.aborted || signal?.aborted) return emptyPass2Result(true);
@@ -843,7 +1077,7 @@ const runOllamaPass = async (tabs, runContext, label, toastPrefix, runFn) => {
   } catch (e) {
     if (signal?.aborted) return emptyPass2Result(true);
     console.error(`${LOG} ${label} failed:`, e);
-    showToast(`${toastPrefix}: ${e.message || e}`);
+    showToast(describeOllamaFailure(e));
     return { ...emptyPass2Result(), skipped: tabs, failed: e.message || String(e) };
   }
 };
@@ -857,7 +1091,6 @@ export const runPass2Ollama = (unmatched, rules, runContext = {}) =>
     unmatched,
     runContext,
     "Ollama unified classification",
-    "Ollama classification failed",
     (host, model) => unifiedClassifyOllama(unmatched, rules, host, model, runContext),
   );
 
@@ -871,6 +1104,5 @@ export const runPass2OllamaFresh = (allTabs, runContext = {}) =>
     allTabs,
     runContext,
     "Ollama fresh classification",
-    "Ollama fresh classification failed",
     (host, model) => freshClassifyOllama(allTabs, host, model, runContext),
   );

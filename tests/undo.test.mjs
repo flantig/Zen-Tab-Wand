@@ -33,7 +33,7 @@ import {
   teardownTabGroupContextMenu,
   teardownUndoShortcut,
 } from "../modules/browser-hooks.mjs";
-import { createFakeZenEnv } from "./helpers/fake-gbrowser.mjs";
+import { createFakeZenEnv, stubModalDialogs } from "./helpers/fake-gbrowser.mjs";
 import { installMockServices } from "./helpers/mock-prefs.mjs";
 
 const makeAbortError = (msg = "Aborted") => {
@@ -89,6 +89,8 @@ const BASE_PREFS = Object.freeze({
   [CONFIG.AI_EXISTING_BEHAVIOR_PREF]: "transient",
   [CONFIG.AI_NEW_GROUP_BEHAVIOR_PREF]: "transient",
   [CONFIG.SORT_BY_RULE_ORDER_PREF]: true,
+  [CONFIG.BREAK_UP_AI_OFF_PREF]: true,
+  [CONFIG.KEEP_COLLAPSED_PREF]: false,
 });
 
 const setupUndoEnv = (t, extraPrefs = {}, envOpts = {}) => {
@@ -454,6 +456,7 @@ describe("transactional layout-only undo", () => {
     const { env, prefs } = setupUndoEnv(t, {
       [CONFIG.AI_ENGINE_PREF]: "off",
       [CONFIG.SORT_BY_RULE_ORDER_PREF]: false,
+      [CONFIG.GRADIENT_STYLE_PREF]: "left-right",
       [CONFIG.CUSTOM_ICONS_PREF]: JSON.stringify([
         { id: "custom:star", name: "Star", dataUrl },
       ]),
@@ -1096,5 +1099,70 @@ describe("undo shortcut and context menus", () => {
     toolbarMenu.dispatchEvent({ type: POPUP_SHOWING_EVENT, target: toolbarMenu });
     dissolveItem.dispatchEvent({ type: "command", target: dissolveItem });
     assert.equal(emptyGroup.isConnected, false);
+  });
+});
+
+describe("tabs skipped or excluded in a preview stay in place", () => {
+  const HOSTS = ["keep.test", "excluded.test", "skipped.test", "loose.test"];
+
+  // Unruled groups (one collapsed) whose tabs the AI, or the user, leaves out.
+  const runFreshLike = async (t, newGroupBehavior, review) => {
+    const { env } = setupUndoEnv(t, { [CONFIG.AI_NEW_GROUP_BEHAVIOR_PREF]: newGroupBehavior });
+    const stash = env.addGroup("ws-a", { label: "Stash", collapsed: true });
+    const mixed = env.addGroup("ws-a", { label: "Mixed" });
+    const [keep, excluded, skipped, loose] = HOSTS.map((host, i) =>
+      env.addTab("ws-a", { url: `https://${host}/`, title: host, group: [mixed, stash, stash, null][i] }),
+    );
+    // The AI sorts every tab but skipped.test.
+    stubOllamaFetch(async (_url, opts) => {
+      const prompt = JSON.parse(opts.body).prompt;
+      const names = {};
+      for (const [, index, host] of prompt.matchAll(/^\s*(\d+)\D.*?((?:keep|excluded|skipped|loose)\.test)/gm)) {
+        names[index] = host === "skipped.test" ? "skipped" : "Cooking";
+      }
+      return { ok: true, json: async () => ({ response: JSON.stringify(names) }) };
+    });
+
+    let dialog = null;
+    stubModalDialogs(env, (el) => { dialog = el; });
+
+    const run = handleOrganizeClick({ now: () => 1000 });
+    if (review) {
+      for (let i = 0; !dialog; i++) {
+        assert.ok(i < 500, "preview dialog never opened");
+        await new Promise((r) => setTimeout(r, 0));
+      }
+      review(dialog);
+      dialog.querySelector(".zao-preview-btn-apply").dispatchEvent({ type: "click", preventDefault() {}, stopPropagation() {} });
+    }
+    await run;
+    return { env, stash, mixed, keep, excluded, skipped, loose };
+  };
+
+  it("Preview Only leaves them in their collapsed group, and Undo restores the moved ones", async (t) => {
+    const { env, stash, mixed, keep, excluded, skipped, loose } = await runFreshLike(t, "identify-only", (dialog) => {
+      dialog
+        .querySelectorAll("[data-pm-toggle-domain]")
+        .find((el) => el.getAttribute("data-pm-toggle-domain") === "excluded.test")
+        .dispatchEvent({ type: "click", preventDefault() {}, stopPropagation() {} });
+    });
+    const cooking = findGroupByLabel("Cooking", "ws-a");
+    assert.equal(cooking.contains(keep), true);
+    assert.equal(cooking.contains(loose), true);
+    assert.equal(stash.contains(excluded), true);
+    assert.equal(stash.contains(skipped), true);
+    assert.equal(stash.hasAttribute(COLLAPSED_ATTR), true);
+    assert.equal(mixed.isConnected, false, "the emptied group is still removed");
+
+    assert.equal(undoLastOrganize("ws-a").undone, true);
+    assert.equal(findGroupByLabel("Mixed", "ws-a").contains(keep), true);
+    assert.equal(stash.contains(excluded), true);
+    assert.equal(stash.contains(skipped), true);
+    assert.equal(loose.parentNode, env.getWorkspace("ws-a").tabsContainer);
+  });
+
+  it("Fresh Rebuild, which has no preview, still ungroups AI-skipped tabs", async (t) => {
+    const { env, skipped } = await runFreshLike(t, "fresh-categories");
+    assert.equal(skipped.parentNode, env.getWorkspace("ws-a").tabsContainer);
   });
 });

@@ -20,25 +20,43 @@
   },
   {
     "type": "checkbox",
-    "label": "Minimal style — strip group colors and match Zen's address-bar styling",
+    "label": "Minimal style - strip group colors and match Zen's address-bar styling",
     "property": "extensions.zen-auto-organize.minimal-style",
     "defaultValue": false
   },
   {
     "type": "checkbox",
-    "label": "Strict rule enforcement — eject tabs from a group when their hostname isn't in that group's rule",
+    "label": "Strict rules - remove tabs that don't match their group's rule",
     "property": "extensions.zen-auto-organize.strict-rules",
     "defaultValue": false
   },
   {
     "type": "checkbox",
-    "label": "Follow Group Rules order — arrange sidebar groups and the tabs inside them to match the table above",
+    "label": "When sorting with AI off - remove groups that have no rule",
+    "property": "extensions.zen-auto-organize.break-up-unruled-ai-off",
+    "defaultValue": false
+  },
+  {
+    "type": "checkbox",
+    "label": "When sorting with AI on - same, but not during Auto-Tidy sorts",
+    "property": "extensions.zen-auto-organize.break-up-unruled-ai-on",
+    "defaultValue": false
+  },
+  {
+    "type": "checkbox",
+    "label": "Keep collapsed groups - never remove a group you have collapsed",
+    "property": "extensions.zen-auto-organize.break-up-keep-collapsed",
+    "defaultValue": true
+  },
+  {
+    "type": "checkbox",
+    "label": "Follow Group Rules order - arrange sidebar groups and tabs inside them to match the table above",
     "property": "extensions.zen-auto-organize.sort-by-rule-order",
     "defaultValue": true
   },
   {
     "type": "dropdown",
-    "label": "Rule matching priority — choose whether URL/domain matches or title matches are checked first",
+    "label": "Rule matching priority - choose whether sites or title keywords are checked first",
     "property": "extensions.zen-auto-organize.match-mode",
     "defaultValue": "url-then-title",
     "options": [
@@ -50,10 +68,11 @@
   },
   {
     "type": "dropdown",
-    "label": "Gradient style — choose how two-color group gradients are drawn",
+    "label": "Gradient style - click a group's color circle to pick up to 3 colors",
     "property": "extensions.zen-auto-organize.gradient-style",
-    "defaultValue": "left-right",
+    "defaultValue": "none",
     "options": [
+      { "label": "None (solid colors)", "value": "none" },
       { "label": "Left to right", "value": "left-right" },
       { "label": "Right to left", "value": "right-left" },
       { "label": "Top to bottom", "value": "top-bottom" },
@@ -65,14 +84,14 @@
   },
   {
     "type": "dropdown",
-    "label": "Progress indicator style - choose how organizing progress appears on the sidebar",
+    "label": "Progress indicator style - choose how sorting progress appears on the sidebar",
     "property": "extensions.zen-auto-organize.progress-style",
     "defaultValue": "shimmer",
     "placeholder": false,
     "options": [
-      { "label": "Accent Shimmer fill", "value": "shimmer" },
-      { "label": "Solid separator line fill", "value": "solid" },
-      { "label": "Stop square with progress ring", "value": "ring" }
+      { "label": "Shimmer", "value": "shimmer" },
+      { "label": "Solid line", "value": "solid" },
+      { "label": "Ring", "value": "ring" }
     ]
   },
   {
@@ -83,7 +102,7 @@
   },
   {
     "type": "checkbox",
-    "label": "Fill progress by tabs sorted",
+    "label": "Progress follows tabs sorted",
     "property": "extensions.zen-auto-organize.progress-fill-by-tabs",
     "defaultValue": true
   },
@@ -99,44 +118,55 @@
     "defaultValue": "off",
     "placeholder": false,
     "options": [
-      { "label": "None", "value": "off" },
-      { "label": "Local — Built-in model, limited capability", "value": "local" },
-      { "label": "Ollama — Stronger model, requires Ollama running locally", "value": "ollama" }
+      { "label": "Off", "value": "off" },
+      { "label": "Built-in AI", "value": "local" },
+      { "label": "Ollama", "value": "ollama" }
     ]
   },
   {
     "type": "dropdown",
-    "label": "AI title learning — propose reviewed T chips from tab titles (simple) and/or page content (complex)",
+    "label": "Suggest title keywords",
     "property": "extensions.zen-auto-organize.ai-title-learning",
     "defaultValue": "off",
     "placeholder": false,
     "options": [
-      { "label": "None", "value": "off" },
-      { "label": "Review and Save (Simple)", "value": "review-save-simple" },
-      { "label": "Review and Save (Complex)", "value": "review-save-complex" }
+      { "label": "Off", "value": "off" },
+      { "label": "Titles only", "value": "review-save-simple" },
+      { "label": "Titles + page descriptions", "value": "review-save-complex" }
     ]
   },
   {
     "type": "dropdown",
-    "label": "Existing AI matches — choose whether matched tabs update saved rules",
+    "label": "Existing matches",
     "property": "extensions.zen-auto-organize.ai-existing-behavior",
     "defaultValue": "always-add",
     "options": [
-      { "label": "Move + Save Domain — Move the tab and add its domain to the matched rule", "value": "always-add" },
-      { "label": "Move Once — Move the tab now; do not update saved rules", "value": "transient" }
+      { "label": "Review and save site", "value": "always-add" },
+      { "label": "Move once", "value": "transient" }
     ]
   },
   {
     "type": "dropdown",
-    "label": "New AI groups — choose whether new groups become saved rules",
+    "label": "New groups",
     "property": "extensions.zen-auto-organize.ai-new-group-behavior",
     "defaultValue": "auto-add",
     "options": [
-      { "label": "Preview + Save Rule — Review first; kept groups become saved rules", "value": "auto-add" },
-      { "label": "Group Once — Create groups now; do not save rules", "value": "transient" },
-      { "label": "Zen Edit Prompt — Create groups, then open Zen's rename/color dialog", "value": "prompt" },
-      { "label": "Fresh Rebuild — Ignore current rules and regroup all tabs from scratch", "value": "fresh-categories" },
-      { "label": "Preview Only — Review/re-assign first; apply groups without saving rules", "value": "identify-only" }
+      { "label": "Review and save rule", "value": "auto-add" },
+      { "label": "Group once", "value": "transient" },
+      { "label": "Zen edit dialog", "value": "prompt" },
+      { "label": "Auto-Tidy", "value": "fresh-categories" },
+      { "label": "Auto-Tidy with preview", "value": "identify-only" },
+      { "label": "Brainstorm", "value": "brainstorm" }
+    ]
+  },
+  {
+    "type": "dropdown",
+    "label": "Group names",
+    "property": "extensions.zen-auto-organize.ai-ollama-custom-group-names",
+    "defaultValue": "per-batch",
+    "options": [
+      { "label": "Per batch", "value": "per-batch" },
+      { "label": "Shared", "value": "shared" }
     ]
   },
   {
@@ -153,13 +183,25 @@
   },
   {
     "type": "checkbox",
-    "label": "Keep Ollama model warm — preloads at browser start and keeps it loaded between clicks (faster tidy clicks; uses VRAM continuously)",
+    "label": "Keep the model loaded - faster clicks, uses more memory for 30 minutes after each use",
     "property": "extensions.zen-auto-organize.ai-ollama-warmup",
     "defaultValue": true
   },
   {
     "type": "string",
-    "label": "Local AI batch size (only used when >75 unmatched tabs; smaller = gentler on CPU, larger = faster)",
+    "label": "Ollama: tabs at a time",
+    "property": "extensions.zen-auto-organize.ai-ollama-batch-size",
+    "defaultValue": "50"
+  },
+  {
+    "type": "string",
+    "label": "Ollama: group names to reuse - How many earlier group names each batch is told about for large Brainstorm runs and Custom Shared",
+    "property": "extensions.zen-auto-organize.ollama-shared-names-limit",
+    "defaultValue": "60"
+  },
+  {
+    "type": "string",
+    "label": "Built-in AI: tabs at a time (above 75 tabs). Lower is gentler on your computer.",
     "property": "extensions.zen-auto-organize.ai-local-batch-size",
     "defaultValue": "30"
   }

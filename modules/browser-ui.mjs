@@ -6,7 +6,7 @@ import { getProgressColor, getProgressStyle } from "./rules.mjs";
 import { domCache } from "./tabs.mjs";
 import { handleOrganizeClick } from "./click-handler.mjs";
 
-const DEFAULT_WAND_TOOLTIP = "Auto Organize Tabs (domain rules + AI fallback)";
+const DEFAULT_WAND_TOOLTIP = "Zen Tab Wand: sort tabs";
 
 // Lucide "wand-sparkles" - the magic wand with a sparkle around the tip.
 // Inline SVG (not an icon-font / external file) so it inherits currentColor from
@@ -426,7 +426,7 @@ export const setupCommand = () => {
 
 // Re-inject the tidy button on workspace changes (the separator element changes per workspace).
 export const setupWorkspaceHooks = () => {
-  if (typeof window.gZenWorkspaces === "undefined") return;
+  if (typeof window.gZenWorkspaces === "undefined") return; // dupe:allow JS typeof operator tag
   // Guard against double-install: dev reloads of the entry script would
   // otherwise stack our wrappers, doubling the calls per workspace switch.
   if (window.gZenWorkspaces._zaoHooksInstalled) return;
@@ -436,7 +436,7 @@ export const setupWorkspaceHooks = () => {
   const originalUpdateTabsContainers = window.gZenWorkspaces.updateTabsContainers;
 
   window.gZenWorkspaces.onTabBrowserInserted = function (event) {
-    if (typeof originalOnTabBrowserInserted === "function") {
+    if (typeof originalOnTabBrowserInserted === "function") { // dupe:allow JS typeof operator tag
       try {
         originalOnTabBrowserInserted.call(window.gZenWorkspaces, event);
       } catch (e) {
@@ -448,7 +448,7 @@ export const setupWorkspaceHooks = () => {
   };
 
   window.gZenWorkspaces.updateTabsContainers = function (...args) {
-    if (typeof originalUpdateTabsContainers === "function") {
+    if (typeof originalUpdateTabsContainers === "function") { // dupe:allow JS typeof operator tag
       try {
         originalUpdateTabsContainers.apply(window.gZenWorkspaces, args);
       } catch (e) {

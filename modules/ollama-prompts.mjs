@@ -10,8 +10,11 @@
 // No side effects, no I/O, no `await`. Pulled out of ollama.mjs to keep the
 // orchestrator file focused on flow rather than prose.
 
+import { SNIPPET_MAX_CHARS } from "./page-meta.mjs";
+
 const MAX_DOMAINS_PER_CATEGORY = 6;
 const TITLE_LIMIT = 120;
+const HOST_LIMIT = 120;
 
 const SNIPPET_SIGNAL_GUIDE = `Some tabs include a Summary line with bracketed page metadata:
 - [type: ...] - page format (article, video, product, profile, website, etc.)
@@ -21,6 +24,17 @@ Use these signals as supporting clues to identify what each tab is about (not as
 
 const SUBJECT_NOUN_EXAMPLES =
   '"Gaming", "Programming", "Cooking", "Shopping", "Travel", "Music", "News", or a shared product/tool like "Obsidian" or "Google" when 2+ tabs share it';
+
+const BROAD_TOPIC_GUIDE =
+  "Favor a broad, coherent topic when one category fits most tabs across related subtopics. Keep distinct subjects separate even when their labels share a generic word.";
+
+const SHARED_TOPIC_GUIDE =
+  "Merge only groups about the same subject, such as synonyms or narrower forms of one topic. Keep related but different subjects separate, even when one broad category could hold them.";
+
+/** Names earlier batches chose, as a block that precedes the tab list; "" when there are none. */
+const sharedNamesBlock = (names = []) => names.length
+  ? `Group names already used for other tabs, reuse one when it fits: ${JSON.stringify(names)}\n\n`
+  : "";
 
 const SUBJECT_NOT_FORMAT_RULE =
   "Group tabs by what they are about, not by media format: a video, an article, and a forum thread about the same subject belong in that subject's group (do not split by format like Watching vs Reading).";
@@ -44,6 +58,13 @@ export const renderCategoryList = (rules) =>
     })
     .join("\n");
 
+/**
+ * Flatten untrusted page text to one bounded line: whitespace and control
+ * characters collapse to single spaces. Callers JSON-quote it into prompts.
+ */
+export const compact = (value, limit) =>
+  String(value || "").replace(/[\s\u0000-\u001f\u007f]+/g, " ").trim().slice(0, limit);
+
 const getSnippet = (snippets, i) => {
   if (!snippets) return "";
   if (snippets instanceof Map) return snippets.get(i) || "";
@@ -65,10 +86,10 @@ const hasSnippets = (snippets) => {
 // "0. amazon.com - "Amazon.com - Spend less. Smile more."" with an optional
 // indented "Summary:" line when a page snippet is provided.
 const renderTabLine = (t, i, snippet) => {
-  const title = (t.title || "").slice(0, TITLE_LIMIT).replace(/\s+/g, " ").trim();
-  const host = t.hostname || "(no hostname)";
-  const summaryLine = snippet ? `\n   Summary: "${snippet}"` : "";
-  return `${i}. ${host} - "${title}"${summaryLine}`;
+  const host = compact(t.hostname, HOST_LIMIT) || "(no hostname)";
+  const summary = compact(snippet, SNIPPET_MAX_CHARS);
+  const summaryLine = summary ? `\n   Summary: ${JSON.stringify(summary)}` : "";
+  return `${i}. ${host} - ${JSON.stringify(compact(t.title, TITLE_LIMIT))}${summaryLine}`;
 };
 
 const renderTabList = (tabs, snippets) =>
@@ -76,14 +97,14 @@ const renderTabList = (tabs, snippets) =>
 
 // --- Classify (Phase 3: fit into existing) ----------------------------------
 
-export const buildClassifyPrompt = (rules, unmatched, snippets = new Map()) => {
+export const buildClassifyPrompt = (rules, unmatched, snippets = new Map(), sharedNames = []) => {
   const guide = hasSnippets(snippets) ? `\n\n${SNIPPET_SIGNAL_GUIDE}` : "";
   return `Categorize each browser tab into one of the existing groups below. Pick the group whose subject, topic, or examples best fit the tab.
 
 Existing groups:
 ${renderCategoryList(rules)}${guide}
 
-Tabs:
+${sharedNamesBlock(sharedNames)}Tabs:
 ${renderTabList(unmatched, snippets)}
 
 Output ONLY a JSON object mapping each tab number (as a string key) to the exact group name, or "none" if the tab does not genuinely fit any existing group.`;
@@ -91,7 +112,7 @@ Output ONLY a JSON object mapping each tab number (as a string key) to the exact
 
 // --- Unified (Phase 4b: single-call classify + invent) ----------------------
 
-export const buildUnifiedPrompt = (existingTargets, unmatched, snippets) =>
+export const buildUnifiedPrompt = (existingTargets, unmatched, snippets, sharedNames) =>
   `Sort the browser tabs below into existing groups or clean new topic groups. Look at all tabs together before deciding.
 
 Existing groups:
@@ -110,17 +131,17 @@ Guidelines:
 - Do not echo a tab's raw hostname or page title as a group name.
 - Do not include meta words like "new", "category", "label", "topic", or "skipped" inside a group name.
 
-Tabs:
+${sharedNamesBlock(sharedNames)}Tabs:
 ${renderTabList(unmatched, snippets)}
 
 Output ONLY a JSON object mapping each tab number (as a string key) to the chosen group name or "skipped".`;
 
 // --- Fresh (Phase 4c: Arc-Tidy - ignore existing, re-cluster all) -----------
 
-export const buildFreshPrompt = (tabs, snippets) =>
+export const buildFreshPrompt = (tabs, snippets, sharedNames) =>
   `Look at all these browser tabs and group them into clean, concrete topic categories from scratch. Ignore any current grouping.
 
-Tabs:
+${sharedNamesBlock(sharedNames)}Tabs:
 ${renderTabList(tabs, snippets)}
 
 ${SNIPPET_SIGNAL_GUIDE}
@@ -146,9 +167,9 @@ export const buildMergePrompt = (newGroups, existingTargets = []) => {
   const categoryLines = newGroups.map((g) => {
     const count = g.tabs.length;
     const tabSummaries = g.tabs.map((t) => {
-      const host = t.hostname || "(no host)";
-      const title = (t.title || "").slice(0, 60).replace(/\s+/g, " ").trim();
-      return title ? `${host}: ${title}` : host;
+      const host = compact(t.hostname, HOST_LIMIT) || "(no host)";
+      const title = compact(t.title, 60);
+      return title ? `${host}: ${JSON.stringify(title)}` : host;
     }).join("; ");
     return `- "${g.name}" (${count} ${count === 1 ? "tab" : "tabs"}) - ${tabSummaries}`;
   }).join("\n");
@@ -187,11 +208,11 @@ Example:
 
 export const buildTitleTermPrompt = (rules, candidates, mode = "simple") => {
   const candidateLines = candidates.map((c, i) => {
-    const titles = (c.titles || []).slice(0, 3).map((t) => `"${String(t).replace(/\s+/g, " ").slice(0, TITLE_LIMIT)}"`).join("; ");
+    const titles = (c.titles || []).slice(0, 3).map((t) => JSON.stringify(compact(t, TITLE_LIMIT))).join("; ");
     const snippets = mode === "complex" && c.snippets?.length
-      ? `\n   Page context: ${c.snippets.slice(0, 2).map((s) => `"${String(s).replace(/\s+/g, " ").slice(0, 180)}"`).join("; ")}`
+      ? `\n   Page context: ${c.snippets.slice(0, 2).map((s) => JSON.stringify(compact(s, 180))).join("; ")}`
       : "";
-    return `${i}. ${c.term} — seen in titles: ${titles}${snippets}`;
+    return `${i}. ${c.term} - seen in titles: ${titles}${snippets}`;
   }).join("\n");
 
   return `Assign each candidate title chip below to a browser rule category.
@@ -215,4 +236,50 @@ Example:
   "Commander": "Card Games",
   "calendar": "Productivity"
 }`;
+};
+
+/**
+ * Use compact JSON rows so titles remain data and saved destinations have
+ * stable IDs even when their displayed names are abbreviated.
+ */
+export const buildBrainstormClassifyPrompt = (rows, destinations, chosen = [], sharedNames = []) => {
+  // Small models copy example IDs, so saved-ID wording appears only when IDs exist.
+  const saved = destinations.length > 0;
+  return `Brainstorm classification. Find the subject of every tab using its title and hostname. Organize all tabs with clear subjects, including single tabs that may have matches in other batches.
+
+${saved ? `- Use a saved destination ID when its subject genuinely fits.
+- When no saved destination fits a clear subject, give` : "- Give"} the tab a new topic name. Give related tabs the same name.
+- Use "none" when the subject is unclear or the tab belongs with nothing. Never omit a tab.
+
+${saved ? `Saved destinations [ID, name, examples]:
+${destinations.map(({ summary }) => JSON.stringify(summary)).join("\n")}
+
+` : ""}${chosen.length ? `Names already chosen in this batch, reuse one when it fits: ${JSON.stringify(chosen)}
+
+` : ""}${sharedNamesBlock(sharedNames)}Tabs [index, hostname, title]:
+${rows.map((row) => JSON.stringify(row)).join("\n")}
+
+Return only a JSON object with one entry per tab index. For example, ${saved ? "a saved match, " : ""}two recipe tabs, a travel tab, a programming tab, and an unreadable page could produce:
+{"0":"${saved ? "s0" : "Cooking"}","1":"Cooking","2":"Cooking","3":"Travel","4":"Programming","5":"none"}`;
+};
+
+/**
+ * Ask for names by proposal ID only. The model sees representative metadata,
+ * while the caller applies its names to the complete original memberships.
+ * `keywords` says rows carry term lists instead of samples; `broad` adds topic guidance,
+ * which `shared` (batches reused names) replaces with stricter same-subject wording.
+ */
+export const buildBrainstormReconcilePrompt = (rows, destinations, { keywords, broad, shared } = {}) => {
+  const saved = destinations.length > 0;
+  const guide = shared ? SHARED_TOPIC_GUIDE : broad && BROAD_TOPIC_GUIDE;
+  return `Brainstorm reconciliation. Review these groups from the classification batches. Merge closely related topics under one concise shared name, and keep distinct topics separate. ${saved ? "Prefer a saved destination ID when its subject fits. " : ""}Use the ${keywords ? "keywords" : "sample"} and name together to judge each group.
+
+${saved ? `Saved destinations [ID, name, examples]:
+${destinations.map(({ summary }) => JSON.stringify(summary)).join("\n")}
+
+` : ""}Proposals [ID, name, tab count, ${keywords ? "distinctive keywords" : "sample [hostname, title]"}]:
+${rows.map((row) => JSON.stringify(row)).join("\n")}
+
+Return only a JSON object mapping proposal IDs to final group names${saved ? " or saved destination IDs" : ""}. Map related proposals to exactly the same value. Omitted proposals keep their original names.
+Example: {"p0":"Cooking","p1":"Cooking","p2":"${saved ? "s0" : "Travel"}"}${guide ? `\n${guide}` : ""}`;
 };

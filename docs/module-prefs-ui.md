@@ -1,15 +1,15 @@
-# `modules/prefs-ui.mjs` — Settings dialog injection
+# `modules/prefs-ui.mjs` - Settings dialog injection
 
-Watches Sine's preferences page for our mod's settings dialog and injects the rules editor widget, the Backup & Restore section, section descriptions, and runs the conditional-visibility passes that hide AI fields when the engine pref is off. Also handles the stylesheet (Sine's chrome CSS pipeline doesn't reach `about:preferences`).
+Watches Sine's preferences page for our mod's settings dialog and coordinates the pinned Group Rules editor, 4-tab settings layout (`modules/prefs-tabs.mjs`), tactile switches (`modules/prefs-switches.mjs`), Proposal B AI Sorting panel (`modules/prefs-ai-panel.mjs`), custom dropdowns, and inline progress color swatch. Also handles stylesheet injection (Sine's chrome CSS pipeline does not reach `about:preferences`).
 
 ## Exports
 
 | Name | Notes |
 |---|---|
 | `setupSettingsObserver()` | Registers the `MutationObserver` watching for our `<dialog>` element, plus an immediate scan of the existing DOM in case our dialog is already mounted. |
-| `teardownSettingsObserver()` | Disconnects the observer + tears down the engine-pref observer + the rules-pref observer (so window unload doesn't leak observers into the parent process). |
+| `teardownSettingsObserver()` | Disconnects the observer and tears down the engine-pref observer, rules/skip pref observers, AI panel observer, and tactile switch `MutationObserver` instances (so window unload does not leak observers into the parent process). |
 | `installProgressColorControl(dialog)` | Always hides the separate `progress-color` pref row and mounts a compact color swatch inline to the right of the `progress-style` dropdown inside `.zao-progress-style-control`. Idempotent on repeat calls. |
-| `updateConditionalFields(dialog)` | Recomputes AI row visibility, allowed new-group options, custom dropdown selections, inline progress color swatch visibility/value, and row alignment from `getAIEngine()` without mutating stored prefs. |
+| `updateConditionalFields(dialog)` | Legacy non-tabbed visibility sync. Immediately returns early when `dialog.dataset.zaoTabsMounted === "true"` (Single Visibility Owner invariant: `prefs-ai-panel.mjs` exclusively owns reparented AI rows once tabs are mounted). |
 
 ## How we find OUR dialog
 
@@ -19,23 +19,25 @@ The MutationObserver watches `document.body { childList, subtree }`. Sine builds
 
 When we identify our dialog we also tag it with the `zao-our-dialog` class — a hook for any future scoped CSS overrides.
 
-## Polling for content readiness
+## Waiting for content readiness
 
-Sine's `loadPrefs()` is async — the dialog element is appended to DOM BEFORE its content (separators, inputs, etc.) is populated. We poll for the "Group Rules" separator label (or legacy "Rules") with `INJECT_POLL_INTERVAL_MS` between checks, up to `INJECT_MAX_POLL_ATTEMPTS`. If the separator never appears, we inject the widget at the top of the content area as a fallback.
+Sine appends the dialog before populating it. The body observer checks additions to unfinished dialogs and mounts when both the settings content and the Group Rules separator are present. When the dialog is detached, the observer releases its subscriptions. Reinserting the same dialog restores live synchronization and refreshes it from current prefs.
 
 ## What `performInject` does
 
-In order, after the rules editor is appended:
+In order, after migrating `gradient-style` and seeding default rules if unset:
 
-1. **buildRulesEditor + buildSkipDomainsEditor + buildBackupRestoreSection** — three custom blocks inserted as siblings of their respective Sine separators (Group Rules / Skip Domains / Backup & Restore) declared in `preferences.json`. `findSeparatorContainer(dialog, "Group Rules")` locates the separator container, then `insertAfter()` drops our content as its next sibling. All three sections inherit Sine's native separator styling.
-2. **tagSeparatorContainers** — adds `.zao-section-header-row` to the parent `<vbox>` of each `.separator-label`. Tagging is consistent across our injected header and Sine's native ones, even though we don't currently style on it.
-3. **injectSectionDescriptions** — adds a `.zao-pref-description` paragraph as a sibling of each separator container, sourced from a constant list in this module. Idempotent (skips if a description already follows).
-4. **injectSupportButton** — adds a `♥ Support` `<button>` in `.sineItemPreferenceDialogTopBar` right after the `<h3>` title (keeping `Close` autofocused on the right edge) that opens `CONFIG.DONATE_URL` in a new tab.
-5. **alignSettingRows** — tags native Look & Feel and AI preference rows so labels and controls share fixed columns. Checkbox controls stay first in DOM order for Sine's toggle code, then CSS grid places them in the shared control column.
-6. **installCustomDropdowns** — hides Sine's native dropdown controls and installs one shared dropdown UI for every dropdown pref. Closed buttons show the short label before the dash separator; opened menus show the full explanatory option labels and smoothly scroll the dialog into view (flipping upward only if downward scrolling cannot fit the menu).
-7. **installProgressColorControl** - hides the separate `progress-color` pref row permanently and wraps the `progress-style` custom dropdown together with a compact `.zao-progress-color-swatch` button inside `.zao-progress-style-control`. Clicking the swatch opens `openSingleColorPopover` (with preset dots and a hex input).
-8. **setupEnginePrefObserver** - installs an `nsIPrefBranch.addObserver` on `extensions.zen-auto-organize.ai-engine`, `progress-style`, and `progress-color`. On change, re-runs `updateConditionalFields` using prefs as the single source of truth (AI warning modals stay gated on `ai-engine`).
-9. **updateConditionalFields** - delegates visibility rules and new-group behavior coercion to `modules/ai-engine-fields.mjs`, toggles `.zao-pref-hidden` on each AI-related row, keeps the separate `progress-color` row hidden while toggling `.zao-pref-hidden` on the inline progress swatch (visible for `shimmer` and `solid`, hidden for `ring`), and scrolls newly revealed AI fields into view when interactively selecting `local` or `ollama`. Engine `"off"` hides all conditional AI rows; `"local"` shows new-group behavior plus `localBatchSize` and limits new-group choices to the three Local-supported modes; `"ollama"` shows title learning, existing/new behavior, and Ollama host/model/warmup (while keeping `localBatchSize` hidden). New-group coercion is non-destructive: stored `"prompt"` and `"identify-only"` values stay preserved in prefs across `ollama -> local -> ollama` and are displayed as `"auto-add"` under Local.
+1. **buildRulesEditor + buildSkipDomainsEditor + buildCustomIconsEditor + buildBackupRestoreSection** - builds the custom editors from `modules/widget.mjs` and inserts them after their Sine separators (`Group Rules`, `Skip Domains`, `Look & Feel`, `Backup & Restore`).
+2. **tagSeparatorContainers + injectSupportButton** (`modules/prefs-tabs.mjs`) - tags separator containers and places the `♥ Support` button in `.sineItemPreferenceDialogTopBar` while keeping `Close` autofocused.
+3. **installCustomDropdowns + installProgressColorControl** - replaces the three visible native dropdowns (`match-mode`, `gradient-style`, `progress-style`) with shared custom dropdown menus, permanently hides the separate `progress-color` row, and mounts the inline `.zao-progress-color-swatch` next to `progress-style`.
+4. **buildAIPanel** (`modules/prefs-ai-panel.mjs`) - builds the Proposal B AI Sorting panel (engine segmented picker, four Built-in AI intent cards and a five-card Ollama layout with Brainstorm and a centered Custom card, conditional sub-rows, title-learning toggle, live "When you click the wand" readout, and `<details>` drawer). Hides the 4 native engine/mode dropdown rows inside `.zao-hidden-native-prefs` and reparents the 5 connection/performance rows (`ollama-host`, `ollama-model`, `ollama-warmup`, `ollama-batch-size`, `local-batch-size`; the Ollama batch size row shows only in the Ollama drawer) into the drawer without cloning. Ollama Custom includes Thinking and Group names selectors and retains both choices when the card is inactive.
+5. **installSettingsTabs** (`modules/prefs-tabs.mjs`) - mounts the 4-tab segmented bar (`Appearance`, `Rule Behavior`, `AI Sorting`, `Data & Skip`) directly beneath the pinned Group Rules editor, reparents existing Sine rows and custom sections into their tab panels, hides moved Sine separators via `.zao-pref-hidden`, and sets `dialog.dataset.zaoTabsMounted = "true"`. The Rule Behavior panel holds the behavior rows and a second card group, **Remove groups that have no rule**. Backup & Restore covers rules, skip domains and custom icons, not these switches.
+6. **alignSettingRows + installTactileSwitches** (`modules/prefs-switches.mjs`) - aligns setting rows into a 2-column grid and upgrades native HTML/XUL checkboxes into tactile pill switches without breaking Sine bindings.
+7. **setupEnginePrefObserver** - watches `ai-engine`, `gradient-style`, `minimal-style`, `progress-style`, and `progress-color`. When `zaoTabsMounted === "true"`, it syncs only the visible appearance/progress dropdowns, progress swatch, rule swatches (`_zaoSyncSwatches`), and one-shot AI engine warnings (`maybeShowEngineWarning`), leaving AI row visibility exclusively to `prefs-ai-panel.mjs`.
+
+## Single Visibility Owner guard (`zaoTabsMounted`)
+
+Once `installSettingsTabs` sets `dialog.dataset.zaoTabsMounted = "true"`, `updateConditionalFields(dialog)` becomes a no-op so it never fights `prefs-ai-panel.mjs` over `.zao-pref-hidden` on the 5 reparented connection/performance rows. `prefs-ai-panel.mjs` owns its own `Services.prefs` observer and `_zaoRefresh({ reopened })` hook.
 
 ## Stylesheet injection
 
@@ -47,8 +49,4 @@ Refetched on every dialog open with a `?t=<timestamp>` cache-buster, so iterativ
 
 Sine reuses the same `<dialog>` element across open/close cycles. Our injected widget persists in DOM. When the dialog opens, we want the widget to reflect any pref changes that happened while it was closed (e.g. via the tab right-click "Add to Rule…" submenu or an AI Pass 2 rule-grow).
 
-Two refresh paths converge here:
-1. **Pref observer in widget.mjs** — fires immediately if the rules pref changes while the dialog is open.
-2. **MutationObserver on dialog `[open]` attribute** — fires when `showModal()` is called, refreshing the widget from the pref AND re-running `updateConditionalFields` (in case Sine re-rendered the AI rows on reopen).
-
-Both call the widget's `_zaoRefresh()` hook (set on the widget container by `widget.mjs`).
+Pref observers synchronize rules, skip domains, AI and appearance while the dialog is mounted. The open-attribute observer refreshes the panels once when a connected dialog reopens. Reinserted dialogs reattach their observers and catch up with pref changes made while detached.

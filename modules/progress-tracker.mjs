@@ -173,8 +173,8 @@ export const createProgressTracker = ({
   const baseRatio = safePass1 / safeTotal;
   const aiSpan = Math.max(0, 1 - baseRatio);
   const aiTotalTabs = Math.max(0, safeTotal - safePass1);
-  const activeVerb = isPreview ? "Classifying" : "Sorting";
-  const doneVerb = isPreview ? "Classified" : "Sorted";
+  const activeVerb = isPreview ? "Checking" : "Sorting";
+  const doneVerb = isPreview ? "Checked" : "Sorted";
 
   let highWaterRatio = 0;
   let aiCompletedTabs = 0;
@@ -234,7 +234,7 @@ export const createProgressTracker = ({
   const handleMetadata = (event, frac) => {
     if (event?.stage === PROGRESS_STAGE.TITLE_LEARNING) {
       const ratio = mapAiBand(BANDS.tailStart, BANDS.titleMetaEnd, frac ?? 0);
-      emitState(ratio, formatCancelTooltip(event?.message, "Reading tab metadata for title rules..."));
+      emitState(ratio, formatCancelTooltip(event?.message, "Reading page details..."));
       return;
     }
     const ratio = mapAiBand(BANDS.prepStart, BANDS.prepEnd, frac ?? 0);
@@ -257,12 +257,12 @@ export const createProgressTracker = ({
     const stage = event?.stage || "";
     if (stage === PROGRESS_STAGE.MERGE) {
       const ratio = mapAiBand(BANDS.tailStart, BANDS.mergeEnd, frac ?? 0);
-      emitState(ratio, formatCancelTooltip(event?.message, "Merging similar categories..."));
+      emitState(ratio, formatCancelTooltip(event?.message, "Combining similar groups..."));
       return;
     }
     if (stage === PROGRESS_STAGE.TITLE_LEARNING) {
       const ratio = mapAiBand(BANDS.titleMetaEnd, BANDS.tailEnd, frac ?? 0);
-      emitState(ratio, formatCancelTooltip(event?.message, "Proposing title rules"));
+      emitState(ratio, formatCancelTooltip(event?.message, "Suggesting title keywords"));
       return;
     }
     if (frac !== null) {
@@ -275,7 +275,7 @@ export const createProgressTracker = ({
       return;
     }
     const holdRatio = Math.max(highWaterRatio, BANDS.indeterminateFloor);
-    emitState(holdRatio, formatCancelTooltip(event?.message, "Classifying tabs with Ollama..."));
+    emitState(holdRatio, formatCancelTooltip(event?.message, "Sorting tabs with Ollama..."));
   };
 
   return {
@@ -328,7 +328,7 @@ export const createProgressTracker = ({
         case PROGRESS_PHASE.MODEL_LOAD:
           emitState(
             Math.max(highWaterRatio, BANDS.indeterminateFloor),
-            formatCancelTooltip(event?.message, "Loading local AI model..."),
+            formatCancelTooltip(event?.message, "Loading Built-in AI..."),
           );
           return;
         default:

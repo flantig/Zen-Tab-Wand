@@ -15,13 +15,16 @@ import (
 const (
 	scenarioWandFade        = "wand-fade"
 	scenarioProgressStyles  = "progress-styles"
+	scenarioSettingsV11     = "settings-v11"
+	scenarioPreviewModal    = "preview-modal"
+	scenarioSortBatching    = "sort-batching"
 	recorderScriptTimeoutMs = 20000
 	marionetteDialTimeout   = 30 * time.Second
 )
 
 func isSupportedScenario(name string) bool {
 	switch name {
-	case scenarioWandFade, scenarioProgressStyles:
+	case scenarioWandFade, scenarioProgressStyles, scenarioSettingsV11, scenarioPreviewModal, scenarioSortBatching:
 		return true
 	default:
 		return false
@@ -37,6 +40,8 @@ type cliConfig struct {
 	keepProfile   bool
 	headless      bool
 	dark          bool
+	sortTabs      int
+	window        windowSize
 	prefs         PrefMapFlag
 }
 
@@ -75,7 +80,7 @@ func resolveOutDir(explicit, repoRoot string) (string, error) {
 func parseCLI(args []string) (cliConfig, error) {
 	var cfg cliConfig
 	fs := flag.NewFlagSet("zen-e2e", flag.ContinueOnError)
-	fs.StringVar(&cfg.scenario, "scenario", scenarioWandFade, "scenario to run (wand-fade, progress-styles)")
+	fs.StringVar(&cfg.scenario, "scenario", scenarioWandFade, "scenario to run (wand-fade, progress-styles, settings-v11, preview-modal, sort-batching)")
 	fs.StringVar(&cfg.outDir, "out", "", "output directory for video, keyframes, and frames (default: <repo>/tools/zen-e2e/out)")
 	fs.StringVar(&cfg.zenBinary, "zen", "", "path to Zen Browser binary (default: $ZEN_BIN, PATH, or ~/.local/share/zen/zen)")
 	fs.StringVar(&cfg.repoRoot, "repo", "", "path to Zen Tab Wand repo root (auto-detected if empty)")
@@ -83,6 +88,8 @@ func parseCLI(args []string) (cliConfig, error) {
 	fs.BoolVar(&cfg.keepProfile, "keep-profile", false, "keep the temporary Zen profile directory after exit")
 	fs.BoolVar(&cfg.headless, "headless", true, "run Zen in headless mode")
 	fs.BoolVar(&cfg.dark, "dark", false, "apply dark theme prefs before --pref overrides")
+	fs.IntVar(&cfg.sortTabs, "sort-tabs", 0, "sort-batching only: number of fixture tabs to open (default 0 = all 120; use a small number with a batch size --pref for cheap debugging)")
+	fs.Var(&cfg.window, "window", "window size WxH for settings-v11, preview-modal, and sort-batching (default: scenario-specific)")
 	fs.Var(&cfg.prefs, "pref", "override a user.js pref as key=value (repeatable)")
 	if err := fs.Parse(args); err != nil {
 		return cfg, err
@@ -103,7 +110,7 @@ func run(args []string) int {
 		return 2
 	}
 	if !isSupportedScenario(cfg.scenario) {
-		fmt.Fprintf(os.Stderr, "error: unknown scenario %q (supported: %s, %s)\n", cfg.scenario, scenarioWandFade, scenarioProgressStyles)
+		fmt.Fprintf(os.Stderr, "error: unknown scenario %q (supported: %s, %s, %s, %s, %s)\n", cfg.scenario, scenarioWandFade, scenarioProgressStyles, scenarioSettingsV11, scenarioPreviewModal, scenarioSortBatching)
 		return 2
 	}
 
@@ -204,6 +211,12 @@ func run(args []string) int {
 		report, err = runWandFade(ctx, client, profile, outAbs)
 	case scenarioProgressStyles:
 		report, err = runProgressStyles(ctx, client, profile, outAbs)
+	case scenarioSettingsV11:
+		report, err = runSettingsV11(ctx, client, profile, outAbs, cfg.dark, cfg.window)
+	case scenarioPreviewModal:
+		report, err = runPreviewModal(ctx, client, profile, outAbs, cfg.dark, cfg.window)
+	case scenarioSortBatching:
+		report, err = runSortBatching(ctx, client, profile, outAbs, cfg.window, sortOptionsFrom(cfg))
 	}
 	if report != nil {
 		printReport(report, profile)
